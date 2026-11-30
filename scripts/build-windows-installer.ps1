@@ -364,8 +364,13 @@ if ($ForSigning) {
   if ($compiled -eq 0 -or (Test-Path -LiteralPath $installer) -or $written.Count -ne 1 -or $written[0].Name -notmatch $uninstallerPattern) {
     throw "Expected ISCC to stop for the uninstaller's signature after writing one uninst-*.e32/.e64; it exited $compiled and wrote: $(@($written | ForEach-Object Name) -join ', ')"
   }
-  # What SignPath's product name and version checks will read.
+  # SignPath checks only the uninstaller's product name, so the version is
+  # checked here. Show-PeVersionStrings logs exactly what SignPath reads.
   Show-PeVersionStrings $written[0].FullName
+  $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($written[0].FullName)
+  if ($info.ProductName.TrimEnd() -ne 'Net Switch' -or $info.ProductVersion.TrimEnd() -ne $Version) {
+    throw "The uninstaller's version info is '$($info.ProductName.TrimEnd())' $($info.ProductVersion.TrimEnd()); expected Net Switch $Version."
+  }
   $ForSigning = [IO.Path]::GetFullPath($ForSigning)
   if (Test-Path -LiteralPath $ForSigning) { throw "-ForSigning must name a new folder: $ForSigning" }
   New-Item -ItemType Directory -Path $ForSigning | Out-Null
@@ -396,4 +401,10 @@ if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
 }
 $installerHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host "Built $installer (SHA-256 $installerHash)"
+# SignPath checks only the installer's product name (.signpath/installers.xml),
+# so the version is checked here. Inno pads both with spaces.
+$info = [Diagnostics.FileVersionInfo]::GetVersionInfo($installer)
+if ($info.ProductName.TrimEnd() -ne 'Net Switch' -or $info.ProductVersion.TrimEnd() -ne $Version -or $info.FileVersion.TrimEnd() -ne $Version) {
+  throw "The installer's version info is product '$($info.ProductName.TrimEnd())' $($info.ProductVersion.TrimEnd()), file version $($info.FileVersion.TrimEnd()); expected Net Switch $Version."
+}
 if ($SignedFrom) { Show-PeVersionStrings $installer }

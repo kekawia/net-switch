@@ -92,21 +92,6 @@ jobs:
       contents: read
       actions: read
     steps:
-      # Inno Setup pads the uninstaller's product version with spaces to 50
-      # characters and SignPath compares it exactly; see .signpath/programs.xml.
-      - name: Write the signing parameters
-        id: parameters
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          [[ $RELEASE_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Bad version: $RELEASE_VERSION"; exit 1; }
-          {
-            echo 'text<<END_OF_PARAMETERS'
-            printf 'version: "%s"\n' "$RELEASE_VERSION"
-            printf 'inno-product-version: "%-50s"\n' "$RELEASE_VERSION"
-            echo 'END_OF_PARAMETERS'
-          } >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: for-signing-x64
@@ -131,7 +116,8 @@ jobs:
           signing-policy-slug: ${{ inputs.signing-policy }}
           artifact-configuration-slug: programs
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
-          parameters: ${{ steps.parameters.outputs.text }}
+          parameters: |
+            version: ${{ toJSON(inputs.version) }}
           wait-for-completion-timeout-in-seconds: 10800
           output-artifact-directory: signed
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -200,22 +186,6 @@ jobs:
       contents: read
       actions: read
     steps:
-      # The installers' product version is padded to 50 characters and their
-      # file version to 20; see .signpath/installers.xml.
-      - name: Write the signing parameters
-        id: parameters
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          [[ $RELEASE_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Bad version: $RELEASE_VERSION"; exit 1; }
-          {
-            echo 'text<<END_OF_PARAMETERS'
-            printf 'version: "%s"\n' "$RELEASE_VERSION"
-            printf 'inno-product-version: "%-50s"\n' "$RELEASE_VERSION"
-            printf 'inno-file-version: "%-20s"\n' "$RELEASE_VERSION"
-            echo 'END_OF_PARAMETERS'
-          } >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: installer-unsigned-*
@@ -236,7 +206,8 @@ jobs:
           signing-policy-slug: ${{ inputs.signing-policy }}
           artifact-configuration-slug: installers
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
-          parameters: ${{ steps.parameters.outputs.text }}
+          parameters: |
+            version: ${{ toJSON(inputs.version) }}
           wait-for-completion-timeout-in-seconds: 10800
           output-artifact-directory: signed
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
