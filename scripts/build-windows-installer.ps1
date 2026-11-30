@@ -364,6 +364,8 @@ if ($ForSigning) {
   if ($compiled -eq 0 -or (Test-Path -LiteralPath $installer) -or $written.Count -ne 1 -or $written[0].Name -notmatch $uninstallerPattern) {
     throw "Expected ISCC to stop for the uninstaller's signature after writing one uninst-*.e32/.e64; it exited $compiled and wrote: $(@($written | ForEach-Object Name) -join ', ')"
   }
+  # What SignPath's product name and version checks will read.
+  Show-PeVersionStrings $written[0].FullName
   $ForSigning = [IO.Path]::GetFullPath($ForSigning)
   if (Test-Path -LiteralPath $ForSigning) { throw "-ForSigning must name a new folder: $ForSigning" }
   New-Item -ItemType Directory -Path $ForSigning | Out-Null
@@ -394,3 +396,4 @@ if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
 }
 $installerHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host "Built $installer (SHA-256 $installerHash)"
+if ($SignedFrom) { Show-PeVersionStrings $installer }

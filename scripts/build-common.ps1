@@ -117,6 +117,27 @@ function Get-PeSignatureLayout([byte[]] $Bytes, [string] $Path) {
   }
 }
 
+# The raw text of a PE file's version strings (ProductName and the like),
+# exactly as stored: Inno Setup writes its values over fixed placeholders,
+# and SignPath compares them exactly, so trailing characters matter.
+function Show-PeVersionStrings([string] $Path) {
+  $bytes = [IO.File]::ReadAllBytes($Path)
+  # Version resources are 4-byte aligned, so reading the file as UTF-16 from
+  # byte 0 lines every key up with a character.
+  $text = [Text.Encoding]::Unicode.GetString($bytes)
+  foreach ($key in @('ProductName', 'ProductVersion', 'FileVersion', 'CompanyName', 'OriginalFilename', 'OriginalFileName')) {
+    $at = $text.IndexOf("$key`0", [StringComparison]::Ordinal)
+    if ($at -lt 0) { continue }
+    $index = $at * 2
+    $count = [BitConverter]::ToUInt16($bytes, $index - 4)
+    $value = $index + ($key.Length + 1) * 2
+    if ($value % 4) { $value += 4 - $value % 4 }
+    $chars = [Text.Encoding]::Unicode.GetString($bytes, $value, [Math]::Min($count * 2, $bytes.Length - $value))
+    $shown = ($chars.ToCharArray() | ForEach-Object { if ($_ -eq ' ') { '.' } elseif ([int]$_ -lt 32) { '\x{0:x2}' -f [int]$_ } else { $_ } }) -join ''
+    Write-Host "$([IO.Path]::GetFileName($Path)) $key ($count chars): [$shown]"
+  }
+}
+
 # Proves a signed file is the file we built plus a signature and nothing
 # else: the bytes up to the original length match once the two header fields
 # signing changes are blanked, and after them come only alignment zeros and
