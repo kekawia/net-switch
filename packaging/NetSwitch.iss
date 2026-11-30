@@ -60,6 +60,13 @@ Source: "{#StageDir}\assets\net-switch.ico"; DestDir: "{app}\assets"; Flags: ign
 Name: "{autoprograms}\Net Switch"; Filename: "{app}\netswitch-desktop.exe"; WorkingDir: "{app}"; IconFilename: "{app}\assets\net-switch.ico"
 Name: "{autodesktop}\Net Switch"; Filename: "{app}\netswitch-desktop.exe"; WorkingDir: "{app}"; IconFilename: "{app}\assets\net-switch.ico"; Tasks: desktopicon
 
+[UninstallDelete]
+; netswitchctl install creates {app}\assets (publishRootDesktopFiles) before
+; [Files] copies the icon into it, so Inno never records the folder and would
+; leave it behind, empty, on a fresh install's uninstall. Processed last, after
+; the icon is gone.
+Type: dirifempty; Name: "{app}\assets"
+
 [Run]
 Filename: "{app}\netswitch-desktop.exe"; WorkingDir: "{app}"; Description: "Open Net Switch"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
