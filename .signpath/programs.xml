@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration "programs": the first of a release's two
+  signing requests (.github/workflows/windows-signed-build.yml). SignPath signs
+  with its own copy of this file, set in the net-switch project there; this is
+  the reviewed source, so change both together.
+
+  One request covers both architectures, x64/ and arm64/: the five Net Switch
+  programs, each stamped with the product name and release version
+  (internal/winres), and Inno Setup's uninstaller, which is also Setup's
+  temporary copy of itself (scripts/build-windows-installer.ps1 -ForSigning).
+  Wintun and WebView2Loader.dll are never sent: they are not ours to sign.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <directory-set>
+      <include path="x64" />
+      <include path="arm64" />
+      <for-each>
+        <pe-file-set product-name="Net Switch" product-version="${version}" file-version="${version}" original-filename="${file.name}">
+          <include path="netswitch.exe" />
+          <include path="netswitch-engine.exe" />
+          <include path="netswitch-worker.exe" />
+          <include path="netswitchctl.exe" />
+          <include path="netswitch-desktop.exe" />
+          <for-each>
+            <authenticode-sign />
+          </for-each>
+        </pe-file-set>
+        <pe-file path="uninst-*.exe" product-name="Net Switch" product-version="${version}">
+          <authenticode-sign />
+        </pe-file>
+      </for-each>
+    </directory-set>
+  </zip-file>
+</artifact-configuration>

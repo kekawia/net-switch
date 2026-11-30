@@ -96,6 +96,87 @@ function Assert-PeWindowless([string] $Path) {
   Write-Host "Windowless program: $Path"
 }
 
+# Where an Authenticode signature lives in a PE file: the optional header's
+# CheckSum and the certificate table entry (data directory 4), which signing
+# changes, and the table it appends at the end of the file.
+function Get-PeSignatureLayout([byte[]] $Bytes, [string] $Path) {
+  if ($Bytes.Length -lt 0x40 -or [BitConverter]::ToUInt16($Bytes, 0) -ne 0x5a4d) { throw "Not a PE file: $Path" }
+  $pe = [BitConverter]::ToInt32($Bytes, 0x3c)
+  if ($pe -lt 0 -or $pe + 24 + 160 -gt $Bytes.Length -or [BitConverter]::ToUInt32($Bytes, $pe) -ne 0x4550) { throw "Invalid PE signature: $Path" }
+  $optional = $pe + 24
+  $magic = [BitConverter]::ToUInt16($Bytes, $optional)
+  if ($magic -eq 0x20b) { $directories = $optional + 112 }
+  elseif ($magic -eq 0x10b) { $directories = $optional + 96 }
+  else { throw ('Unknown optional header 0x{0:x} in {1}' -f $magic, $Path) }
+  $table = $directories + 4 * 8
+  return [pscustomobject]@{
+    CheckSum = $optional + 64
+    Table = $table
+    Offset = [long][BitConverter]::ToUInt32($Bytes, $table)
+    Size = [long][BitConverter]::ToUInt32($Bytes, $table + 4)
+  }
+}
+
+# Proves a signed file is the file we built plus a signature and nothing
+# else: the bytes up to the original length match once the two header fields
+# signing changes are blanked, and after them come only alignment zeros and
+# the certificate table.
+function Assert-SignedCopy([string] $Signed, [string] $Unsigned) {
+  $signedBytes = [IO.File]::ReadAllBytes($Signed)
+  $unsignedBytes = [IO.File]::ReadAllBytes($Unsigned)
+  $signedLayout = Get-PeSignatureLayout $signedBytes $Signed
+  $unsignedLayout = Get-PeSignatureLayout $unsignedBytes $Unsigned
+  if ($unsignedLayout.Size -ne 0) { throw "Expected an unsigned build to compare against: $Unsigned" }
+  if ($signedLayout.Size -eq 0) { throw "No signature in $Signed" }
+  $length = $unsignedBytes.Length
+  if ($signedLayout.Offset -lt $length -or $signedLayout.Offset - $length -ge 8 -or
+      $signedLayout.Offset + $signedLayout.Size -ne $signedBytes.Length) {
+    throw "$Signed is not $Unsigned with a signature appended (table at $($signedLayout.Offset), $($signedLayout.Size) bytes; build is $length bytes)."
+  }
+  for ($i = $length; $i -lt $signedLayout.Offset; $i++) {
+    if ($signedBytes[$i] -ne 0) { throw "Unexpected bytes before the signature in $Signed" }
+  }
+  $prefix = [byte[]]::new($length)
+  [Array]::Copy($signedBytes, $prefix, $length)
+  foreach ($bytes in @($prefix, $unsignedBytes)) {
+    [Array]::Clear($bytes, $unsignedLayout.CheckSum, 4)
+    [Array]::Clear($bytes, $unsignedLayout.Table, 8)
+  }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    $same = [BitConverter]::ToString($sha.ComputeHash($prefix)) -eq [BitConverter]::ToString($sha.ComputeHash($unsignedBytes))
+  } finally { $sha.Dispose() }
+  if (-not $same) { throw "$Signed differs from our build $Unsigned beyond its signature." }
+  Write-Host "Signed copy matches our build: $([IO.Path]::GetFileName($Signed))"
+}
+
+# The signing certificate of a file SignPath signed, or an error. Windows
+# must call the signature Valid and timestamped. SignPath's test certificate
+# is self-signed, so with -TestCertificate the one accepted fault is its
+# untrusted root; a changed file (HashMismatch) is never accepted.
+function Get-AcceptedSigner([string] $Path, [switch] $TestCertificate) {
+  $signature = Get-AuthenticodeSignature -LiteralPath $Path
+  $signer = $signature.SignerCertificate
+  if (-not $signer) { throw "No signature on $Path ($($signature.Status))." }
+  if (-not $signature.TimeStamperCertificate) { throw "The signature on $Path has no timestamp." }
+  if ($signature.Status -ne 'Valid') {
+    if (-not $TestCertificate -or "$($signature.Status)" -ne 'UnknownError') {
+      throw "Windows rejects the signature on ${Path}: $($signature.Status), $($signature.StatusMessage)"
+    }
+    $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
+    try {
+      $chain.ChainPolicy.RevocationMode = [Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+      $null = $chain.Build($signer)
+      $faults = @($chain.ChainStatus | ForEach-Object { "$($_.Status)" } | Where-Object { $_ -ne 'UntrustedRoot' })
+    } finally { $chain.Dispose() }
+    if ($faults.Count) { throw "The test signature on $Path has more than an untrusted root: $($faults -join ', ')" }
+  } elseif ($TestCertificate) {
+    throw "Expected SignPath's test certificate on $Path, but Windows trusts its signer $($signer.Subject)."
+  }
+  Write-Host "Signed by $($signer.Subject) [$($signer.Thumbprint)]: $([IO.Path]::GetFileName($Path))"
+  return $signer
+}
+
 function Assert-NoLink([string] $Path) {
   if ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
     throw "Refusing a symlink or junction in packaging input/output: $Path"
