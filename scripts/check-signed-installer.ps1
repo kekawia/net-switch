@@ -42,6 +42,7 @@ function Invoke-Quietly([string] $Program, [string] $Log) {
 }
 
 Invoke-Quietly $Installer 'install.log'
+Write-Host "Installed under ${appDir}: $(@(Get-ChildItem -LiteralPath $appDir -Force | ForEach-Object Name) -join ', ')"
 
 # Ours: the five programs and the uninstaller. Wintun and WebView2Loader.dll
 # keep their makers' signatures and are not checked here.
@@ -59,7 +60,10 @@ foreach ($file in @($installed | ForEach-Object FullName) + $uninstaller) {
 Invoke-Quietly $uninstaller 'uninstall.log'
 $deadline = [DateTime]::UtcNow.AddSeconds(60)
 while (Test-Path -LiteralPath $appDir) {
-  if ([DateTime]::UtcNow -gt $deadline) { throw "The uninstaller left $appDir behind." }
+  if ([DateTime]::UtcNow -gt $deadline) {
+    $left = @(Get-ChildItem -LiteralPath $appDir -Recurse -Force | ForEach-Object { '{0} ({1})' -f $_.FullName.Substring($appDir.Length), $(if ($_.PSIsContainer) { 'folder' } else { "$($_.Length) bytes" }) })
+    throw "The uninstaller left $appDir behind, holding: $(if ($left.Count) { $left -join '; ' } else { 'nothing' })"
+  }
   Start-Sleep -Seconds 1
 }
 Write-Host "Installed, checked $($installed.Count + 1) signed files, and uninstalled: $([IO.Path]::GetFileName($Installer))"
