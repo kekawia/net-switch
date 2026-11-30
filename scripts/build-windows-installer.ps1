@@ -358,6 +358,8 @@ if ($ForSigning) {
   Write-Host 'This compile writes the uninstaller for signing and is meant to stop with "signature needed".'
   & $iscc @innoArgs $innoScript
   $compiled = $LASTEXITCODE
+  # The stop is expected; don't let its exit code become this script's.
+  $global:LASTEXITCODE = 0
   $written = @(Get-SafeFiles $uninstallerDir)
   if ($compiled -eq 0 -or (Test-Path -LiteralPath $installer) -or $written.Count -ne 1 -or $written[0].Name -notmatch $uninstallerPattern) {
     throw "Expected ISCC to stop for the uninstaller's signature after writing one uninst-*.e32/.e64; it exited $compiled and wrote: $(@($written | ForEach-Object Name) -join ', ')"
