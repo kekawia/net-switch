@@ -3,10 +3,8 @@
 package main
 
 import (
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,21 +20,7 @@ import (
 	"time"
 
 	"github.com/kekawia/net-switch/internal/updates"
-	"golang.org/x/crypto/blake2b"
 )
-
-func developmentRoot() string {
-	seed := sha256.Sum256([]byte("Net Switch development root, never a release trust anchor"))
-	private := ed25519.NewKeyFromSeed(seed[:])
-	raw := make([]byte, 158)
-	copy(raw[:2], "Ed")
-	copy(raw[4:6], "B2")
-	copy(raw[54:62], seed[:8])
-	copy(raw[62:126], private)
-	checksum := blake2b.Sum256(append(append([]byte("Ed"), seed[:8]...), private...))
-	copy(raw[126:], checksum[:])
-	return "untrusted comment: PUBLIC DEVELOPMENT TEST KEY\n" + base64.StdEncoding.EncodeToString(raw) + "\n"
-}
 
 type fixture struct {
 	mu                                    sync.RWMutex
@@ -69,7 +53,7 @@ func (f *fixture) metadata() (map[string][]byte, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	keySig, err := updates.SignMinisign(developmentRoot(), keyRaw, "hosted development release key")
+	keySig, err := updates.Sign(updates.DevelopmentRootSecret(), updates.LabelReleaseKey, keyRaw)
 	if err != nil {
 		return nil, "", err
 	}
@@ -77,15 +61,16 @@ func (f *fixture) metadata() (map[string][]byte, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	sig, err := updates.SignMinisign(f.releaseSecret, raw, "hosted update fixture")
+	sig, err := updates.Sign(f.releaseSecret, updates.LabelManifest, raw)
 	if err != nil {
 		return nil, "", err
 	}
 	if f.mode == "bad-signature" {
+		// Damages the end of the signature: its P-384 half or its padding.
 		sig[len(sig)-3] ^= 1
 	}
 	name := "update-manifest-" + f.arch + ".json"
-	return map[string][]byte{"netswitch-release-key.json": keyRaw, "netswitch-release-key.json.minisig": keySig, name: raw, name + ".minisig": sig}, version, nil
+	return map[string][]byte{"netswitch-release-key.json": keyRaw, "netswitch-release-key.json" + updates.SignatureSuffix: keySig, name: raw, name + updates.SignatureSuffix: sig}, version, nil
 }
 
 func (f *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -172,7 +157,7 @@ func run() error {
 	if *state == "" || !filepath.IsAbs(*installer) || !updates.CanonicalVersion(*version) || (*arch != "x64" && *arch != "arm64") {
 		return errors.New("invalid update fixture arguments")
 	}
-	root, err := updates.PublicKeyFromSecret(developmentRoot())
+	root, err := updates.PublicKeyFromSecret(updates.DevelopmentRootSecret())
 	if err != nil || root != updates.DevelopmentRootPublicKey {
 		return errors.New("development root fixture differs")
 	}
@@ -186,7 +171,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	public, secret, err := updates.GenerateKeyPair()
+	_, secret, err := updates.GenerateKeyPair()
+	if err != nil {
+		return err
+	}
+	public, err := updates.PublicKeyFromSecret(secret)
 	if err != nil {
 		return err
 	}

@@ -39,7 +39,11 @@ func TestFixtureServesStableSignedBytesAndRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash := sha256.Sum256(payload)
-	public, secret, err := updates.GenerateKeyPair()
+	_, secret, err := updates.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := updates.PublicKeyFromSecret(secret)
 	if err != nil {
 		t.Fatal(err)
 	}
