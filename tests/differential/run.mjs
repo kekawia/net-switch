@@ -51,7 +51,10 @@ for (const list of [[{ id: 'b2', weight: 1 }, { id: '10', weight: 3 }, { id: '2'
   add('placeWaitingApps', [waiting, pins, 'b2'], next);
   add('settingsPins', [pins, waiting], { appLines: next, rows: new AppTracker().snapshot(next) });
 }
-for (const [timezone, date] of [['America/Santiago', '2026-09-06'], ['America/Havana', '2026-03-08'], ['Africa/Cairo', '2026-04-24'], ['America/Havana', '2026-11-01']]) {
+// Midnight clock changes. Cuba cancelled its 2026-11-01 fall-back (announced
+// 2026-10-24) and stays on daylight time until 2027-11-07, so its fall-back
+// case uses 2025's, which every copy of the time-zone data agrees on.
+for (const [timezone, date] of [['America/Santiago', '2026-09-06'], ['America/Havana', '2026-03-08'], ['Africa/Cairo', '2026-04-24'], ['America/Havana', '2025-11-02']]) {
   process.env.TZ = timezone;
   const now = Date.parse(`${date}T12:00:00Z`);
   for (const cap of [{ period: 'day' }, { period: 'month', resetDay: new Date(now).getDate() }]) add('periodStart', [cap, now], periodStart(cap, now), { timezone });
@@ -154,15 +157,84 @@ for (let i = 0; i < 200; i++) {
   add('appSequence', [steps], snapshots);
   add('outsideSequence', [steps], outsideSnapshots);
 }
-const result = spawnSync(binary, [], { input: requests.map((request) => JSON.stringify(request)).join('\n') + '\n', encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 60_000, windowsHide: true });
+// Both sides must agree on each zone's clock before their period math can be
+// compared. Node uses the time-zone data built into it; Go reads the system's
+// files on Linux. When a country changes its rules, one side has the change
+// before the other: a GitHub image update on 2026-11-29 gave Go Cuba's new rule
+// while Node kept the old one, and 28 Havana cases failed with no code change.
+// Cases that touch a span where the two clocks differ are left out and named.
+const hour = 60 * 60 * 1000;
+const day = 24 * hour;
+const caseSpan = (request) => {
+  const times = request.name === 'periodStart' ? [request.args[1]] : request.args[2].map((step) => step.now);
+  // A month period starts at most 31 days back; the margin covers the midnights around it.
+  return [Math.min(...times) - 40 * day, Math.max(...times) + day];
+};
+const zoned = requests.flatMap((request, index) => request.timezone ? [{ index, zone: request.timezone, span: caseSpan(request) }] : []);
+const zones = [...new Set(zoned.map((item) => item.zone))].sort();
+// Whole hours, so the minute search below lands on the same instants as Go's
+// transitions (clock changes happen on whole minutes).
+const from = Math.floor(Math.min(...zoned.map((item) => item.span[0])) / hour) * hour;
+const to = Math.ceil(Math.max(...zoned.map((item) => item.span[1])) / hour) * hour;
+const zoneQueries = zones.map((zone) => ({ name: 'zoneTransitions', args: [zone, from, to] }));
+// Node's rules for a zone, in the runner's shape: hourly steps, each change
+// narrowed to its minute.
+function nodeTransitions(zone) {
+  process.env.TZ = zone;
+  const offset = (ms) => -new Date(ms).getTimezoneOffset() * 60;
+  const changes = [];
+  let current = offset(from);
+  for (let at = from + hour; at <= to; at += hour) {
+    const next = offset(at);
+    if (next === current) continue;
+    let low = at - hour, high = at;
+    while (high - low > 60_000) {
+      const middle = low + Math.floor((high - low) / 120_000) * 60_000;
+      if (offset(middle) === current) low = middle; else high = middle;
+    }
+    changes.push([high, next]);
+    current = next;
+  }
+  return { offset: offset(from), changes };
+}
+const offsetAt = (rules, ms) => rules.changes.reduce((offset, [at, next]) => at <= ms ? next : offset, rules.offset);
+// The spans where two sets of rules give different offsets.
+function disagreements(node, go) {
+  const edges = [...new Set([from, ...node.changes.map(([at]) => at), ...go.changes.map(([at]) => at)])].sort((a, b) => a - b);
+  const spans = [];
+  edges.forEach((start, i) => {
+    const end = edges[i + 1] ?? to;
+    if (offsetAt(node, start) === offsetAt(go, start)) return;
+    if (spans.length && spans.at(-1)[1] === start) spans.at(-1)[1] = end; else spans.push([start, end]);
+  });
+  return spans;
+}
+
+const result = spawnSync(binary, [], { input: [...requests, ...zoneQueries].map((request) => JSON.stringify(request)).join('\n') + '\n', encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 60_000, windowsHide: true });
 assert.equal(result.status, 0, result.stderr);
-const actual = result.stdout.trim().split('\n').map((line) => JSON.parse(line));
-assert.equal(actual.length, requests.length);
+const answers = result.stdout.trim().split('\n').map((line) => JSON.parse(line));
+assert.equal(answers.length, requests.length + zoneQueries.length);
+const actual = answers.slice(0, requests.length);
+const differing = Object.fromEntries(zones.map((zone, i) => [zone, disagreements(nodeTransitions(zone), answers[requests.length + i])]));
+const skip = new Map();
+for (const { index, zone, span } of zoned) {
+  if (differing[zone].some(([start, end]) => span[0] < end && start < span[1])) skip.set(index, zone);
+}
+for (const zone of zones) {
+  const count = [...skip.values()].filter((value) => value === zone).length;
+  for (const [start, end] of differing[zone]) {
+    console.log(`${zone}: Node ${process.version}'s time-zone data and the Go runner's differ from ${new Date(start).toISOString()} to ${new Date(end).toISOString()}; ${count} cases touching it were not compared`);
+  }
+}
+// A rule change moves one country for months; a zone missing on one side, or
+// a broken comparison, would move far more.
+assert.ok(skip.size <= zoned.length / 10, `${skip.size} of ${zoned.length} time-zone cases differ only in their zone's clock, too many to leave out`);
 const failures = [];
 for (let i = 0; i < requests.length; i++) {
+  if (skip.has(i)) continue;
   const wanted = JSON.parse(JSON.stringify(expected[i]));
   const root = requests[i].name === 'sharesFromWeights' ? 'shares' : requests[i].name === 'placeWaitingApps' ? 'appLines' : '';
   if (!isDeepStrictEqual(orderedPolicy(actual[i], root), orderedPolicy(wanted, root))) failures.push({ seed, case: i, request: requests[i], actual: actual[i], expected: wanted });
 }
 assert.equal(failures.length, 0, JSON.stringify(failures.slice(0, 1), null, 2));
-console.log(`${requests.length} differential cases passed; seed ${seed}; Node ${process.version}; Go runner ${binary}`);
+console.log(`${requests.length - skip.size} differential cases passed (${skip.size} left out for differing time-zone data); seed ${seed}; Node ${process.version}; Go runner ${binary}`);
