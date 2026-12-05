@@ -120,8 +120,8 @@ func stageUpdateBundle(j updateJournal, bundle updates.Bundle) error {
 		name  string
 		bytes []byte
 	}{
-		{"netswitch-release-key.json", bundle.Key}, {"netswitch-release-key.json.minisig", bundle.KeySignature},
-		{"update-manifest-" + j.Architecture + ".json", bundle.Manifest}, {"update-manifest-" + j.Architecture + ".json.minisig", bundle.ManifestSignature},
+		{"netswitch-release-key.json", bundle.Key}, {"netswitch-release-key.json" + updates.SignatureSuffix, bundle.KeySignature},
+		{"update-manifest-" + j.Architecture + ".json", bundle.Manifest}, {"update-manifest-" + j.Architecture + ".json" + updates.SignatureSuffix, bundle.ManifestSignature},
 	} {
 		if err := writePrivateUpdateBytes(filepath.Join(j.stageDir(), file.name), file.bytes); err != nil {
 			return err
@@ -136,8 +136,8 @@ func readUpdateBundle(j updateJournal) (updates.Bundle, error) {
 		name  string
 		bytes *[]byte
 	}{
-		{"netswitch-release-key.json", &bundle.Key}, {"netswitch-release-key.json.minisig", &bundle.KeySignature},
-		{"update-manifest-" + j.Architecture + ".json", &bundle.Manifest}, {"update-manifest-" + j.Architecture + ".json.minisig", &bundle.ManifestSignature},
+		{"netswitch-release-key.json", &bundle.Key}, {"netswitch-release-key.json" + updates.SignatureSuffix, &bundle.KeySignature},
+		{"update-manifest-" + j.Architecture + ".json", &bundle.Manifest}, {"update-manifest-" + j.Architecture + ".json" + updates.SignatureSuffix, &bundle.ManifestSignature},
 	} {
 		f, err := wintrust.OpenPrivateFile(filepath.Join(j.stageDir(), file.name), false)
 		if err != nil {

@@ -87,7 +87,7 @@ func validPeriod(issued, expires, now time.Time) bool {
 
 func VerifyReleaseKey(root string, data, signature []byte, now time.Time) (ReleaseKeyStatement, error) {
 	var key ReleaseKeyStatement
-	if err := VerifyMinisign(root, data, signature); err != nil {
+	if err := Verify(root, LabelReleaseKey, data, signature); err != nil {
 		return key, err
 	}
 	if err := decodeMetadata(data, &key); err != nil {
@@ -96,7 +96,7 @@ func VerifyReleaseKey(root string, data, signature []byte, now time.Time) (Relea
 	if key.Purpose != "netswitch-release-signing" || !validPeriod(key.IssuedAt, key.ExpiresAt, now) {
 		return key, errors.New("release signing key has the wrong purpose or is outside its validity period")
 	}
-	if _, err := publicKeyBytes(key.PublicKey); err != nil {
+	if _, err := parsePublicKey(key.PublicKey); err != nil {
 		return key, err
 	}
 	return key, nil
@@ -111,7 +111,7 @@ func VerifyBundle(root string, bundle Bundle, current, architecture string, now 
 	if err != nil {
 		return manifest, err
 	}
-	if err := VerifyMinisign(key.PublicKey, bundle.Manifest, bundle.ManifestSignature); err != nil {
+	if err := Verify(key.PublicKey, LabelManifest, bundle.Manifest, bundle.ManifestSignature); err != nil {
 		return manifest, err
 	}
 	if err := decodeMetadata(bundle.Manifest, &manifest); err != nil {

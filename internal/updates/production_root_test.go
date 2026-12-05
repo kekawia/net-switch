@@ -18,7 +18,7 @@ func TestProductionRootVerifiesCommittedReleaseKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read release key statement: %v", err)
 	}
-	sig, err := os.ReadFile(statementPath + ".minisig")
+	sig, err := os.ReadFile(statementPath + SignatureSuffix)
 	if err != nil {
 		t.Fatalf("read release key signature: %v", err)
 	}

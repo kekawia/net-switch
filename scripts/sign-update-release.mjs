@@ -33,7 +33,7 @@ const regularFile = (file, maximum) => {
 invoke(['update-check-root']);
 if (!process.env[signingVariable]) throw new Error('The production release signing secret is not configured.');
 regularFile(statement, 65536);
-regularFile(statement + '.minisig', 65536);
+regularFile(statement + '.sig', 65536);
 const key = JSON.parse(readFileSync(statement, 'utf8'));
 if (typeof key.expiresAt !== 'string' || !(Date.parse(key.expiresAt) > Date.now())) {
   throw new Error('The root-signed release key needs a future expiry.');
@@ -50,7 +50,7 @@ for (const arch of ['x64', 'arm64']) {
   invoke(['update-verify-manifest', '--key-statement', statement, '--manifest', manifest,
     '--installer', installer, '--current', '0.0.0', '--arch', arch]);
 }
-for (const suffix of ['', '.minisig']) {
+for (const suffix of ['', '.sig']) {
   writeFileSync(path.join(artifacts, 'netswitch-release-key.json' + suffix), readFileSync(statement + suffix), { flag: 'wx' });
 }
 console.log('Verified both signed Windows installers and their complete root-key chain.');

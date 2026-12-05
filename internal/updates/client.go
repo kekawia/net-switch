@@ -120,9 +120,9 @@ func (c *Client) Check(ctx context.Context, current, architecture string) (*Offe
 		target *[]byte
 	}{
 		{"netswitch-release-key.json", &bundle.Key},
-		{"netswitch-release-key.json.minisig", &bundle.KeySignature},
+		{"netswitch-release-key.json" + SignatureSuffix, &bundle.KeySignature},
 		{"update-manifest-" + architecture + ".json", &bundle.Manifest},
-		{"update-manifest-" + architecture + ".json.minisig", &bundle.ManifestSignature},
+		{"update-manifest-" + architecture + ".json" + SignatureSuffix, &bundle.ManifestSignature},
 	} {
 		url, err := releaseAsset(release, version, item.name)
 		if err != nil {

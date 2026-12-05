@@ -6,8 +6,6 @@ import (
 	"os"
 
 	"github.com/kekawia/net-switch/internal/lifecycle"
-	// Signing and detached update application use Go's registered BLAKE2b hashes.
-	_ "golang.org/x/crypto/blake2b"
 )
 
 func main() {

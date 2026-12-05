@@ -34,14 +34,14 @@ func updateCommand(args []string) error {
 	version := flags.String("version", "", "release version")
 	architecture := flags.String("arch", "", "x64 or arm64")
 	installer := flags.String("installer", "", "installer file to hash or keep")
-	keyPath := flags.String("key", "", "unencrypted Minisign secret key file")
+	keyPath := flags.String("key", "", "unencrypted update secret key file (keep the root's offline)")
 	keyEnv := flags.String("key-env", "", "environment variable containing the release signing key")
 	publicPath := flags.String("public-key", "", "public key output, or release public key to authorize")
 	rootPath := flags.String("root-public-key", "", "offline root public key for signing-tool verification")
 	statementPath := flags.String("key-statement", "", "root-signed release key statement")
 	manifestPath := flags.String("manifest", "", "signed manifest to verify")
 	current := flags.String("current", "", "installed version for offline verification")
-	output := flags.String("out", "", "signed JSON output path; its signature uses .minisig")
+	output := flags.String("out", "", "signed JSON output path; its signature goes next to it with "+updates.SignatureSuffix)
 	expires := flags.String("expires", "", "required expiry in RFC3339 UTC")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -110,16 +110,20 @@ func updateCommand(args []string) error {
 		if *publicPath == "" {
 			return errors.New("issuing a release key requires --public-key")
 		}
-		public, err := readUpdateToolFile(*publicPath, 16384)
+		file, err := readUpdateToolFile(*publicPath, 16384)
 		if err != nil {
 			return err
 		}
-		statement := updates.ReleaseKeyStatement{Purpose: "netswitch-release-signing", PublicKey: string(public), IssuedAt: now, ExpiresAt: deadline}
+		public, err := updates.CanonicalPublicKey(string(file))
+		if err != nil {
+			return err
+		}
+		statement := updates.ReleaseKeyStatement{Purpose: "netswitch-release-signing", PublicKey: public, IssuedAt: now, ExpiresAt: deadline}
 		raw, err := json.MarshalIndent(statement, "", "  ")
 		if err != nil {
 			return err
 		}
-		signature, err := updates.SignMinisign(string(secret), raw, "Net Switch release signing key")
+		signature, err := updates.Sign(string(secret), updates.LabelReleaseKey, raw)
 		if err != nil {
 			return err
 		}
@@ -147,7 +151,7 @@ func updateCommand(args []string) error {
 		if err != nil {
 			return err
 		}
-		keySignature, err := readUpdateToolFile(*statementPath+".minisig", updates.MaxMetadataSize)
+		keySignature, err := readUpdateToolFile(*statementPath+updates.SignatureSuffix, updates.MaxMetadataSize)
 		if err != nil {
 			return err
 		}
@@ -155,13 +159,13 @@ func updateCommand(args []string) error {
 		if err != nil {
 			return err
 		}
-		// Signing an empty payload with the supplied key and checking against the
-		// authorized public key also handles its standard two-line file format.
-		proof, err := updates.SignMinisign(string(secret), nil, "key possession")
+		// Proves the supplied secret is the one the root authorized, before
+		// anything is signed with it.
+		proof, err := updates.Sign(string(secret), updates.LabelPossession, nil)
 		if err != nil {
 			return err
 		}
-		if err := updates.VerifyMinisign(key.PublicKey, nil, proof); err != nil {
+		if err := updates.Verify(key.PublicKey, updates.LabelPossession, nil, proof); err != nil {
 			return fmt.Errorf("release secret does not match the root statement: %w", err)
 		}
 		if deadline.After(key.ExpiresAt) {
@@ -185,7 +189,7 @@ func updateCommand(args []string) error {
 		if err != nil {
 			return err
 		}
-		signature, err := updates.SignMinisign(string(secret), raw, "Net Switch "+*architecture+" update "+*version)
+		signature, err := updates.Sign(string(secret), updates.LabelManifest, raw)
 		if err != nil {
 			return err
 		}
@@ -269,8 +273,8 @@ func verifyUpdateCommand(rootPath, statementPath, manifestPath, current, archite
 		path   string
 		target *[]byte
 	}{
-		{statementPath, &bundle.Key}, {statementPath + ".minisig", &bundle.KeySignature},
-		{manifestPath, &bundle.Manifest}, {manifestPath + ".minisig", &bundle.ManifestSignature},
+		{statementPath, &bundle.Key}, {statementPath + updates.SignatureSuffix, &bundle.KeySignature},
+		{manifestPath, &bundle.Manifest}, {manifestPath + updates.SignatureSuffix, &bundle.ManifestSignature},
 	} {
 		bytes, err := readUpdateToolFile(file.path, updates.MaxMetadataSize)
 		if err != nil {
@@ -316,7 +320,7 @@ func writeSignedUpdateOutput(path string, raw, signature []byte) error {
 	if err := createUpdateToolFile(path, raw, false); err != nil {
 		return err
 	}
-	if err := createUpdateToolFile(path+".minisig", signature, false); err != nil {
+	if err := createUpdateToolFile(path+updates.SignatureSuffix, signature, false); err != nil {
 		return errors.Join(err, os.Remove(path))
 	}
 	return nil

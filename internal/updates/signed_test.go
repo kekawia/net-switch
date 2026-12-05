@@ -3,7 +3,7 @@ package updates
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -14,120 +14,140 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/blake2b"
 )
 
-func TestMinisignBothSignaturesAndLegacyDomainSeparation(t *testing.T) {
+func signatureBytes(t *testing.T, signature []byte) []byte {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(strings.TrimSpace(string(signature)), signaturePrefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func signatureText(raw []byte) []byte {
+	return []byte(signaturePrefix + base64.StdEncoding.EncodeToString(raw) + "\n")
+}
+
+func TestCompositeSignatureNeedsBothHalvesAndItsLabel(t *testing.T) {
 	public, secret, err := GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
 	}
 	message := []byte(`{"version":"1.1.0"}`)
-	sig, err := SignMinisign(secret, message, "timestamp:123\tfile:manifest.json\thashed")
+	sig, err := Sign(secret, LabelManifest, message)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyMinisign(public, message, sig); err != nil {
+	if err := Verify(public, LabelManifest, message, sig); err != nil {
 		t.Fatal(err)
 	}
-	if raw, err := PublicKeyFromSecret(secret); err != nil || !strings.Contains(public, raw) {
-		t.Fatal("public/secret key disagreement", err)
+	if derived, err := PublicKeyFromSecret(secret); err != nil || derived+"\n" != public {
+		t.Fatal("public and secret key files disagree", err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(sig)), "\n")
-	legacy, _ := base64.StdEncoding.DecodeString(lines[1])
-	copy(legacy[:2], "Ed")
-	legacyLines := append([]string{}, lines...)
-	legacyLines[1] = base64.StdEncoding.EncodeToString(legacy)
-	hash := blake2b.Sum512(message)
+	other, otherSecret, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSig, err := Sign(otherSecret, LabelManifest, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := signatureBytes(t, sig)
+	otherRaw := signatureBytes(t, otherSig)
+	pqFlipped := append([]byte{}, raw...)
+	pqFlipped[100] ^= 1
+	classicFlipped := append([]byte{}, raw...)
+	classicFlipped[len(classicFlipped)-5] ^= 1
+	// Each half alone, completed with the other key's valid half, must fail:
+	// both halves are required.
+	pqOnly := concat(raw[:mldsa.MLDSA87SignatureSize], otherRaw[mldsa.MLDSA87SignatureSize:])
+	classicOnly := concat(otherRaw[:mldsa.MLDSA87SignatureSize], raw[mldsa.MLDSA87SignatureSize:])
 	for _, test := range []struct {
 		name               string
+		label              string
 		message, signature []byte
 	}{
-		{"wrong_file", []byte("changed"), sig},
-		{"trusted_comment", message, []byte(strings.Replace(string(sig), "timestamp:123", "timestamp:124", 1))},
-		{"missing_global_signature", message, []byte(strings.Join(lines[:3], "\n"))},
-		{"trailing_content", message, append(append([]byte{}, sig...), []byte("extra\n")...)},
-		{"legacy_hash_substitution", hash[:], []byte(strings.Join(legacyLines, "\n"))},
-		{"truncated", message, []byte("untrusted comment: x\nAA==\ntrusted comment: x\nAA==\n")},
+		{"wrong_message", LabelManifest, []byte("changed"), sig},
+		{"release_key_label", LabelReleaseKey, message, sig},
+		{"possession_label", LabelPossession, message, sig},
+		{"ml_dsa_half_changed", LabelManifest, message, signatureText(pqFlipped)},
+		{"p384_half_changed", LabelManifest, message, signatureText(classicFlipped)},
+		{"only_ml_dsa_half_valid", LabelManifest, message, signatureText(pqOnly)},
+		{"only_p384_half_valid", LabelManifest, message, signatureText(classicOnly)},
+		{"p384_half_missing", LabelManifest, message, signatureText(raw[:mldsa.MLDSA87SignatureSize])},
+		{"trailing_bytes", LabelManifest, message, signatureText(append(append([]byte{}, raw...), 0))},
+		{"trailing_line", LabelManifest, message, append(append([]byte{}, sig...), []byte("extra\n")...)},
+		{"two_line_breaks", LabelManifest, message, append(append([]byte{}, sig...), '\n')},
+		{"wrong_prefix", LabelManifest, message, []byte(strings.Replace(string(sig), signaturePrefix, "netswitch-pq2-sig:", 1))},
+		{"empty", LabelManifest, message, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if VerifyMinisign(public, test.message, test.signature) == nil {
+			if Verify(public, test.label, test.message, test.signature) == nil {
 				t.Fatal("invalid signature accepted")
 			}
 		})
 	}
-	other, _, err := GenerateKeyPair()
+	if Verify(other, LabelManifest, message, sig) == nil {
+		t.Fatal("wrong key accepted")
+	}
+	for _, key := range []string{"", "netswitch-pq1:", public + "\n", strings.Replace(public, publicKeyPrefix, "netswitch-pq1: ", 1), public[:len(public)-10] + "\n"} {
+		if Verify(key, LabelManifest, message, sig) == nil {
+			t.Fatalf("malformed public key %.24q accepted", key)
+		}
+	}
+	// A line break, as files carry one, is the only padding a key may have.
+	if Verify(strings.TrimSuffix(public, "\n"), LabelManifest, message, sig) != nil || Verify(strings.TrimSuffix(public, "\n")+"\r\n", LabelManifest, message, sig) != nil {
+		t.Fatal("a key's own line break was refused")
+	}
+}
+
+func TestSecretKeyFileDamageIsRefused(t *testing.T) {
+	_, secret, err := GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if VerifyMinisign(other, message, sig) == nil {
-		t.Fatal("wrong key accepted")
+	if !strings.HasPrefix(secret, "# ") || strings.Count(secret, "\n") != 2 {
+		t.Fatal("secret key file lost its warning line", secret)
 	}
-	secretLines, _ := minisignLines(secret, 2)
-	raw, _ := base64.StdEncoding.DecodeString(secretLines[1])
-	raw[70] ^= 1
-	secretLines[1] = base64.StdEncoding.EncodeToString(raw)
-	if _, err := SignMinisign(strings.Join(secretLines, "\n"), message, "test"); err == nil {
-		t.Fatal("corrupt private key accepted")
+	lines := strings.Split(strings.TrimSpace(secret), "\n")
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(lines[1], secretKeyPrefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []int{0, 40, len(raw) - 1} {
+		damaged := append([]byte{}, raw...)
+		damaged[at] ^= 1
+		text := lines[0] + "\n" + secretKeyPrefix + base64.StdEncoding.EncodeToString(damaged) + "\n"
+		if _, err := Sign(text, LabelManifest, nil); err == nil {
+			t.Fatalf("damaged secret key (byte %d) signed", at)
+		}
+	}
+	for _, text := range []string{lines[1], lines[1] + "\n" + lines[1] + "\n", "# only a comment\n"} {
+		_, err := Sign(text, LabelManifest, nil)
+		if (text == lines[1]) != (err == nil) {
+			t.Fatalf("secret key file %.30q: error %v", text, err)
+		}
 	}
 }
 
 func TestDevelopmentRootIsExplicitAndCannotShip(t *testing.T) {
-	seed := sha256.Sum256([]byte("Net Switch development root, never a release trust anchor"))
-	key := signingKey{private: ed25519.NewKeyFromSeed(seed[:])}
-	copy(key.id[:], seed[:8])
-	if key.publicText() != DevelopmentRootPublicKey {
-		t.Fatal("development root fixture drifted")
+	derived, err := PublicKeyFromSecret(DevelopmentRootSecret())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if derived != DevelopmentRootPublicKey {
+		t.Fatalf("development root fixture drifted; its public key is now:\n%s", derived)
 	}
 	if RootPublicKey == DevelopmentRootPublicKey && CheckProductionRoot() == nil {
 		t.Fatal("development root passed release gate")
 	}
 }
 
-func TestOfficialUnencryptedKeyWithoutChecksumStillChecksItsPublicHalf(t *testing.T) {
-	public, secret, err := GenerateKeyPair()
+func TestProductionRootRefusesTheDevelopmentKeyOrEitherHalfOfIt(t *testing.T) {
+	development, err := parsePublicKey(DevelopmentRootPublicKey)
 	if err != nil {
 		t.Fatal(err)
-	}
-	lines, err := minisignLines(secret, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := base64.StdEncoding.DecodeString(lines[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	clear(raw[126:])
-	keyText := func() string { return lines[0] + "\n" + base64.StdEncoding.EncodeToString(raw) + "\n" }
-	sig, err := SignMinisign(keyText(), []byte("official unencrypted format"), "fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := VerifyMinisign(public, []byte("official unencrypted format"), sig); err != nil {
-		t.Fatal(err)
-	}
-	raw[70] ^= 1
-	if _, err := SignMinisign(keyText(), nil, "fixture"); err == nil {
-		t.Fatal("unchecked private seed/public key mismatch")
-	}
-	raw[70] ^= 1
-	raw[126] = 1
-	if _, err := SignMinisign(keyText(), nil, "fixture"); err == nil {
-		t.Fatal("invalid nonzero checksum accepted")
-	}
-}
-
-func TestProductionRootRefusesDevelopmentKeyWithAnyLabelOrID(t *testing.T) {
-	key, err := publicKeyBytes(DevelopmentRootPublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key[2] ^= 1
-	for _, text := range []string{DevelopmentRootPublicKey, untrustedPrefix + "another label\n" + DevelopmentRootPublicKey + "\n", base64.StdEncoding.EncodeToString(key)} {
-		if err := checkProductionRoot(text); err == nil {
-			t.Fatal("development private key accepted as production root")
-		}
 	}
 	public, _, err := GenerateKeyPair()
 	if err != nil {
@@ -135,6 +155,22 @@ func TestProductionRootRefusesDevelopmentKeyWithAnyLabelOrID(t *testing.T) {
 	}
 	if err := checkProductionRoot(public); err != nil {
 		t.Fatal("independent root refused", err)
+	}
+	independent, err := parsePublicKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed := func(pq, classic publicKey) string {
+		text, err := publicKey{mldsa: pq.mldsa, p384: classic.p384}.text()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	for _, text := range []string{DevelopmentRootPublicKey, DevelopmentRootPublicKey + "\n", mixed(development, independent), mixed(independent, development)} {
+		if err := checkProductionRoot(text); err == nil {
+			t.Fatal("a root sharing the public development key was accepted")
+		}
 	}
 }
 
@@ -160,7 +196,7 @@ func newSigningFixture(t *testing.T) signingFixture {
 	installer := []byte("a signed test installer, never executed")
 	digest := sha256.Sum256(installer)
 	return signingFixture{root: root, rootSecret: rootSecret, releaseSecret: releaseSecret, now: now, installer: installer,
-		key:      ReleaseKeyStatement{Purpose: "netswitch-release-signing", PublicKey: release, IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(48 * time.Hour)},
+		key:      ReleaseKeyStatement{Purpose: "netswitch-release-signing", PublicKey: strings.TrimSpace(release), IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(48 * time.Hour)},
 		manifest: Manifest{Product: "net-switch", Architecture: "x64", Version: "1.1.0", URL: InstallerURL("1.1.0", "x64"), SHA256: hex.EncodeToString(digest[:]), Size: int64(len(installer)), IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour)},
 	}
 }
@@ -175,11 +211,11 @@ func (f signingFixture) bundle(t *testing.T) Bundle {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keySig, err := SignMinisign(f.rootSecret, key, "Net Switch release key")
+	keySig, err := Sign(f.rootSecret, LabelReleaseKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifestSig, err := SignMinisign(f.releaseSecret, manifest, "Net Switch x64 update")
+	manifestSig, err := Sign(f.releaseSecret, LabelManifest, manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,6 +238,7 @@ func TestSignedChainRejectsAuthenticatedWrongContracts(t *testing.T) {
 		{"key_purpose", func(f *signingFixture) { f.key.Purpose = "another-product" }},
 		{"key_expired", func(f *signingFixture) { f.key.ExpiresAt = f.now }},
 		{"key_future", func(f *signingFixture) { f.key.IssuedAt = f.now.Add(time.Minute) }},
+		{"key_not_a_key", func(f *signingFixture) { f.key.PublicKey = "netswitch-pq1:AAAA" }},
 		{"product", func(f *signingFixture) { f.manifest.Product = "another-product" }},
 		{"architecture", func(f *signingFixture) { f.manifest.Architecture = "arm64" }},
 		{"same_version", func(f *signingFixture) { f.manifest.Version = "1.0.0" }},
@@ -233,6 +270,20 @@ func TestSignedChainRejectsAuthenticatedWrongContracts(t *testing.T) {
 	if _, err := VerifyBundle(fixture.root, bundle, "1.0.0", "x64", fixture.now); err == nil {
 		t.Fatal("changed root statement accepted")
 	}
+	// The manifest's signature can't stand in for the statement's, or the
+	// reverse: each is made for its own label.
+	bundle = fixture.bundle(t)
+	swapped := Bundle{Key: bundle.Key, KeySignature: bundle.KeySignature, Manifest: bundle.Key, ManifestSignature: bundle.KeySignature}
+	if _, err := VerifyBundle(fixture.root, swapped, "1.0.0", "x64", fixture.now); err == nil {
+		t.Fatal("the root's statement signature was accepted as a manifest signature")
+	}
+	releaseSignedStatement, err := Sign(fixture.releaseSecret, LabelReleaseKey, bundle.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyReleaseKey(fixture.root, bundle.Key, releaseSignedStatement, fixture.now); err == nil {
+		t.Fatal("a release key authorized itself")
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -243,8 +294,8 @@ func TestClientUsesNumericRepositorySignedAssetsAndBoundedDownload(t *testing.T)
 	f := newSigningFixture(t)
 	b := f.bundle(t)
 	files := map[string][]byte{
-		"netswitch-release-key.json": b.Key, "netswitch-release-key.json.minisig": b.KeySignature,
-		"update-manifest-x64.json": b.Manifest, "update-manifest-x64.json.minisig": b.ManifestSignature,
+		"netswitch-release-key.json": b.Key, "netswitch-release-key.json" + SignatureSuffix: b.KeySignature,
+		"update-manifest-x64.json": b.Manifest, "update-manifest-x64.json" + SignatureSuffix: b.ManifestSignature,
 		"NetSwitch-Setup-1.1.0-x64.exe": f.installer,
 	}
 	var assets []any
