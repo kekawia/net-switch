@@ -198,7 +198,7 @@ func ControlService(serviceCtx context.Context, ready func(), c Config, log func
 	go clearRestartDelayWhenHealthy(ctx, c.Data, log)
 	// No credential, HTTP port or session token is published to a file.
 	log(fmt.Sprintf("Control ready (PID %d); owner=%s", os.Getpid(), owner.Name))
-	alreadyStopped := false
+	alreadyStopped, systemShutdown := false, false
 	select {
 	case err = <-failures:
 		// Only an explicit service stop or Quit may commit routing=false.
@@ -210,16 +210,24 @@ func ControlService(serviceCtx context.Context, ready func(), c Config, log func
 	case err = <-crash.Failures():
 		return err // preserve the lease while SCM restarts Control
 	case <-serviceCtx.Done():
-		if errors.Is(context.Cause(serviceCtx), service.ErrRestart) {
+		cause := context.Cause(serviceCtx)
+		if errors.Is(cause, service.ErrRestart) {
 			return service.ErrRestart
 		}
+		systemShutdown = errors.Is(cause, service.ErrSystemShutdown)
 	case <-quit:
 		alreadyStopped = true
 	}
 	shutdown, stop := context.WithTimeout(context.Background(), 25*time.Second)
 	defer stop()
 	if !alreadyStopped {
-		if shutdownErr := stopInstalledControl(shutdown, c.Data, core); shutdownErr != nil {
+		var shutdownErr error
+		if systemShutdown {
+			shutdownErr = core.ShutdownForSystem(shutdown)
+		} else {
+			shutdownErr = stopInstalledControl(shutdown, c.Data, core)
+		}
+		if shutdownErr != nil {
 			return errors.Join(err, shutdownErr)
 		}
 	}

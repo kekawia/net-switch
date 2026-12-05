@@ -97,8 +97,10 @@ func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, updates
 			return false, 0
 		case request := <-requests:
 			switch request.Cmd {
-			case svc.Stop, svc.Shutdown:
+			case svc.Stop:
 				stopping(nil)
+			case svc.Shutdown:
+				stopping(ErrSystemShutdown)
 			case svc.Cmd(128):
 				stopping(ErrRestart)
 			case svc.PowerEvent:

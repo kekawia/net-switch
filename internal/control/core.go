@@ -1381,7 +1381,9 @@ func (c *Core) shutdown(ctx context.Context, reason shutdownReason) error {
 		c.mu.Unlock()
 		return err
 	})
-	if err != nil {
+	if err != nil && reason == systemShutdown {
+		c.log("Windows is shutting down and stops the engine's service itself; Control's stop request ended: %v", err)
+	} else if err != nil {
 		c.mu.Lock()
 		c.quitting = false
 		c.mu.Unlock()
