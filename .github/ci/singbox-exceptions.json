@@ -9,13 +9,6 @@
       "reason": "Historical architecture and retirement documentation"
     },
     {
-      "path": "CONTRIBUTING.md",
-      "sha256": "3ed3d2853f77522a98c6d7859731f18d9333e13c5e297829296687d98ce5fcca",
-      "matches": 3,
-      "category": "historical-doc",
-      "reason": "Historical architecture and retirement documentation"
-    },
-    {
       "path": "README.md",
       "sha256": "386638a35e72d20a26cae05d481ae2b9e6ce62063d11eeea540956995bc6180d",
       "matches": 5,
