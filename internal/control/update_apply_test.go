@@ -132,8 +132,18 @@ func TestNativeUpdateRoutesKeepCompatibilityAndAuthorizationBoundaries(t *testin
 }
 
 func TestUpdateServiceStopPreservesLatestOwnerRoutingChoice(t *testing.T) {
-	for _, explicitStop := range []bool{false, true} {
-		t.Run(map[bool]string{false: "still-on", true: "owner-stopped"}[explicitStop], func(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		explicitStop bool
+		stop         func(*Core, context.Context) error
+	}{
+		{"still-on", false, (*Core).ShutdownForService},
+		{"owner-stopped", true, (*Core).ShutdownForService},
+		{"still-on-windows-shutdown", false, (*Core).ShutdownForSystem},
+		{"owner-stopped-windows-shutdown", true, (*Core).ShutdownForSystem},
+	} {
+		explicitStop := test.explicitStop
+		t.Run(test.name, func(t *testing.T) {
 			c, _, clock, files := testCore(t, map[string]any{"lines": testLines()})
 			c.op.ServiceMode = true
 			backend := &fakeUpdateBackend{status: &updates.Status{Operation: "update-one", Phase: "downloading", Version: "1.1.0"}}
@@ -147,7 +157,7 @@ func TestUpdateServiceStopPreservesLatestOwnerRoutingChoice(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := c.ShutdownForService(context.Background()); err != nil {
+			if err := test.stop(c, context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			intent := js.Object(c.op.Journal.Values()["updateIntent"])

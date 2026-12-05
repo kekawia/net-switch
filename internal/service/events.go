@@ -8,6 +8,12 @@ import (
 
 var ErrRestart = errors.New("service restart requested; preserve routing")
 
+// ErrSystemShutdown is the cause of a stop Windows sends while the PC shuts
+// down. Windows then stops every service at once and ignores dependencies, so
+// a service may find another one already gone:
+// https://learn.microsoft.com/windows/win32/services/service-control-handler-function
+var ErrSystemShutdown = errors.New("system shutdown")
+
 type Event struct {
 	Suspend        bool
 	SessionChanged bool

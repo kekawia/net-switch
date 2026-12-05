@@ -104,6 +104,31 @@ func TestStopWithinItsBoundKeepsTheProgramsOutcome(t *testing.T) {
 	}
 }
 
+// Windows sends Shutdown, not Stop, while the PC shuts down, and then stops
+// every service at once; the program must be able to tell the two apart.
+func TestShutdownTellsTheProgramWindowsIsShuttingDown(t *testing.T) {
+	for _, test := range []struct {
+		cmd  svc.Cmd
+		want error
+	}{{svc.Stop, context.Canceled}, {svc.Shutdown, ErrSystemShutdown}} {
+		var cause atomic.Pointer[error]
+		h := &handler{name: "test", run: func(ctx context.Context, ready func()) error {
+			ready()
+			<-ctx.Done()
+			got := context.Cause(ctx)
+			cause.Store(&got)
+			return nil
+		}}
+		specific, code, stopped := stopService(t, h, 5*time.Second, test.cmd)
+		if !stopped || specific || code != 0 {
+			t.Fatalf("command %d ended as stopped=%t specific=%t code=%d, want a clean stop", test.cmd, stopped, specific, code)
+		}
+		if got := cause.Load(); got == nil || !errors.Is(*got, test.want) {
+			t.Fatalf("command %d gave the program cause %v, want %v", test.cmd, got, test.want)
+		}
+	}
+}
+
 func TestSCMRetainsOnlyDirectCompletedExitOutcome(t *testing.T) {
 	for _, failure := range []error{completedExit(3), errors.Join(completedExit(3), errors.New("late close")), nil} {
 		h := &handler{run: func(context.Context, func()) error { return failure }}
