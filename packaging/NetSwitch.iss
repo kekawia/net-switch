@@ -22,6 +22,8 @@
 AppId={{3ECce0AD-AE44-4768-8219-2C15C098976C}
 AppName=Net Switch
 AppVersion={#AppVersion}
+; The file version Explorer shows, and SignPath checks, on the installer.
+VersionInfoVersion={#AppVersion}
 AppPublisher=Net Switch
 DefaultDirName={autopf}\Net Switch
 DefaultGroupName=Net Switch
@@ -45,6 +47,13 @@ SolidCompression=yes
 CloseApplications=no
 RestartApplications=no
 UninstallLogging=yes
+#ifdef SignedUninstallerDir
+; Signed releases only (scripts/build-windows-installer.ps1 -ForSigning and
+; -SignedFrom): the uninstaller, which is also Setup's temporary copy of
+; itself, carries the signature SignPath put on the file in this folder.
+SignedUninstaller=yes
+SignedUninstallerDir={#SignedUninstallerDir}
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
@@ -59,6 +68,16 @@ Source: "{#StageDir}\assets\net-switch.ico"; DestDir: "{app}\assets"; Flags: ign
 [Icons]
 Name: "{autoprograms}\Net Switch"; Filename: "{app}\netswitch-desktop.exe"; WorkingDir: "{app}"; IconFilename: "{app}\assets\net-switch.ico"
 Name: "{autodesktop}\Net Switch"; Filename: "{app}\netswitch-desktop.exe"; WorkingDir: "{app}"; IconFilename: "{app}\assets\net-switch.ico"; Tasks: desktopicon
+
+[UninstallDelete]
+; netswitchctl install creates {app} and {app}\assets (publishRootDesktopFiles)
+; before [Files] copies the icon in, so Inno never records either folder and
+; would leave both behind, empty, when a fresh install is uninstalled (installs
+; that began as 0.3.x had them recorded by that version's Inno). Entries run in
+; reverse after everything else, and a folder still holding unins000.* is
+; retried once Inno deletes those (Setup.UninstallLog.pas, DirsNotRemoved).
+Type: dirifempty; Name: "{app}"
+Type: dirifempty; Name: "{app}\assets"
 
 [Run]
 Filename: "{app}\netswitch-desktop.exe"; WorkingDir: "{app}"; Description: "Open Net Switch"; Flags: postinstall nowait skipifsilent runasoriginaluser

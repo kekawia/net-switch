@@ -59,48 +59,19 @@ jobs:
     with:
       version: ${{ needs.release-gate.outputs.version }}
 
+  # Signed through SignPath: the run waits twice for the approver there
+  # (programs, then installers) and hands on release-windows-<arch>.
   windows-installers:
-    name: Build Windows ${{ matrix.arch }} installer
     needs: release-gate
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            runner: windows-latest
-          - arch: arm64
-            runner: windows-11-arm
-    env:
-      NODE_OPTIONS: --max-old-space-size=2048
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/cache-pinned-archive
-        with:
-          artifact: go
-      - uses: ./.github/actions/cache-pinned-archive
-        with:
-          artifact: wintun
-      - uses: ./.github/actions/cache-pinned-archive
-        with:
-          artifact: webview2
-      - uses: ./.github/actions/cache-pinned-archive
-        with:
-          artifact: inno
-      - name: Build the pinned production installer
-        shell: pwsh
-        env:
-          RELEASE_VERSION: ${{ needs.release-gate.outputs.version }}
-          RELEASE_ARCH: ${{ matrix.arch }}
-        run: ./scripts/build-windows-installer.ps1 -Arch $env:RELEASE_ARCH -Version $env:RELEASE_VERSION
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-windows-${{ matrix.arch }}
-          path: dist/NetSwitch-Setup-${{ needs.release-gate.outputs.version }}-${{ matrix.arch }}.exe
-          if-no-files-found: error
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/windows-signed-build.yml
+    with:
+      version: ${{ needs.release-gate.outputs.version }}
+      signing-policy: release-signing
+    secrets:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
 
   linux-packages:
     needs: release-gate
