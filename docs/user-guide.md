@@ -19,15 +19,17 @@ situation, for when you want to know why an app ended up on a line.
 
 ## Starting and quitting
 
-Open **Net Switch** from the Start menu. Windows asks for administrator
-permission when Net Switch starts; that is what lets it move app traffic.
-Routing turns on by itself.
+Open **Net Switch** from the Start menu. It doesn't ask for administrator
+permission: installing gave its two Windows services the rights they need to
+move app traffic. Press **Turn on** to start routing.
 
 **Start with Windows**, in the window's **Settings**, starts Net Switch when you
-sign in, with its tray icon and without the window. It also stops the
-permission prompt: turning it on sets up a scheduled task that Windows lets
-start Net Switch's service without asking, and opening Net Switch uses that
-task too. Turning it off removes the task, and so does uninstalling.
+sign in, with its tray icon and without the window, and turns routing on.
+Turning it off removes that sign-in entry, and so does uninstalling.
+
+Otherwise routing stays as you left it until Windows restarts: opening Net
+Switch again doesn't turn it on by itself. After a restart, routing is off
+until you sign in with **Start with Windows** on, or turn it on yourself.
 
 Closing the window keeps routing on, and the icon stays in the taskbar corner.
 To get the window back, open Net Switch again from the Start menu, or click the
@@ -337,7 +339,7 @@ window's **Settings**.
   ```
 
   Routing stops and every app uses Windows' normal connection again. Net Switch
-  stays off until you open it again.
+  stays off until you open it again and press **Turn on**.
 - **A website keeps signing me out.** Stop combining, or put that browser on one
   line.
 - **A line shows Checking… for a long time.** Its address came back but its

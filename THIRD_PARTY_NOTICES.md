@@ -1,12 +1,14 @@
 # Third-party software
 
-Net Switch's own code is under the MIT license (see `LICENSE`). The installer
-also ships the separate programs below, each under its own license. They run as
-separate programs; Net Switch does not modify them. The one exception is the Go
-code compiled into Net Switch's own helper program (see the end). "MIT" applies
-to Net Switch's code only, not to the installer as a whole.
+Net Switch's own code is under the MIT license (see `LICENSE`). The Windows
+installer and the Linux packages also include the components below, each under
+its own license. "MIT" applies to Net Switch's code only, not to the installer
+or packages as a whole. On Windows, the installed copy keeps each license text
+in its `licenses` folder.
 
-## Wintun 0.14.1
+## Shipped as their own files (Windows)
+
+### Wintun 0.14.1
 
 - What it does here: the Windows driver behind the virtual network adapter,
   from the official
@@ -15,13 +17,74 @@ to Net Switch's code only, not to the installer as a whole.
   license, which allows shipping it unmodified with other software:
   `licenses\wintun-LICENSE.txt`.
 
-## Node.js
+### Microsoft Edge WebView2 Loader
 
-- What it does here: runs Net Switch (`runtime\node.exe`).
-- Copyright Node.js contributors, under the MIT license, with notices for the
-  components Node.js includes.
-- License text in the installed copy: `runtime\LICENSE` and
-  `licenses\node-LICENSE.txt`, taken unchanged from the official Node.js build.
+- What it does here: `WebView2Loader.dll`
+  v1.0.4314.35, from
+  [Microsoft.Web.WebView2](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4314.35),
+  lets the Net Switch window show itself in the Edge WebView2 control.
+- License text: `licenses\webview2-LICENSE.txt`.
+
+## Compiled into Net Switch's own programs
+
+### Go runtime and Go modules
+
+Net Switch's programs are written in Go, so the Go runtime and standard
+library (Go 1.27.4) are compiled into them, unmodified, together with these
+modules:
+
+- [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys),
+  [golang.org/x/time](https://pkg.go.dev/golang.org/x/time) and
+  [golang.org/x/exp](https://pkg.go.dev/golang.org/x/exp): copyright The Go
+  Authors, BSD-3-Clause, the same text as Go's own: `licenses\go-LICENSE.txt`.
+- [google/btree](https://github.com/google/btree) v1.1.2: Apache License 2.0,
+  `licenses\btree-LICENSE.txt`.
+- [gVisor](https://gvisor.dev)'s network stack: copyright The gVisor Authors,
+  Apache License 2.0, `licenses\gvisor-LICENSE.txt` and
+  `licenses\gvisor-AUTHORS.txt`. Net Switch modifies eleven of its files, each
+  with a modification notice (see below).
+
+The Linux packages also include:
+
+- [wireguard-go](https://git.zx2c4.com/wireguard-go), unmodified, for Linux
+  TUN I/O;
+- [cilium/ebpf](https://github.com/cilium/ebpf), unmodified, for loading eBPF
+  programs and maps;
+- [netlink](https://github.com/vishvananda/netlink) and
+  [netns](https://github.com/vishvananda/netns), unmodified, for Linux routing
+  and network namespaces;
+- [godbus/dbus](https://github.com/godbus/dbus) v5.2.4 (BSD-2-Clause), to show
+  pairing codes through the owner's session bus;
+- [fyne.io/systray](https://github.com/fyne-io/systray) v1.12.2 (Apache License
+  2.0), for the Linux tray menu.
+
+Their license texts are kept in this repository's `vendor` folder.
+
+### gVisor changes
+
+The generator (`scripts/generate-gvisor.mjs`) applies these patches, in
+filename order, to the pinned upstream files:
+
+- `third_party/gvisor-local-close.patch` adds the opt-in local-app close
+  admission, TIME_WAIT handling, the retained-buffer budget and buffer
+  accounting hooks in five files. It also adds `dispatcher_netswitch_test.go`,
+  marked "Net Switch addition, not upstream".
+- `third_party/gvisor-provenance.patch` carries packet provenance across
+  packet clones, conservative IPv4/IPv6 fragment reassembly and TCP forwarder
+  requests in three files (`packet_buffer.go`, `reassembler.go` and
+  `forwarder.go`). It also adds `provenance_netswitch_test.go`, marked "Net
+  Switch addition, not upstream".
+- `third_party/gvisor-rto-recovery.patch` changes `rack.go` and `snd.go` to
+  keep TCP timeout recovery going until its flight drains.
+- `third_party/gvisor-sack-cache.patch` shares a bounded SACK node cache in
+  `sack_scoreboard.go`, so idle connections need no private node free list.
+- `third_party/gvisor-tcp-retry-limit.patch` changes `snd.go` so only
+  retransmission timeouts count against a connection's retry limit, not fast
+  or RACK resends.
+- `third_party/gvisor-tlp-recovery.patch` changes `rack.go` to align RACK
+  tail-loss probe scheduling and episode completion with RFC 8985.
+
+The license and authors are kept in the generated source and vendor trees.
 
 ## Lucide icons
 
@@ -29,67 +92,11 @@ to Net Switch's code only, not to the installer as a whole.
 - ISC license (with some icons from Feather under MIT): see
   `licenses\lucide-ISC.txt`.
 
-## Go runtime and golang.org/x/sys
+## Modules in the Linux engine
 
-The unshipped Net Switch 1.0 Linux desktop also uses
-[godbus/dbus v5.2.4](https://github.com/godbus/dbus/tree/v5.2.4), under BSD-2-Clause,
-to show pairing codes through the owner's session bus. Its license is retained
-in `vendor/github.com/godbus/dbus/v5/LICENSE`.
-
-It also uses [fyne.io/systray v1.12.2](https://github.com/fyne-io/systray/tree/v1.12.2),
-under the Apache License 2.0, for the Linux system tray menu. Its license is
-retained in `vendor/fyne.io/systray/LICENSE`.
-
-- What it does here: `helper\netswitch-helper.exe` is Net Switch's own small
-  program (its source is in the repository's `helper` folder) that reads the
-  line meters and the connections that go around routing. It is written in Go, so the Go runtime
-  and standard library (Go 1.27.4) and
-  [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) v0.49.0 are compiled
-  into it, unmodified.
-- Copyright 2009 The Go Authors. Both are under the same BSD-style
-  (3-clause) license. License text in the installed copy:
-  `licenses\go-LICENSE.txt`, taken unchanged from the official Go release.
-  golang.org/x/sys ships the same text.
-
-## Microsoft Edge WebView2 Loader
-
-The unshipped Net Switch 1.0 Windows desktop app embeds
-[Microsoft.Web.WebView2](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4314.35)
-`WebView2Loader.dll` v1.0.4314.35 to host the Edge WebView2 control.
-License text in the installed copy: `licenses\webview2-LICENSE.txt`.
-
-## Net Switch 1.0 engine core (not yet shipped)
-
-The new engine's own code is MIT licensed. The list below comes from the compiled
-Linux production binary, generated and checked by `scripts/engine-notices.mjs`.
-It does not replace the 0.3.x programs listed above. Windows uses the shared core
-and its native Windows platform implementation.
-
-- The unshipped `netswitch-cleanup` tool includes the Go runtime and golang.org/x/sys under the same BSD-3-Clause licenses as the helper.
-
-gVisor is copyright The gVisor Authors. Net Switch modifies eleven files,
-each with a modification notice. `third_party/gvisor-local-close.patch` contains
-the opt-in local-app close admission, TIME_WAIT handling, retained-buffer budget
-and buffer accounting hooks in five files. It also adds
-`dispatcher_netswitch_test.go`, marked "Net Switch addition, not upstream".
-`third_party/gvisor-provenance.patch` carries packet provenance across packet
-clones, conservative IPv4/IPv6 fragment reassembly and TCP forwarder requests in
-three files (`packet_buffer.go`, `reassembler.go` and `forwarder.go`), and adds
-`provenance_netswitch_test.go`, marked "Net Switch addition, not upstream".
-`third_party/gvisor-rto-recovery.patch` changes `rack.go` and `snd.go` to preserve
-TCP timeout recovery until its flight drains, independently of the opt-in hooks.
-`third_party/gvisor-sack-cache.patch` shares a bounded SACK node cache in
-`sack_scoreboard.go` so idle connections need no private node free list.
-`third_party/gvisor-tcp-retry-limit.patch` changes `snd.go` so only retransmission
-timeouts count against a connection's retry limit, not fast or RACK resends.
-`third_party/gvisor-tlp-recovery.patch` changes `rack.go` to align RACK tail-loss
-probe scheduling and episode completion with RFC 8985.
-The generator applies the reproducible patches in filename order. License and
-authors are preserved in the generated source and vendor trees. wireguard-go is
-copyright WireGuard LLC and is used unmodified for Linux TUN I/O. cilium/ebpf is
-copyright Nathan Sweet, Cloudflare and Authors of Cilium and is used unmodified
-for Linux eBPF program and map loading. netlink and netns are used unmodified for
-Linux routing and network namespaces.
+The list below is generated from the compiled Linux production binary by
+`scripts/engine-notices.mjs` and checked in CI. A new compiled module needs a
+license review before it can be added.
 
 <!-- engine-modules:start -->
 Go 1.27.4 runtime and standard library: BSD-3-Clause (the toolchain's LICENSE and PATENTS).

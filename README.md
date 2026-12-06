@@ -50,8 +50,11 @@ Get the installer for your PC from the
 - **Intel or AMD, Windows 10 or 11:** `NetSwitch-Setup-<version>-x64.exe`.
 - **ARM64, Windows 11:** `NetSwitch-Setup-<version>-arm64.exe`.
 
-Run it to install Net Switch and its bundled runtime and routing engine.
-The ARM64 tray uses .NET Framework 4.8.1, included in Windows 11 22H2 and newer.
+Run it to install Net Switch. The window uses Microsoft Edge WebView2, which
+comes with Windows 11 and most Windows 10 PCs; without it, the window opens in
+your browser instead.
+
+On Linux, see [Linux packages](docs/linux-packages.md).
 
 The installer isn't code-signed yet (see the
 [code signing policy](#code-signing-policy)), so Windows SmartScreen may warn
@@ -66,10 +69,10 @@ gh attestation verify NetSwitch-Setup-<version>-arm64.exe -R kekawia/net-switch
 
 ## Before you install
 
-- **It needs administrator permission.** It routes traffic through its own
-  virtual network adapter and sees which app owns each connection. Windows asks
-  each time Net Switch starts, unless you turn on **Start with Windows** in its
-  settings. The window and tray icon run as you.
+- **Installing needs administrator permission, once.** Net Switch routes
+  traffic through its own virtual network adapter and sees which app owns each
+  connection, so it runs as two Windows services. After that, opening it
+  doesn't ask again. The window and tray icon run as you.
 - **One connection still uses one line.** Combining spreads *connections* across
   your lines; it doesn't split a single connection. A big file downloaded over
   one connection gets one line's speed. That would need a bonding server on the
@@ -90,13 +93,14 @@ gh attestation verify NetSwitch-Setup-<version>-arm64.exe -R kekawia/net-switch
 
 ## First run
 
-1. Open **Net Switch** from the Start menu and accept the administrator prompt.
-   The connection Windows uses for the internet becomes your main line.
+1. Open **Net Switch** from the Start menu. The connection Windows uses for the
+   internet becomes your main line.
 2. Your other connections show up as **Add a line**. Add the ones you want.
-3. In the app list, pick a line for an app to send it there. New connections
+3. Press **Turn on** to start routing.
+4. In the app list, pick a line for an app to send it there. New connections
    move at once. A download that's already running keeps its line until you
    pause and resume it.
-4. Turn on **Combine** if you want the apps you haven't placed to use all your
+5. Turn on **Combine** if you want the apps you haven't placed to use all your
    lines. Each app then offers **Shared** and every line, so you can keep some
    apps on one.
 
@@ -105,7 +109,8 @@ for chosen apps, give it a data cap, or remove it.
 
 Closing the window keeps routing on, and the tray icon brings it back. **Quit
 Net Switch** turns routing off, and every app goes back to Windows' normal
-connection.
+connection. Routing stays off until you turn it on again, or until you sign in
+with **Start with Windows** on (in the window's **Settings**).
 
 Net Switch may offer two Windows changes, each with its own button: keeping the
 main line as the default when Net Switch is off, and keeping Wi-Fi connected
@@ -118,9 +123,10 @@ the tray in more detail.
 ## Updating
 
 When a newer version is out, Net Switch says so in its window (and in the tray
-icon's right-click menu). Press **Download**, then run the installer: it closes
-Net Switch, updates it in place and keeps your settings, including your lines
-from older versions. You can also just download the latest installer from the
+icon's right-click menu). Press **Update now**: it downloads the update,
+checks its signature, installs it and reopens Net Switch with your settings.
+Routing reconnects during the installation. You can also download the latest
+installer from the
 [releases page](https://github.com/kekawia/net-switch/releases/latest) and
 run it over your current copy.
 
@@ -138,17 +144,20 @@ right away.
 
 Use **Settings → Apps → Installed apps → Net Switch → Uninstall**. It asks
 whether to undo the Windows settings Net Switch changed (yes is the default),
-and it removes the tasks that start Net Switch with Windows. Your Net Switch
-settings stay in `%LOCALAPPDATA%\Net Switch`; delete that folder if you don't
-plan to reinstall.
+removes its services, and removes the entry that starts Net Switch with
+Windows. Your routing settings go with it once the Windows changes are undone.
+Your tray preferences stay in `%LOCALAPPDATA%\Net Switch`; delete that folder
+if you don't plan to reinstall.
 
 ## How it works
 
-Net Switch runs [sing-box](https://github.com/SagerNet/sing-box) as a local
-routing engine behind a virtual network adapter. sing-box sees which program
-opened each new connection, and Net Switch tells it which line to send that
-program's connections through. A small Node.js server keeps the rules up to
-date, watches every line, and serves the window as a page on `127.0.0.1`.
+Net Switch has its own routing engine, written in Go on
+[gVisor](https://gvisor.dev)'s network stack, behind a virtual network adapter
+([Wintun](https://www.wintun.net)). The engine sees which program opened each
+new connection and sends it out through the line you chose. A second service
+keeps the rules up to date, watches every line, and serves the window as a
+page on `127.0.0.1`. Both run as Windows services; the window and tray icon run
+as you.
 
 Your traffic goes straight out through your own connections; nothing is relayed
 through a server of mine, and there's no telemetry. [SECURITY.md](SECURITY.md)
@@ -157,9 +166,7 @@ only network requests it makes on its own.
 
 ## Building from source
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). There are no npm dependencies, and
-`node dev/demo-server.mjs` shows the window with sample data, without
-administrator rights or a second connection.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Code signing policy
 
@@ -182,16 +189,18 @@ until it's approved, the installers are unsigned.
   which WireGuard LLC signs.
 - **Privacy:** no telemetry, and nothing about you or your apps is sent
   anywhere. On its own, Net Switch only checks each line's internet with small
-  requests to Cloudflare (1.1.1.1) or Google (8.8.8.8) and asks GitHub about new
-  versions; [SECURITY.md](SECURITY.md#what-it-sends-over-the-network) says
-  exactly when and what. Those services' own policies:
+  requests to Cloudflare (1.1.1.1), Google (8.8.8.8) or Quad9 (9.9.9.9) and
+  asks GitHub about new versions;
+  [SECURITY.md](SECURITY.md#what-it-sends-over-the-network) says exactly when
+  and what. Those services' own policies:
   [Cloudflare](https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/),
-  [Google](https://developers.google.com/speed/public-dns/privacy) and
+  [Google](https://developers.google.com/speed/public-dns/privacy),
+  [Quad9](https://quad9.net/privacy/policy/) and
   [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 ## License
 
 Net Switch's code is under the [MIT license](LICENSE). The installer also
-includes sing-box (GPL-3.0), Node.js (MIT) and other components under their own
-licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Net Switch isn't
-affiliated with the sing-box project.
+includes the Wintun driver, Microsoft's WebView2 loader, gVisor and other
+components under their own licenses; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

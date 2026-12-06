@@ -1,6 +1,8 @@
 package lifecycle
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -66,11 +68,22 @@ func TestSynchronousLauncherInvocation(t *testing.T) {
 func TestAppVersionUsesSemverBuildInfoOrManifestFallback(t *testing.T) {
 	orig := buildinfo.Version
 	t.Cleanup(func() { buildinfo.Version = orig })
+	// The fallback is package.json's version, which each release sets.
+	raw, err := os.ReadFile(filepath.Join("..", "..", "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil || manifest.Version == "" {
+		t.Fatalf("package.json version: %q, %v", manifest.Version, err)
+	}
 
 	for _, raw := range []string{"", "dev", "ed3616a98aae7cd85f8db4223ff6b9d1e7f289ac", "1.0.0-rc1"} {
 		buildinfo.Version = raw
-		if got := assets.AppVersion(); got != "0.3.1" {
-			t.Fatalf("buildinfo.Version=%q: got %q, want 0.3.1", raw, got)
+		if got := assets.AppVersion(); got != manifest.Version {
+			t.Fatalf("buildinfo.Version=%q: got %q, want package.json's %s", raw, got, manifest.Version)
 		}
 	}
 	for raw, want := range map[string]string{
