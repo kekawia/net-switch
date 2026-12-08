@@ -6,7 +6,7 @@ change behavior.
 
 ## [Unreleased]
 
-## [1.0.0]
+## [1.0.0] - 2026-12-09
 
 Net Switch 1.0 is rebuilt from the ground up. Its own routing engine and two
 Windows services, written in Go, replace the Node.js server, the bundled
