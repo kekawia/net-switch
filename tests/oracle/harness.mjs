@@ -12,10 +12,20 @@ const root = new URL('../../', import.meta.url);
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const forbidden = (name) => () => { throw new Error(`Oracle forbids host ${name}`); };
 
+// The oracle is the 0.3.1 program its traces were recorded from, so it keeps
+// reporting 0.3.1 while the repository's package.json names the release being built.
+const ORACLE_VERSION = '0.3.1';
+async function frozenPackageJson() {
+  const text = await readFile(new URL('package.json', root), 'utf8');
+  const field = /"version": "[^"]*"/;
+  assert.match(text, field, 'package.json has no version field');
+  return text.replace(field, `"version": "${ORACLE_VERSION}"`);
+}
+
 export async function oracle({ initial = {}, mode = 'tun', importOnly = false, argvEntry = '/oracle/server.mjs', trace = null, environment: suppliedEnvironment = {} } = {}) {
   assert.ok(vm.SourceTextModule, 'Run with --experimental-vm-modules');
   const outputs = [];
-  const files = new Map([['/oracle/package.json', await readFile(new URL('package.json', root), 'utf8')],
+  const files = new Map([['/oracle/package.json', await frozenPackageJson()],
     ['/oracle/data/settings.json', JSON.stringify(initial)]]);
   const environment = { now: Date.UTC(2026, 9, 19, 12), adapters: [], interfaces: {}, rates: {}, counters: {}, connections: [], probes: {}, policy: 1 };
   Object.assign(environment, clone(suppliedEnvironment));

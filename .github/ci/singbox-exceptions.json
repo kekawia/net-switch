@@ -367,7 +367,7 @@
     },
     {
       "path": "tests/oracle/harness.mjs",
-      "sha256": "42b0c317df55b0c7ce9e7cf8b6b1e916b286c5a3a5d250a52cd117e2e4be84fe",
+      "sha256": "13172d15c9a58b3ae970222bfd15698ce85a39ffc37ce57675662ceee260a845",
       "matches": 2,
       "category": "oracle-fixture",
       "reason": "Pinned 0.3.x oracle replay trace or harness reference"
