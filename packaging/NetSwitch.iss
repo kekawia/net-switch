@@ -60,6 +60,16 @@ Source: "{#StageDir}\assets\net-switch.ico"; DestDir: "{app}\assets"; Flags: ign
 Name: "{autoprograms}\Net Switch"; Filename: "{app}\netswitch-desktop.exe"; WorkingDir: "{app}"; IconFilename: "{app}\assets\net-switch.ico"
 Name: "{autodesktop}\Net Switch"; Filename: "{app}\netswitch-desktop.exe"; WorkingDir: "{app}"; IconFilename: "{app}\assets\net-switch.ico"; Tasks: desktopicon
 
+[UninstallDelete]
+; netswitchctl install creates {app} and {app}\assets (publishRootDesktopFiles)
+; before [Files] copies the icon in, so Inno never records either folder and
+; would leave both behind, empty, when a fresh install is uninstalled (installs
+; that began as 0.3.x had them recorded by that version's Inno). Entries run in
+; reverse after everything else, and a folder still holding unins000.* is
+; retried once Inno deletes those (Setup.UninstallLog.pas, DirsNotRemoved).
+Type: dirifempty; Name: "{app}"
+Type: dirifempty; Name: "{app}\assets"
+
 [Run]
 Filename: "{app}\netswitch-desktop.exe"; WorkingDir: "{app}"; Description: "Open Net Switch"; Flags: postinstall nowait skipifsilent runasoriginaluser
 

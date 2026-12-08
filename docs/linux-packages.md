@@ -4,7 +4,7 @@ For a Net Switch release that includes Linux packages, choose the file for your 
 
 On Debian or Ubuntu, open a terminal in the download directory and run `sudo apt install ./NAME.deb`, replacing `NAME.deb` with the downloaded filename. Use the same command with the new version's file to upgrade.
 
-Once the Fedora repository is published, add it with `sudo dnf5 config-manager addrepo --from-repofile=https://kekawia.github.io/net-switch/netswitch.repo`, then run `sudo dnf install netswitch`. Check the fingerprint offered by DNF against the release maintainer's fingerprint before accepting the key. Subsequent versions arrive with normal DNF upgrades.
+Once the Fedora repository is published, add it with `sudo dnf5 config-manager addrepo --from-repofile=https://kekawia.github.io/net-switch/netswitch.repo`, then run `sudo dnf install netswitch`. Check the fingerprint offered by DNF against the release maintainer's fingerprint before accepting the key: `9A83 BD56 9932 6193 E931 CFE3 0043 6F74 FE2D 0052` ("Net Switch packages", RSA 4096, valid until 2029-12-05). Subsequent versions arrive with normal DNF upgrades.
 
 After installing, enroll the person who will control routing. From that person's terminal, run `sudo netswitchctl enroll "$USER"`. Then open Net Switch from the applications menu. The activation socket starts the service when you open the app. Your service settings and owner record live in the protected directory `/var/lib/netswitch`.
 

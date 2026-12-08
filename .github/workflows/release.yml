@@ -117,6 +117,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      # GitHub's build provenance for every asset, which the README tells
+      # people to check with `gh attestation verify`.
+      id-token: write
+      attestations: write
     env:
       GOTOOLCHAIN: local
       CGO_ENABLED: '0'
@@ -161,6 +165,20 @@ jobs:
           cp dist/linux/*.{deb,rpm,tar.gz} dist/release/
           tar -C dist/linux/repo -czf "dist/release/netswitch-rpm-repo-$VERSION.tar.gz" .
           tar -C "dist/linux/aur-$VERSION" -czf "dist/release/netswitch-aur-$VERSION.tar.gz" .
+      # #121 dropped these with the old 0.3 release job; 0.3.x releases had
+      # both, and the README tells people to use them.
+      - name: Checksum every release asset
+        working-directory: dist/release
+        run: |
+          set -euo pipefail
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' | LC_ALL=C sort | xargs -d '\n' sha256sum > SHA256SUMS.txt
+          sha256sum --check --quiet SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Attest every release asset, including the checksums file
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/release/*
+          create-storage-record: false
       - name: Publish only after every asset verifies
         env:
           GH_TOKEN: ${{ github.token }}

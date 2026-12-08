@@ -3,22 +3,8 @@
   "exceptions": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "adb255e90c21e905ed56b1e9a81d4a366785372bcd3f9ec02ed4377cfd61ba52",
+      "sha256": "8540c8fb3d40141fe1672059962ee33e59cd035307581493ba5af139305ae2f9",
       "matches": 1,
-      "category": "historical-doc",
-      "reason": "Historical architecture and retirement documentation"
-    },
-    {
-      "path": "README.md",
-      "sha256": "386638a35e72d20a26cae05d481ae2b9e6ce62063d11eeea540956995bc6180d",
-      "matches": 5,
-      "category": "historical-doc",
-      "reason": "Historical architecture and retirement documentation"
-    },
-    {
-      "path": "SECURITY.md",
-      "sha256": "ba05d43a1ee0ae7e4f3a256d0e64674193968cb7a7077d1c09a07c78ee0d872a",
-      "matches": 2,
       "category": "historical-doc",
       "reason": "Historical architecture and retirement documentation"
     },
@@ -381,7 +367,7 @@
     },
     {
       "path": "tests/oracle/harness.mjs",
-      "sha256": "42b0c317df55b0c7ce9e7cf8b6b1e916b286c5a3a5d250a52cd117e2e4be84fe",
+      "sha256": "13172d15c9a58b3ae970222bfd15698ce85a39ffc37ce57675662ceee260a845",
       "matches": 2,
       "category": "oracle-fixture",
       "reason": "Pinned 0.3.x oracle replay trace or harness reference"

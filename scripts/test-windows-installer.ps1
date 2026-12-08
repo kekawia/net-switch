@@ -217,9 +217,16 @@ function Invoke-SilentUninstaller([string] $LogName) {
     $tail = if (Test-Path -LiteralPath $logPath) { (Get-Content -LiteralPath $logPath -Tail 40) -join "`n" } else { '<no log>' }
     throw "Uninstaller failed with exit $($p.ExitCode). Log tail:`n$tail"
   }
-  Wait-Until 'uninstaller removes Program Files\Net Switch' 25 {
-    -not (Test-Path -LiteralPath $appDir)
-  } | Out-Null
+  try {
+    Wait-Until 'uninstaller removes Program Files\Net Switch' 25 {
+      -not (Test-Path -LiteralPath $appDir)
+    } | Out-Null
+  } catch {
+    $left = @(Get-ChildItem -LiteralPath $appDir -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
+      '{0} ({1})' -f $_.FullName.Substring($appDir.Length), $(if ($_.PSIsContainer) { 'folder' } else { "$($_.Length) bytes" })
+    })
+    throw "The uninstaller left $appDir behind, holding: $(if ($left.Count) { $left -join '; ' } else { 'nothing' })"
+  }
   return $logPath
 }
 
@@ -776,10 +783,30 @@ setInterval(() => {}, 60000);
   $passedCases += 1
   Write-Host 'CASE 4 PASS'
 
-  if ($passedCases -ne 4) {
-    throw "Expected 4 passed installer cases, got $passedCases"
+  # =========================================================================
+  # CASE 5: Fresh 1.0.0 install, then uninstall, leaves no Net Switch folder
+  # =========================================================================
+  # Cases 1-4 begin as 0.3.x installs, whose Inno created and recorded {app}
+  # and {app}\assets. On a fresh install netswitchctl creates both before Inno
+  # copies anything, so only NetSwitch.iss's [UninstallDelete] entries remove them.
+  Write-Host "=== CASE 5: fresh 1.0.0 install and uninstall leave nothing in Program Files ==="
+  Reset-CleanSlate
+  Invoke-SilentInstaller -ExePath $setup100 -LogName 'case5-install-1.0.0.log' | Out-Null
+  if (-not (Test-Path -LiteralPath (Join-Path $appDir 'assets\net-switch.ico') -PathType Leaf)) {
+    throw 'Case 5: the fresh install has no icon in {app}\assets'
   }
-  Write-Host "INSTALLER SUITE SUMMARY ($Arch): $passedCases/4 cases passed"
+  if (-not (Get-Service -Name 'NetSwitch' -ErrorAction SilentlyContinue)) { throw 'Case 5: NetSwitch service missing after a fresh install' }
+  Invoke-SilentUninstaller -LogName 'case5-uninstall-1.0.0.log' | Out-Null
+  if (Get-Service -Name 'NetSwitch' -ErrorAction SilentlyContinue) { throw 'Case 5: NetSwitch service survived uninstall' }
+  if (Get-Service -Name 'NetSwitchEngine' -ErrorAction SilentlyContinue) { throw 'Case 5: NetSwitchEngine service survived uninstall' }
+  if (Test-Path -LiteralPath $machineData) { throw "Case 5: $machineData survived uninstall" }
+  $passedCases += 1
+  Write-Host 'CASE 5 PASS'
+
+  if ($passedCases -ne 5) {
+    throw "Expected 5 passed installer cases, got $passedCases"
+  }
+  Write-Host "INSTALLER SUITE SUMMARY ($Arch): $passedCases/5 cases passed"
   . (Join-Path $PSScriptRoot 'test-signed-updates.ps1')
 } catch {
   Save-SuiteDiagnostics 'failure'

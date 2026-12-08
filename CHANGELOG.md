@@ -6,6 +6,60 @@ change behavior.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-09
+
+Net Switch 1.0 is rebuilt from the ground up. Its own routing engine and two
+Windows services, written in Go, replace the Node.js server, the bundled
+routing engine and the PowerShell scripts. It does the same job, faster and
+with less work for your PC, and it can now update itself.
+
+**Updating from 0.3.x:** the GitHub repository moved to `kekawia/net-switch`,
+so 0.3.x won't offer this update by itself. Download the installer below once
+(`x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11) and run it
+over your current copy. Your lines, app rules, usage and **Start with
+Windows** setting carry over.
+
+- **No more permission prompt.** Net Switch is installed once with
+  administrator permission and then runs as Windows services. Opening it no
+  longer asks for permission.
+- **Faster and lighter.** In tests that ran 0.3.2 and 1.0 on the same
+  machines, downloads were 7 to 26% faster with about a third to a half of
+  the CPU, and new connections opened 17 to 38% sooner.
+- **Updates in one click.** When a newer version is out, **Update now**
+  downloads it, checks its signature, installs it and reopens Net Switch with
+  your settings. If installing fails, Net Switch tries to put the previous
+  version back and tells you whether that worked. Updates are signed with
+  post-quantum keys (ML-DSA-87 together with ECDSA P-384), and an installer
+  that fails the check is never run.
+- **Its own window.** The window opens as an app instead of a browser tab.
+- **Linux.** Packages for Debian and Ubuntu (`.deb`), Fedora (a signed RPM
+  repository) and Arch (the `netswitch-bin` recipe), for amd64 and arm64. See
+  [Linux packages](docs/linux-packages.md).
+- **Problem reports.** One command makes a text file with Net Switch's newest
+  log lines, with your user and computer names, addresses and hardware IDs
+  replaced, ready to attach to a bug report. See
+  [Problem reports](docs/user-guide.md#problem-reports).
+- **Routing starts when you sign in.** With **Start with Windows** on, routing
+  turns on when you sign in. Opening Net Switch no longer turns routing on by
+  itself: if you turned it off or quit, it stays off until you turn it on.
+- **Line checks** now also use Quad9 (`9.9.9.9`), besides Cloudflare and
+  Google.
+
+The installers still aren't code-signed (see the
+[code signing policy](README.md#code-signing-policy)), so Windows SmartScreen
+may warn you: choose **More info**, then **Run anyway**.
+
+## [0.3.2] - 2026-10-22
+
+To update, use the update offer in Net Switch or download the installer below
+and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
+
+- **Security update for the built-in Node.js.** Net Switch's service now runs
+  on Node.js 24.22.1 instead of 24.21.0, which fixes a flaw in how Node.js
+  unpacks compressed web responses. Another program on your PC could have used
+  it to attack the Net Switch service, which runs with administrator rights.
+  Nothing else changed.
+
 ## [0.3.1] - 2026-10-18
 
 To update, use the update offer in Net Switch or download the installer below
