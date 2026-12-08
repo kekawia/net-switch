@@ -1120,7 +1120,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.installer != 'false') }}
     name: Installer smoke test
     runs-on: windows-latest
-    # Four existing migration cases plus 17 signed-update transaction cases.
+    # Four migration cases, a fresh install and uninstall, and 17 signed-update
+    # transaction cases.
     timeout-minutes: 90
     defaults:
       run:
