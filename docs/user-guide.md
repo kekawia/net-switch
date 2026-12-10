@@ -181,7 +181,7 @@ When your apps' connections on a line have waited a second and a half for
 their servers, with none answering since, Net Switch doesn't wait for the next
 check: it runs the three HTTPS tests side by side, two seconds apart. If the
 line stays silent through all three, your apps move to another line about
-17 seconds after it went quiet, instead of about 40. A line that drops out for
+16 seconds after it went quiet, instead of about 40. A line that drops out for
 a few seconds and comes back stays in use.
 
 A line that's busy with a big transfer can be too slow to answer a test in
