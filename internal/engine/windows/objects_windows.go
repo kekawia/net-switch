@@ -178,7 +178,7 @@ func settings(r windows.MibIpInterfaceRow) interfaceSettings {
 	return interfaceSettings{r.NlMtu, r.Metric, r.UseAutomaticMetric, r.DadTransmits, r.RouterDiscoveryBehavior}
 }
 func desiredInterface() interfaceSettings {
-	return interfaceSettings{MTU: 9000, Metric: 0, RouterDiscovery: 0}
+	return interfaceSettings{MTU: wintun.MaxPacketSize, Metric: 0, RouterDiscovery: 0}
 }
 func putSettings(r *windows.MibIpInterfaceRow, s interfaceSettings) {
 	r.NlMtu, r.Metric, r.UseAutomaticMetric, r.DadTransmits, r.RouterDiscoveryBehavior = s.MTU, s.Metric, s.Automatic, s.DAD, s.RouterDiscovery
@@ -329,7 +329,7 @@ func (o object) Create(ctx context.Context, fp journal.Fingerprint) error {
 		return createWFP(o.all, o.kind, fp)
 	}
 	if o.kind == "adapter" {
-		a, err := wintun.Create(wintun.Config{Name: fp["name"], GUID: fp["guid"], TunnelType: "NetSwitch", MTU: 9000})
+		a, err := wintun.Create(wintun.Config{Name: fp["name"], GUID: fp["guid"], TunnelType: "NetSwitch", MTU: wintun.MaxPacketSize})
 		o.all.adapter = a
 		if err == nil {
 			err = o.all.rememberAdapter(a.LUID())

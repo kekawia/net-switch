@@ -82,15 +82,17 @@ const (
 	smallCacheLimit   = 256
 	mediumCacheLimit  = 256
 	largeCacheLimit   = 128
+	hugeCacheLimit    = 32
 )
 
 type outputBuffers struct {
-	mu                                  sync.Mutex
-	small                               [smallCacheLimit]*[smallPacketLimit]byte
-	medium                              [mediumCacheLimit]*[mediumPacketLimit]byte
-	large                               [largeCacheLimit]*[MTU]byte
-	smallCount, mediumCount, largeCount int
-	closed                              bool
+	mu                                             sync.Mutex
+	small                                          [smallCacheLimit]*[smallPacketLimit]byte
+	medium                                         [mediumCacheLimit]*[mediumPacketLimit]byte
+	large                                          [largeCacheLimit]*[MTU]byte
+	huge                                           [hugeCacheLimit]*[MaxPacket]byte
+	smallCount, mediumCount, largeCount, hugeCount int
+	closed                                         bool
 }
 
 // OutputPacket transfers one queue buffer to the TUN writer. Release exactly
@@ -143,6 +145,19 @@ func (pool *outputBuffers) packet(size int) OutputPacket {
 		}
 		return OutputPacket{Bytes: b[:size], storage: b, pool: pool}
 	}
+	if size <= MaxPacket {
+		var b *[MaxPacket]byte
+		pool.mu.Lock()
+		if pool.hugeCount > 0 {
+			pool.hugeCount--
+			b, pool.huge[pool.hugeCount] = pool.huge[pool.hugeCount], nil
+		}
+		pool.mu.Unlock()
+		if b == nil {
+			b = new([MaxPacket]byte)
+		}
+		return OutputPacket{Bytes: b[:size], storage: b, pool: pool}
+	}
 	return OutputPacket{Bytes: make([]byte, size)}
 }
 
@@ -167,6 +182,11 @@ func (p *OutputPacket) Release() {
 					pool.large[pool.largeCount] = b
 					pool.largeCount++
 				}
+			case *[MaxPacket]byte:
+				if pool.hugeCount < len(pool.huge) {
+					pool.huge[pool.hugeCount] = b
+					pool.hugeCount++
+				}
 			}
 		}
 		pool.mu.Unlock()
@@ -184,7 +204,8 @@ func (pool *outputBuffers) close() {
 	clear(pool.small[:])
 	clear(pool.medium[:])
 	clear(pool.large[:])
-	pool.smallCount, pool.mediumCount, pool.largeCount = 0, 0, 0
+	clear(pool.huge[:])
+	pool.smallCount, pool.mediumCount, pool.largeCount, pool.hugeCount = 0, 0, 0, 0
 }
 
 // Link owns its output buffers. A slot is reserved before copying a packet;

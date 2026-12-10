@@ -15,7 +15,12 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 )
 
+// MTU is the smallest TUN MTU the engine accepts and the Linux TUN's MTU.
+// Windows uses MaxPacket: Wintun's largest packet, so one 64 KiB TCP segment
+// crosses the ring where 9000-byte frames needed seven, each with its own
+// stack, ACK and ring work.
 const MTU = 9000
+const MaxPacket = 65535
 const NIC tcpip.NICID = 1
 
 type Options struct {
