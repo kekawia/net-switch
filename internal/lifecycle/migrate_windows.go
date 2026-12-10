@@ -2285,6 +2285,8 @@ func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) error {
 		activate := service.Activate
 		if opts.UpdateOperation != "" {
 			activate = service.ActivateAfterUpdate
+		} else if err := restartEarlyControl(ctx); err != nil {
+			return rollbackToPrev(err)
 		}
 		if err := activate(ctx); err != nil {
 			return rollbackToPrev(err)
@@ -2310,6 +2312,27 @@ func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) error {
 	}
 	pruneSupersededVersionDirs(appDir, "app-"+version, prevSub)
 	return nil
+}
+
+// restartEarlyControl stops a Control that started before the "installed"
+// journal existed. A desktop that lost Control reconnects by starting the
+// service (desktop.go), and it can do so as soon as InstallOrReplace has
+// created it. Control reads migration-journal.json only when it starts, so
+// such a Control never runs this install's health check: the wait times out
+// after 35 s and the install rolls back. Seen three times in one day of
+// scoreboard runs on hosted runners (2026-12-10): Control restarted about 1 s
+// after the old one quit, ready 2-4 s before the journal, and the timeout
+// 35 s after the journal. The services start on demand, so a
+// Control running now was started early (or, harmlessly, just after the
+// journal). Once stopped, the activation that follows, or the desktop again,
+// starts a Control that reads the journal. A signed update has its own
+// startup guard (ActivateAfterUpdate) and does not come here.
+func restartEarlyControl(ctx context.Context) error {
+	status, err := service.Query(service.Control)
+	if err != nil || status.Stopped {
+		return nil
+	}
+	return service.StopForUpdate(ctx)
 }
 
 func queryCurrentControlRoutingWanted(ctx context.Context) bool {
