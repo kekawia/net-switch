@@ -497,12 +497,13 @@ func (r *Routes) monitor(ctx context.Context, done chan struct{}) {
 			}
 		}
 		if err == nil && up {
+			var captured func(journal.Fingerprint) (journal.Fingerprint, bool)
+			captured, err = r.captureRoutes()
 			for _, fp := range r.capture {
-				live, found, inspectErr := (object{r.objects, "route"}).Inspect(ctx, fp)
-				if inspectErr != nil {
-					err = inspectErr
+				if err != nil {
 					break
 				}
+				live, found := captured(fp)
 				if !found {
 					if err = r.session.Create(ctx, "route", fp); err != nil {
 						break
@@ -527,6 +528,57 @@ func (r *Routes) monitor(ctx context.Context, done chan struct{}) {
 			}
 		}
 	}
+}
+
+// captureRoutes reads the route table once and answers for each capture route
+// what object.Inspect answers for one: not found when the TUN's identity
+// changed or the route is gone, else the fingerprint with the live metric,
+// protocol and any foreign flags. The monitor checks about a hundred capture
+// routes every second; one at a time that was three system calls each.
+func (r *Routes) captureRoutes() (func(journal.Fingerprint) (journal.Fingerprint, bool), error) {
+	defer r.timings.begin("route.capture.inspect")()
+	type key struct {
+		luid    uint64
+		prefix  netip.Prefix
+		nextHop netip.Addr
+	}
+	matches := map[string]bool{}
+	for _, fp := range r.capture {
+		id := fp["luid"] + "/" + fp["index"] + "/" + fp["guid"]
+		if _, done := matches[id]; done {
+			continue
+		}
+		match, err := interfaceMatches(fp)
+		if err != nil {
+			return nil, err
+		}
+		matches[id] = match
+	}
+	var table *windows.MibIpForwardTable2
+	if err := windows.GetIpForwardTable2(windows.AF_UNSPEC, &table); err != nil {
+		return nil, err
+	}
+	defer windows.FreeMibTable(unsafe.Pointer(table))
+	rows := map[key]windows.MibIpForwardRow2{}
+	for _, row := range table.Rows() {
+		prefix := netip.PrefixFrom(address(row.DestinationPrefix.Prefix), int(row.DestinationPrefix.PrefixLength))
+		rows[key{row.InterfaceLuid, prefix, address(row.NextHop)}] = row
+	}
+	return func(fp journal.Fingerprint) (journal.Fingerprint, bool) {
+		if !matches[fp["luid"]+"/"+fp["index"]+"/"+fp["guid"]] {
+			return nil, false
+		}
+		row, ok := rows[key{uintField(fp, "luid"), netip.MustParsePrefix(fp["prefix"]), netip.MustParseAddr(fp["nextHop"])}]
+		if !ok {
+			return nil, false
+		}
+		live := maps.Clone(fp)
+		live["metric"], live["protocol"] = number(uint64(row.Metric)), number(uint64(row.Protocol))
+		if row.Publish != 0 || row.AutoconfigureAddress != 0 || row.Loopback != 0 {
+			live["foreignFlags"] = fmt.Sprintf("publish=%d autoconfigure=%d loopback=%d", row.Publish, row.AutoconfigureAddress, row.Loopback)
+		}
+		return live, true
+	}, nil
 }
 
 func (r *Routes) Quiesce() {
