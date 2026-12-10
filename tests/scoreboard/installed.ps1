@@ -15,7 +15,7 @@ $m6Node=(Get-Command node.exe -CommandType Application | Select-Object -First 1)
 $sbDriver=Join-Path $repoRoot 'tests/scoreboard/traffic.mjs'
 $sbOut=Join-Path $diagDir 'scoreboard'
 $null=New-Item -ItemType Directory -Force -Path $sbOut
-$sbParts=if ($env:SCOREBOARD_PARTS) { $env:SCOREBOARD_PARTS -split ',' } else { @('data','idle','upload','game','gap','failover','wake','tray') }
+$sbParts=if ($env:SCOREBOARD_PARTS) { $env:SCOREBOARD_PARTS -split ',' } else { @('data','idle','upload','game','gap','failover','wake','tray','restore') }
 $baseDir=[IO.Path]::GetFullPath($env:SCOREBOARD_BASE_DIR)
 if (!(Test-Path -LiteralPath (Join-Path $baseDir 'scripts/build-windows-installer.ps1'))) { throw "No base tree at $baseDir" }
 
@@ -366,8 +366,32 @@ function Measure-Tray([string]$label) {
   return $result
 }
 
+# Something else deletes one of Net Switch's capture routes; the engine must
+# put it back. Three rounds, each until the route is back (or 10 s).
+function Measure-RouteRestore {
+  $times=@()
+  for ($round=0; $round -lt 3; $round++) {
+    $route=@(Get-NetRoute -InterfaceAlias 'NetSwitch' -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Where-Object { "$($_.Protocol)" -eq 'NetMgmt' -and $_.DestinationPrefix -notlike '*/32' } | Select-Object -Skip $round -First 1)
+    if (!$route.Count) { $times+=-1; continue }
+    $prefix=$route[0].DestinationPrefix
+    Remove-NetRoute -InterfaceAlias 'NetSwitch' -DestinationPrefix $prefix -PolicyStore ActiveStore -Confirm:$false
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    $back=$false
+    while ($watch.ElapsedMilliseconds -lt 10000) {
+      if (Get-NetRoute -InterfaceAlias 'NetSwitch' -DestinationPrefix $prefix -PolicyStore ActiveStore -ErrorAction SilentlyContinue) { $back=$true; break }
+      Start-Sleep -Milliseconds 50
+    }
+    $times+=$(if ($back) { $watch.Elapsed.TotalMilliseconds } else { -1 })
+    Start-Sleep -Seconds 2
+  }
+  return $times
+}
+
 function Measure-Installed($build) {
   $result=@{name=$build.Name;version=$build.Version}
+  # A quiet minute before any load, then (idle) a minute right after the
+  # 2,400-connection test, while those connections' TIME_WAITs run out.
+  if ('idle' -in $sbParts) { $result.idleQuiet=Measure-Idle }
   if ('data' -in $sbParts) {
     Measure-M6Product $build.Name $build.Version $build.Setup | Out-Host
     $result.dataReport="m6-$($build.Name)/report.json"
@@ -378,6 +402,7 @@ function Measure-Installed($build) {
   if ('upload' -in $sbParts) { $result.upload=Measure-Upload $build.Name }
   if ('game' -in $sbParts) { $result.game=Measure-Game $build.Name }
   if ('tray' -in $sbParts) { $result.tray=Measure-Tray $build.Name }
+  if ('restore' -in $sbParts) { $result.restore=Measure-RouteRestore }
   if ('failover' -in $sbParts) { $result.failover=Measure-Failover $build.Name }
   if ('wake' -in $sbParts) {
     $result.wake=Measure-Wake $build.Name

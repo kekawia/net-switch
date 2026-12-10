@@ -67,12 +67,17 @@ export function report(dir) {
     if (m.dataReport) Object.assign(out, productNumbers(read(path.join(dir, m.dataReport))));
     gameNumbers(m.game, out);
     uploadNumbers(m.upload, out);
+    if (m.idleQuiet) { out.quietCpuSecondsPerMinute = m.idleQuiet.productCpuSecondsPerMinute; out.quietFirewallServiceCpuSecondsPerMinute = m.idleQuiet.bfeCpuSecondsPerMinute; }
     if (m.idle) { out.idleCpuSecondsPerMinute = m.idle.productCpuSecondsPerMinute; out.idleFirewallServiceCpuSecondsPerMinute = m.idle.bfeCpuSecondsPerMinute; }
     if (m.update) { out.updateGapMs = m.update.gapMs; out.updateFailedConnections = m.update.failed; }
     if (m.failover) {
       out.failoverMs = median(m.failover.map(r => r.toOtherLineMs));
       out.failoverMaxMs = Math.max(...m.failover.map(r => r.toOtherLineMs ?? Infinity));
       out.lineBackMs = median(m.failover.map(r => r.lineBackMs));
+    }
+    if (m.restore) {
+      out.routeRestoreMs = median(m.restore.filter(x => x >= 0));
+      out.routeRestoreMisses = m.restore.filter(x => x < 0).length;
     }
     if (m.wake) { out.wakeMs = m.wake.wakeToMainLineMs; out.wakeAnyLineMs = m.wake.wakeToAnyLineMs; }
     if (m.tray && !m.tray.error) {
