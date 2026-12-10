@@ -18,6 +18,11 @@ on:
         description: Comma-separated parts (data, idle, upload, game, gap, failover, wake, tray, restore)
         default: data,idle,upload,game,gap,failover,wake,tray,restore
         type: string
+      pairs:
+        description: How many pairs of jobs (each pair runs both orders)
+        default: '1'
+        type: choice
+        options: ['1', '2', '3']
 permissions:
   contents: read
 concurrency:
@@ -25,11 +30,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   measure:
-    name: Measure (${{ matrix.order }})
+    name: Measure (${{ matrix.order }} ${{ matrix.pair }})
     strategy:
       fail-fast: false
       matrix:
         order: [base-first, candidate-first]
+        pair: ${{ fromJSON(format('[{0}]', inputs.pairs == '3' && '1,2,3' || inputs.pairs == '2' && '1,2' || '1')) }}
     runs-on: windows-latest
     timeout-minutes: 120
     env:
@@ -80,7 +86,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: scoreboard-${{ matrix.order }}
+          name: scoreboard-${{ matrix.order }}-${{ matrix.pair }}
           path: |
             dist/installer-logs-x64/scoreboard
             dist/installer-logs-x64/m6-*
