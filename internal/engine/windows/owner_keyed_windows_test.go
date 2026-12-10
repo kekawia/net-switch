@@ -5,6 +5,7 @@ package winengine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -201,7 +202,18 @@ func TestKeyedOwnerNative(t *testing.T) {
 	})
 	// The SYN the engine sees comes from a socket still in SYN_SENT. Hold one
 	// the way TestOwnerConnectionsClassKeepsSynSent does: a refused loopback
-	// connect retransmits for about two seconds; a TEST-NET peer never answers.
+	// connect retransmits for about two seconds on some Windows builds, and a
+	// TEST-NET peer never answers. Where loopback refuses at once the row can
+	// vanish between the table read and the keyed read (race run of PR #184),
+	// so a keyed miss counts only if the table still holds that SYN_SENT row.
+	synSentRow := func(target netip.AddrPort) *tcpTableRow {
+		for _, row := range tcpTableRows(t, windows.AF_INET, tcpOwnerPIDConnections) {
+			if row.peer.Addr().Unmap() == target.Addr().Unmap() && row.peer.Port() == target.Port() && row.state == 3 {
+				return &row
+			}
+		}
+		return nil
+	}
 	t.Run("SYN_SENT", func(t *testing.T) {
 		closed, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
@@ -219,26 +231,30 @@ func TestKeyedOwnerNative(t *testing.T) {
 				}
 			}()
 			var found *tcpTableRow
+			var keyedErr error
 			for deadline := time.Now().Add(1500 * time.Millisecond); found == nil && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-				for _, row := range tcpTableRows(t, windows.AF_INET, tcpOwnerPIDConnections) {
-					if row.peer == target && row.state == 3 {
-						found = &row
-						break
-					}
+				row := synSentRow(target)
+				if row == nil {
+					continue
 				}
-			}
-			var got uint32
-			if found != nil {
-				got, err = nativeKeyedTCP(platform.Tuple{Source: found.local, Destination: found.peer})
+				got, err := nativeKeyedTCP(platform.Tuple{Source: row.local, Destination: row.peer})
+				if err == nil && got == pid {
+					found = row
+					break
+				}
+				if still := synSentRow(target); still != nil && *still == *row {
+					keyedErr = fmt.Errorf("keyed read of SYN_SENT %+v: pid %d, %v", *row, got, err)
+					break
+				}
 			}
 			cancel()
 			<-done
-			if found == nil {
-				t.Logf("no SYN_SENT row through %s", target)
-				continue
+			if keyedErr != nil {
+				t.Fatal(keyedErr)
 			}
-			if err != nil || got != pid {
-				t.Fatalf("keyed read of SYN_SENT %+v: pid %d, %v", *found, got, err)
+			if found == nil {
+				t.Logf("no SYN_SENT row held through %s", target)
+				continue
 			}
 			t.Logf("keyed read found SYN_SENT %+v", *found)
 			return

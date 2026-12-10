@@ -242,6 +242,9 @@ func TestOwnerColdBurstTiming(t *testing.T) {
 	}
 	rowsBefore, timeWaitBefore := nativeTCPRowCounts(t)
 	o := NewOwners()
+	// A burst gate for the shared table reads, which every keyed miss and
+	// every probation lookup still takes; the keyed read has its own tests.
+	o.keyedOff.Store(true)
 	counter, frequency := lookupPerformanceClock(t)
 	var mu sync.Mutex
 	var durations, oldDurations []time.Duration
