@@ -46,6 +46,36 @@ func TestOutputCacheSurvivesGCAndEndsWithLink(t *testing.T) {
 	}
 }
 
+// Windows runs its TUN at MaxPacket: packets above MTU get their own class,
+// reused like the others and dropped with the link.
+func TestOutputCacheHoldsMaxPacketFrames(t *testing.T) {
+	l := NewLink()
+	defer l.Close()
+	l.SetMTU(MaxPacket)
+	var batch [1]OutputPacket
+	data := make([]byte, MaxPacket)
+	data[MaxPacket-1] = 37
+	if !l.Send(data) || l.ReadOwnedBatch(context.Background(), batch[:]) != 1 {
+		t.Fatal("a MaxPacket frame was not queued")
+	}
+	if len(batch[0].Bytes) != MaxPacket || batch[0].Bytes[MaxPacket-1] != 37 {
+		t.Fatal("a MaxPacket frame lost bytes")
+	}
+	original := &batch[0].Bytes[0]
+	batch[0].Release()
+	if !l.Send(data[:MTU+1]) || l.ReadOwnedBatch(context.Background(), batch[:]) != 1 || &batch[0].Bytes[0] != original {
+		t.Fatal("frames above MTU did not reuse the MaxPacket buffer")
+	}
+	batch[0].Release()
+	if l.Send(make([]byte, MaxPacket+1)) {
+		t.Fatal("a frame above the link MTU was queued")
+	}
+	l.Close()
+	if l.buffers.hugeCount != 0 {
+		t.Fatal("closing the link retained MaxPacket buffers")
+	}
+}
+
 func TestOutputCacheRetentionIsBounded(t *testing.T) {
 	l := NewLink()
 	defer l.Close()
