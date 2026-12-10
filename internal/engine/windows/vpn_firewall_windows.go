@@ -371,12 +371,17 @@ func (r *Routes) checkLiveVPNFirewall(ctx context.Context) *platform.VPNFirewall
 	if stepped || idx <= 0 || port == 0 {
 		return nil
 	}
-	blocker, found, err := inspectForeignVPNKillSwitch()
-	if err != nil || !found {
-		return nil
-	}
+	// Both must hold, so test the cheap one first. The probe is one connection
+	// attempt through our own TUN, refused at once when nothing blocks it.
+	// Reading every Windows firewall filter goes through the Base Filtering
+	// Engine service: once a second it cost Net Switch and that service several
+	// CPU-seconds a minute on an idle PC, though it only matters when blocked.
 	blocked, err := probeLocalTUN(ctx, idx, port, key[:], vpnProbeChallengeTimeout)
 	if err != nil || !blocked {
+		return nil
+	}
+	blocker, found, err := inspectForeignVPNKillSwitch()
+	if err != nil || !found {
 		return nil
 	}
 	if blocker == "" {
