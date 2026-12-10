@@ -92,11 +92,22 @@ type lane struct {
 	routeSequence uint64
 	probing       bool
 	operator      int
-	missingAt     *int64
-	missingReads  int
-	logged        map[string]int64
-	sampled       bool
-	ignoreAck     bool
+
+	// Apps waiting on this line (see waitingApps): since when its apps'
+	// connections have been waiting for a server with none answered since, and
+	// when its last check passed. While apps wait, the full checks that confirm
+	// a failure run side by side (confirming counts them), and round numbers
+	// keep an older round's late failure from undoing a newer round that passed.
+	waitingSince       *int64
+	passedAt           int64
+	confirming         int
+	round, passedRound uint64
+
+	missingAt    *int64
+	missingReads int
+	logged       map[string]int64
+	sampled      bool
+	ignoreAck    bool
 }
 type meter struct {
 	counter usage.Counter
@@ -552,6 +563,7 @@ func (c *Core) syncLanesLocked() {
 			a.routeReadAt = nil
 			a.routeSequence = 0
 			a.probing = false
+			a.waitingSince, a.passedAt, a.confirming = nil, 0, 0
 		}
 	}
 	for id := range c.lanes {
@@ -577,6 +589,7 @@ func (c *Core) resetLocked() {
 		l.routeReadAt = nil
 		l.routeSequence = 0
 		l.probing = false
+		l.waitingSince, l.passedAt, l.confirming = nil, 0, 0
 		l.delay = nil
 		l.health.RestartKeeping(l.health.Offline, l.health.AwaitingPass, c.now())
 	}
