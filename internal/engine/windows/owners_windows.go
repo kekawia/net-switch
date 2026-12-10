@@ -158,6 +158,10 @@ type LookupHistogram struct {
 	TCPLateIdentities            uint64          `json:"tcpLateIdentities"` // found rows whose identity step ended past 50 ms
 	TCPReadMaxUS                 uint64          `json:"tcpReadMaxUS"`      // slowest native TCP read
 	TCPReadBuckets               []uint64        `json:"tcpReadBuckets"`    // native TCP reads alone, not lookups
+	TCPKeyed                     uint64          `json:"tcpKeyed"`          // lookups the keyed read answered alone
+	TCPKeyedAgreed               uint64          `json:"tcpKeyedAgreed"`    // keyed answers a table read confirmed
+	TCPKeyedMisses               uint64          `json:"tcpKeyedMisses"`    // keyed reads that found no owner
+	TCPKeyedOff                  bool            `json:"tcpKeyedOff"`       // a keyed read failed or disagreed: table only
 	Failures                     []lookupFailure `json:"failures,omitempty"`
 }
 
@@ -186,11 +190,15 @@ type Owners struct {
 	tcpHolds, tcpHeldFound, tcpReadMaxUS, tcpLateIdentities                           atomic.Uint64
 	tcpHoldReads                                                                      atomic.Uint64
 	tcpReadHist                                                                       [len(lookupBounds)]atomic.Uint64
+	keyed, keyedMisses                                                                atomic.Uint64
+	keyedAgreed                                                                       atomic.Uint32
+	keyedOff                                                                          atomic.Bool
 	failures                                                                          [16]lookupFailure
 	failureCount                                                                      uint64
-	// readTCP, readUDP and identify replace native table reads and the process
-	// identity step in tests; nil in production.
+	// readTCP, readKeyed, readUDP and identify replace native reads and the
+	// process identity step in tests; nil in production.
 	readTCP           func(ctx context.Context, family uint32, scratch *[]uint64) ([]byte, error)
+	readKeyed         func(tuple platform.Tuple) (uint32, error)
 	readUDP           func(ctx context.Context, family uint32, scratch *[]uint64) ([]byte, error)
 	beforeUDPSnapshot func() // test barrier: all callers arrive before the shared read
 	identify          func(pid uint32) (platform.Owner, error)
@@ -238,6 +246,8 @@ func (o *Owners) Stats() LookupHistogram {
 	h.TCPPeakRows = o.tcpPeakRows.Load()
 	h.TCPHolds, h.TCPHeldFound, h.TCPReadMaxUS = o.tcpHolds.Load(), o.tcpHeldFound.Load(), o.tcpReadMaxUS.Load()
 	h.TCPLateIdentities, h.TCPHoldReads = o.tcpLateIdentities.Load(), o.tcpHoldReads.Load()
+	h.TCPKeyed, h.TCPKeyedAgreed, h.TCPKeyedMisses = o.keyed.Load(), uint64(o.keyedAgreed.Load()), o.keyedMisses.Load()
+	h.TCPKeyedOff = o.keyedOff.Load()
 	h.TCPReadBuckets = make([]uint64, len(lookupBounds))
 	for i := range h.TCPReadBuckets {
 		h.TCPReadBuckets[i] = o.tcpReadHist[i].Load()
@@ -589,6 +599,15 @@ func (o *Owners) TCP(ctx context.Context, tuple platform.Tuple) (owner platform.
 			}
 		}
 	}()
+	// The keyed read (owner_keyed_windows.go) answers alone once trusted. While
+	// on probation, the table reads below answer and check it.
+	at.stage = "keyed read"
+	keyed := o.keyedOwner(tuple)
+	if keyed != 0 && o.keyedTrusted() {
+		o.keyed.Add(1)
+		at.stage, at.pid = "process", keyed
+		return o.identifyTCP(ctx, start, false, keyed)
+	}
 	var after [2]time.Duration
 	primary := 0
 	if tuple.Source.Addr().Is6() {
@@ -650,35 +669,43 @@ func (o *Owners) TCP(ctx context.Context, tuple platform.Tuple) (owner platform.
 				return owner, platform.ErrAmbiguous
 			}
 			if candidates.count == 1 {
+				if keyed != 0 {
+					o.checkKeyed(tuple, keyed, candidates.pid)
+				}
 				at.stage, at.pid = "process", candidates.pid
-				processStart := winclock.Now()
-				identify := o.process
-				if o.identify != nil {
-					identify = o.identify
-				}
-				owner, err = identify(candidates.pid)
-				measureStage(&o.processHist, processStart)
-				// The row was found, so the owner is known. Under overload the
-				// identity step can finish past 50 ms (Windows acceptance x64,
-				// run 39621333715: 16 SYNs found pid 724 by 49 ms, finished the
-				// process step at 50-53 ms, and were sent to the default line).
-				// Discarding a found owner is the wrong-line outcome the overload
-				// rule exists to prevent, so it finishes within the hold.
-				if elapsed := winclock.Since(start); elapsed >= ownerOverloadHold {
-					return platform.Owner{}, context.DeadlineExceeded
-				} else if elapsed >= ownerLookupBound && !held {
-					o.tcpLateIdentities.Add(1)
-				}
-				if ctx.Err() != nil {
-					return platform.Owner{}, ctx.Err()
-				}
-				return owner, err
+				return o.identifyTCP(ctx, start, held, candidates.pid)
 			}
 			after[family] = s.at
 		}
 	}
 	at.stage = "not in any read"
 	return owner, errOwnerMissing
+}
+
+// identifyTCP finishes a lookup that found its connection's owner PID.
+func (o *Owners) identifyTCP(ctx context.Context, start time.Duration, held bool, pid uint32) (platform.Owner, error) {
+	processStart := winclock.Now()
+	identify := o.process
+	if o.identify != nil {
+		identify = o.identify
+	}
+	owner, err := identify(pid)
+	measureStage(&o.processHist, processStart)
+	// The row was found, so the owner is known. Under overload the
+	// identity step can finish past 50 ms (Windows acceptance x64,
+	// run 39621333715: 16 SYNs found pid 724 by 49 ms, finished the
+	// process step at 50-53 ms, and were sent to the default line).
+	// Discarding a found owner is the wrong-line outcome the overload
+	// rule exists to prevent, so it finishes within the hold.
+	if elapsed := winclock.Since(start); elapsed >= ownerOverloadHold {
+		return platform.Owner{}, context.DeadlineExceeded
+	} else if elapsed >= ownerLookupBound && !held {
+		o.tcpLateIdentities.Add(1)
+	}
+	if ctx.Err() != nil {
+		return platform.Owner{}, ctx.Err()
+	}
+	return owner, err
 }
 
 func parseUDP(b []byte, v6 bool, rows *udpRows) error {
