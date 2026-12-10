@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,11 +75,14 @@ func TestWaitingAppsConfirmAFailureSideBySide(t *testing.T) {
 	}
 	var pending []func()
 	c.op.Background = func(f func()) { pending = append(pending, f) }
+	// A full round asks its two operators from two goroutines at once.
+	var mu sync.Mutex
 	var requests []engine.ProbeRequest
-	answer := engine.LineFailed
 	e.probe = func(r engine.ProbeRequest) engine.ProbeResult {
+		mu.Lock()
+		defer mu.Unlock()
 		requests = append(requests, r)
-		return engine.ProbeResult{Outcome: answer}
+		return engine.ProbeResult{Outcome: engine.LineFailed}
 	}
 	origin := clock.Now()
 	c.lanes["a1"].probeAt = ptr(c.now())
