@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param(
   [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64',
-  [ValidateSet('installer', 'compare', 'soak')] [string] $Qualification = 'installer'
+  [ValidateSet('installer', 'compare', 'soak', 'scoreboard')] [string] $Qualification = 'installer'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,6 +67,8 @@ function Save-SuiteDiagnostics([string] $Label) {
     (Join-Path $machineData 'update-journal.json'),
     (Join-Path $machineData 'netswitch.log'),
     (Join-Path $machineData 'netswitch-engine.log'),
+    (Join-Path $machineData 'NetSwitch.log'),
+    (Join-Path $machineData 'NetSwitchEngine.log'),
     (Join-Path $machineData 'netswitch-update.log'),
     (Join-Path $machineData 'settings.json'),
     (Join-Path $machineData 'windows-undo.json'),
@@ -234,6 +236,11 @@ Write-Host "=== Warming up Windows PowerShell 5.1 before timed migration checks 
 & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()' | Write-Host
 
 $candidateVersion = if ($Qualification -ne 'installer' -and $env:NETSWITCH_M6_VERSION) { $env:NETSWITCH_M6_VERSION } else { '1.0.0' }
+if ($Qualification -eq 'scoreboard') {
+  # The version this checkout gets first in tests/scoreboard/installed.ps1,
+  # which builds the other installers itself.
+  $candidateVersion = if ($env:SCOREBOARD_ORDER -eq 'candidate-first') { '0.99.50' } else { '0.99.60' }
+}
 & (Join-Path $PSScriptRoot 'build-windows-installer.ps1') -Arch $Arch -Version $candidateVersion
 $setup100 = Join-Path $dist "NetSwitch-Setup-$candidateVersion-$Arch.exe"
 if ($Qualification -eq 'installer') {
@@ -404,6 +411,10 @@ setInterval(() => {}, 60000);
     Write-Host "[$Tag] Verified live routed HTTP traffic via $($Isp.alias) ($beforeCount -> $afterCount)"
   }
 
+  if ($Qualification -eq 'scoreboard') {
+    . (Join-Path $repoRoot 'tests/scoreboard/installed.ps1')
+    return
+  }
   if ($Qualification -ne 'installer') {
     . (Join-Path $repoRoot 'tests/m6/installed.ps1')
     return
