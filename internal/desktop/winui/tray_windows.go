@@ -143,7 +143,10 @@ func (t *TrayIcon) Balloon(title, body string, warning bool) error {
 		return nil
 	}
 	return t.loop.Do(func() error {
-		if t.closed || !t.added || t.loop.trayHwnd == 0 {
+		// Not gated on t.added: that is only this process's guess, and
+		// Explorer may hold the icon anyway. Without the icon the call fails
+		// and nothing is shown.
+		if t.closed || t.loop.trayHwnd == 0 {
 			return nil
 		}
 		var nid notifyIconDataW
@@ -158,7 +161,7 @@ func (t *TrayIcon) Balloon(title, body string, warning bool) error {
 		}
 		copyUTF16Z(nid.szInfoTitle[:], title)
 		copyUTF16Z(nid.szInfo[:], body)
-		_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+		shellNotify(nimModify, &nid)
 		return nil
 	})
 }
@@ -176,12 +179,14 @@ func (t *TrayIcon) Close() {
 		t.loop.onTrayMsg = nil
 		t.loop.onTaskbar = nil
 		t.loop.onCommand = nil
-		if t.added && t.loop.trayHwnd != 0 {
+		// Delete even when the last add seemed to fail: Explorer may have
+		// applied it late, and a leftover icon would stay until hovered.
+		if t.loop.trayHwnd != 0 {
 			var nid notifyIconDataW
 			nid.cbSize = uint32(unsafe.Sizeof(nid))
 			nid.hWnd = t.loop.trayHwnd
 			nid.uID = trayIconID
-			_, _, _ = procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
+			shellNotify(nimDelete, &nid)
 			t.added = false
 		}
 		DestroyHIcon(t.hIcon)
@@ -190,19 +195,9 @@ func (t *TrayIcon) Close() {
 	})
 }
 
-// Added reports whether Shell_NotifyIconW(NIM_ADD) is currently active.
-func (t *TrayIcon) Added() bool {
-	if t == nil || t.loop == nil {
-		return false
-	}
-	var added bool
-	_ = t.loop.Do(func() error {
-		added = t.added
-		return nil
-	})
-	return added
-}
-
+// handleTaskbarCreated answers Explorer's TaskbarCreated broadcast. A new
+// taskbar starts without the icon, but Explorer sends the message at other
+// times too, keeping the icon, so show adds first and falls back to modify.
 func (t *TrayIcon) handleTaskbarCreated() {
 	if t.closed {
 		return
@@ -236,30 +231,44 @@ func (t *TrayIcon) installOrRefresh(forceAdd bool) error {
 	nid.uCallbackMessage = wmTrayCallback
 	nid.hIcon = t.hIcon
 	copyUTF16Z(nid.szTip[:], desktop.Tooltip(t.view))
+	t.show(&nid, forceAdd || !t.added)
+	return nil
+}
 
-	if !t.added || forceAdd {
-		ok, _, _ := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
-		if ok == 0 {
-			// Explorer taskbar may not exist yet (or may be restarting); TaskbarCreated recovers.
-			t.added = false
-			return nil
+// shellNotify sends one Shell_NotifyIconW message and reports whether
+// Explorer accepted it. Tests replace it with a fake Explorer.
+var shellNotify = func(message uint32, data *notifyIconDataW) bool {
+	ok, _, _ := procShellNotifyIconW.Call(uintptr(message), uintptr(unsafe.Pointer(data)))
+	return ok != 0
+}
+
+// show puts nid in the notification area, adding the icon or changing the one
+// Explorer already has. Shell_NotifyIcon gives up after a few seconds while
+// the taskbar is busy, and Explorer may still apply the call afterwards, so a
+// failure doesn't tell whether the icon exists. When the expected operation
+// fails, show tries the other one, and when both fail it keeps t.added as it
+// was, so the next update (a second later) tries again. 1.0.0 took one failed
+// modify to mean the icon was gone and from then on only tried to add it.
+// Explorer still had it and refused every add, so the icon and its tooltip
+// froze until Net Switch restarted.
+func (t *TrayIcon) show(nid *notifyIconDataW, addFirst bool) {
+	order := [2]uint32{nimModify, nimAdd}
+	if addFirst {
+		order = [2]uint32{nimAdd, nimModify}
+	}
+	for i, message := range order {
+		if !shellNotify(message, nid) {
+			continue
 		}
 		t.added = true
-		t.setVersion4()
-		return nil
-	}
-	ok, _, _ := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
-	if ok == 0 {
-		// Explorer may have dropped our icon silently; try re-adding cleanly.
-		ok, _, _ = procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
-		if ok != 0 {
-			t.added = true
+		// NIM_SETVERSION must follow every NIM_ADD. A modify that works after
+		// a failed add can mean Explorer applied that add late, without the
+		// version, so it follows that too.
+		if message == nimAdd || i > 0 {
 			t.setVersion4()
-		} else {
-			t.added = false
 		}
+		return
 	}
-	return nil
 }
 
 // setVersion4 asks Explorer for NOTIFYICON_VERSION_4 after every NIM_ADD, as
@@ -270,8 +279,7 @@ func (t *TrayIcon) setVersion4() {
 	ver.hWnd = t.loop.trayHwnd
 	ver.uID = trayIconID
 	ver.uVersion = notifyIconVersion4
-	ok, _, _ := procShellNotifyIconW.Call(nimSetVersion, uintptr(unsafe.Pointer(&ver)))
-	t.version4 = ok != 0
+	t.version4 = shellNotify(nimSetVersion, &ver)
 }
 
 func (t *TrayIcon) handleTrayMsg(wParam, lParam uintptr) {
