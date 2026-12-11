@@ -99,6 +99,8 @@ type TrayIcon struct {
 	// version4 is true while Explorer handles the icon as NOTIFYICON_VERSION_4,
 	// which adds NIN_SELECT and NIN_KEYSELECT to the plain mouse messages.
 	version4 bool
+	// placed is set once Explorer first showed the icon and keepPlacement ran.
+	placed bool
 }
 
 // NewTrayIcon registers the notification icon on loop's UI thread.
@@ -266,6 +268,12 @@ func (t *TrayIcon) show(nid *notifyIconDataW, addFirst bool) {
 		// version, so it follows that too.
 		if message == nimAdd || i > 0 {
 			t.setVersion4()
+		}
+		// Explorer has an entry for this program now: keep the taskbar
+		// placement chosen for the previous version (tray_placement_windows.go).
+		if !t.placed {
+			t.placed = true
+			keepPlacement()
 		}
 		return
 	}
