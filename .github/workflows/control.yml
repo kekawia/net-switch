@@ -11,10 +11,12 @@ on:
 permissions:
   contents: read
 
-# A new commit replaces the same PR's older run. Every main run keeps its own
-# group, so each main commit is tested in full.
+# A new commit replaces the same PR's older run. Pushes to a branch queue one
+# behind another, so each commit is tested in full without two runs taking
+# the shared runners at once.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('control-pr-{0}', github.event.pull_request.number) || format('control-run-{0}', github.run_id) }}
+  group: ${{ github.event_name == 'pull_request' && format('control-pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('control-push-{0}', github.ref) || format('control-run-{0}', github.run_id) }}
+  queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

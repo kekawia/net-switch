@@ -52,9 +52,11 @@ permissions:
   contents: read
 
 concurrency:
-  # A new commit replaces the same PR's older run. Every main run keeps its own
-  # group, so each main commit is tested in full.
-  group: ${{ github.event_name == 'pull_request' && format('linux-acceptance-pr-{0}', github.event.pull_request.number) || format('linux-acceptance-run-{0}', github.run_id) }}
+  # A new commit replaces the same PR's older run. Merges to main queue one
+  # behind another, so each main commit is tested in full without two runs
+  # taking the shared runners at once.
+  group: ${{ github.event_name == 'pull_request' && format('linux-acceptance-pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && 'linux-acceptance-main' || format('linux-acceptance-run-{0}', github.run_id) }}
+  queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

@@ -28,8 +28,12 @@ on:
 permissions:
   contents: read
 
+# A new commit replaces the same PR's older run. Merges to main queue one
+# behind another, so each main commit is tested in full without two runs
+# taking the shared runners at once.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('native-service-pr-{0}', github.ref) || format('native-service-run-{0}', github.run_id) }}
+  group: ${{ github.event_name == 'pull_request' && format('native-service-pr-{0}', github.ref) || github.event_name == 'push' && 'native-service-main' || format('native-service-run-{0}', github.run_id) }}
+  queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

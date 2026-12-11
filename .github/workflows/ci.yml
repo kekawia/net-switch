@@ -64,12 +64,15 @@ on:
 permissions:
   contents: read
 
-# A newer commit on the same pull request replaces the older run. Runs on main
-# and ordinary manual runs get their own groups. Integrity dispatches share
-# the nightly's queue across branches/workflows, leaving at least half the pool.
+# A newer commit on the same pull request replaces the older run. Merges to
+# main queue one behind another, so every main commit is still tested in full
+# but never two at once: two merges in a row used to take about 40 of the 20
+# shared runners' places and left pull requests waiting. Nightly and ordinary
+# manual runs get their own groups. Integrity dispatches share the nightly's
+# queue across branches/workflows, leaving at least half the pool.
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.wintun_integrity && 'wintun-integrity-hunts' || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || format('ci-run-{0}', github.run_id) }}
-  queue: ${{ github.event_name == 'workflow_dispatch' && inputs.wintun_integrity && 'max' || 'single' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.wintun_integrity && 'wintun-integrity-hunts' || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || github.event_name == 'push' && 'ci-main' || format('ci-run-{0}', github.run_id) }}
+  queue: ${{ (github.event_name == 'workflow_dispatch' && inputs.wintun_integrity || github.event_name == 'push') && 'max' || 'single' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -469,8 +472,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.go_windows != 'false') }}
     name: Go 1.0 / ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    # Runs on main and at night take 40-42 minutes, most of it the 1000x
-    # repeat steps (a pull request repeats 100x). At 45 minutes a runner a few
+    # Runs at night take 40-42 minutes, most of it the 1000x repeat steps
+    # (pull requests and merges repeat 100x). At 45 minutes a runner a few
     # minutes slower than usual cancelled a green run mid-test, which reads as a
     # hang in whichever test was running.
     timeout-minutes: 60
@@ -620,12 +623,14 @@ jobs:
           path: internal/engine/stack/timewait.pprof
           if-no-files-found: error
           retention-days: 14
-      # A pull request repeats 100 times; main and the nightly run repeat 1000.
-      # The 1000x race repeat took 18-29 minutes, half a pull request's wait.
-      - name: Repeat clock and reopen boundaries (100 times on a pull request, 1000 otherwise)
-        run: node scripts/repeat-close-tests.mjs ${{ matrix.name != 'Windows ARM64' && '--race' || '' }} ${{ github.event_name == 'pull_request' && '--batches=1' || '' }}
+      # Pull requests and merges to main repeat 100 times; the nightly and
+      # manual runs repeat 1000. The 1000x race repeat took 18-29 minutes, and
+      # on every merge it held four runners for 40 minutes while pull requests
+      # waited for them.
+      - name: Repeat clock and reopen boundaries (100 times on a pull request or merge, 1000 at night)
+        run: node scripts/repeat-close-tests.mjs ${{ matrix.name != 'Windows ARM64' && '--race' || '' }} ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && '--batches=1' || '' }}
       - name: Check close repeats in one process without race instrumentation
-        run: node scripts/repeat-close-tests.mjs --batches=1 --count=${{ github.event_name == 'pull_request' && '100' || '1000' }}
+        run: node scripts/repeat-close-tests.mjs --batches=1 --count=${{ (github.event_name == 'pull_request' || github.event_name == 'push') && '100' || '1000' }}
       - name: Repeat endpoint setup deduplication and cancellation 1000 times
         run: go test ${{ matrix.name != 'Windows ARM64' && '-race' || '' }} -v -count=1000 -timeout=2m -run '^Test(ReopenHookDuringEndpointSetupDeduplicates|CancelDuringEndpointSetup)$' ./internal/engine/tcp
       - name: Fuzz unprivileged packet and protocol paths
