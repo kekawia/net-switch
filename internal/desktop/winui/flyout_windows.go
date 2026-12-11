@@ -262,6 +262,30 @@ type FlyoutWindow struct {
 	dismissX  int32
 	dismissY  int32
 	closed    bool
+	// The panel's ten GDI+ fonts, made once per scale. Every show measured
+	// and then drew the panel with a fresh set of each.
+	fontCache flyoutFonts
+	fontScale float64
+}
+
+func (f *FlyoutWindow) cachedFonts(hdc uintptr) *flyoutFonts {
+	scale := f.scale
+	if scale <= 0 {
+		scale = 1.0
+	}
+	if f.fontCache.title == 0 || f.fontScale != scale {
+		f.fontCache.dispose()
+		dc := hdc
+		if dc == 0 {
+			dc, _, _ = procGetDC.Call(0)
+			if dc != 0 {
+				defer procReleaseDC.Call(0, dc)
+			}
+		}
+		f.fontCache = loadFlyoutFonts(dc, scale)
+		f.fontScale = scale
+	}
+	return &f.fontCache
 }
 
 // NewFlyoutWindow creates the hidden borderless flyout popup on loop's UI thread.
@@ -403,14 +427,16 @@ func (f *FlyoutWindow) ToggleAt(anchorX, anchorY int32) {
 	if f == nil || f.loop == nil {
 		return
 	}
-	f.loop.Post(func() {
+	// A tray click already arrives on the UI thread: answer it there rather
+	// than posting it back to the same thread's queue.
+	_ = f.loop.Do(func() error {
 		if f.closed || f.hwnd == 0 {
-			return
+			return nil
 		}
 		if f.visible {
 			_, _, _ = procShowWindow.Call(f.hwnd, swHide)
 			f.visible = false
-			return
+			return nil
 		}
 		pt := winPoint{X: anchorX, Y: anchorY}
 		if pt.X == 0 && pt.Y == 0 {
@@ -424,6 +450,7 @@ func (f *FlyoutWindow) ToggleAt(anchorX, anchorY int32) {
 		_, _, _ = procSetForegroundWindow.Call(f.hwnd)
 		f.visible = true
 		_, _, _ = procInvalidateRect.Call(f.hwnd, 0, 0)
+		return nil
 	})
 }
 
@@ -456,6 +483,8 @@ func (f *FlyoutWindow) Close() {
 			_, _, _ = procDestroyWindow.Call(f.tipHwnd)
 			f.tipHwnd = 0
 		}
+		f.fontCache.dispose()
+		f.fontCache = flyoutFonts{}
 		if f.hwnd != 0 {
 			f.loop.flyoutProc = nil
 			f.loop.flyoutHwnd = 0
@@ -485,7 +514,7 @@ func (f *FlyoutWindow) place() {
 }
 
 func (f *FlyoutWindow) measureDimensions(hdc uintptr) (int, int, float64) {
-	renderer := newFlyoutRenderer(f.view, f.scale, f.hover, f.keyboard, f.pressed, f.pending, f.errMsg, f.quitting, !f.edgeDWM, hdc)
+	renderer := newFlyoutRenderer(f.view, f.scale, f.hover, f.keyboard, f.pressed, f.pending, f.errMsg, f.quitting, !f.edgeDWM, hdc, f.cachedFonts(hdc))
 	defer renderer.close()
 	totalLogical := float64(renderer.contentBottom()) + float64(renderer.footerHeight())
 	w := int(math.Round(float64(flyoutWidthDip) * f.scale))
@@ -648,7 +677,7 @@ func (f *FlyoutWindow) noteAt(x, y float32) *flyoutNote {
 }
 
 func (f *FlyoutWindow) paint(hdc uintptr) {
-	r := newFlyoutRenderer(f.view, f.scale, f.hover, f.keyboard, f.pressed, f.pending, f.errMsg, f.quitting, !f.edgeDWM, hdc)
+	r := newFlyoutRenderer(f.view, f.scale, f.hover, f.keyboard, f.pressed, f.pending, f.errMsg, f.quitting, !f.edgeDWM, hdc, f.cachedFonts(hdc))
 	defer r.close()
 	hBmp, w, h, err := r.renderToDIB()
 	if err != nil {
@@ -687,7 +716,7 @@ func SnapshotPNGWithFeedback(view desktop.FlyoutView, scale float64, pending, er
 	}
 	defer func() { _, _, _ = procGdiplusShutdown.Call(gdipToken) }()
 
-	r := newFlyoutRenderer(view, scale, "", "", "", pending, errMsg, quitting, true, 0)
+	r := newFlyoutRenderer(view, scale, "", "", "", pending, errMsg, quitting, true, 0, nil)
 	defer r.close()
 	hBmp, w, h, err := r.renderToDIB()
 	if err != nil {
@@ -735,9 +764,12 @@ type flyoutRenderer struct {
 	hits     []flyoutHit
 	notes    []flyoutNote
 	strFmt   map[uint32]uintptr
+	shared   bool // fonts belong to the window's cache
 }
 
-func newFlyoutRenderer(view desktop.FlyoutView, scale float64, hover, keyboard, pressed, pending, errMsg string, quitting, drawEdge bool, hdc uintptr) *flyoutRenderer {
+// fonts, when not nil, is the window's cache; the renderer uses a copy of it
+// and leaves the fonts alive when it closes.
+func newFlyoutRenderer(view desktop.FlyoutView, scale float64, hover, keyboard, pressed, pending, errMsg string, quitting, drawEdge bool, hdc uintptr, fonts *flyoutFonts) *flyoutRenderer {
 	if scale <= 0 {
 		scale = 1.0
 	}
@@ -760,7 +792,11 @@ func newFlyoutRenderer(view desktop.FlyoutView, scale float64, hover, keyboard, 
 		ownDC:    ownDC,
 		strFmt:   map[uint32]uintptr{},
 	}
-	r.fonts = loadFlyoutFonts(hdc, scale)
+	if fonts != nil {
+		r.fonts, r.shared = *fonts, true
+	} else {
+		r.fonts = loadFlyoutFonts(hdc, scale)
+	}
 	return r
 }
 
@@ -768,7 +804,9 @@ func (r *flyoutRenderer) close() {
 	for _, h := range r.strFmt {
 		_, _, _ = procGdipDeleteStringFormat.Call(h)
 	}
-	r.fonts.dispose()
+	if !r.shared {
+		r.fonts.dispose()
+	}
 	if r.gpG != 0 {
 		_, _, _ = procGdipDeleteGraphics.Call(r.gpG)
 		r.gpG = 0
