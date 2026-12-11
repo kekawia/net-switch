@@ -15,7 +15,7 @@ $m6Node=(Get-Command node.exe -CommandType Application | Select-Object -First 1)
 $sbDriver=Join-Path $repoRoot 'tests/scoreboard/traffic.mjs'
 $sbOut=Join-Path $diagDir 'scoreboard'
 $null=New-Item -ItemType Directory -Force -Path $sbOut
-$sbParts=if ($env:SCOREBOARD_PARTS) { $env:SCOREBOARD_PARTS -split ',' } else { @('data','idle','upload','game','gap','failover','wake','tray','restore') }
+$sbParts=if ($env:SCOREBOARD_PARTS) { $env:SCOREBOARD_PARTS -split ',' } else { @('data','idle','upload','slowline','game','gap','failover','wake','tray','restore') }
 $baseDir=[IO.Path]::GetFullPath($env:SCOREBOARD_BASE_DIR)
 if (!(Test-Path -LiteralPath (Join-Path $baseDir 'scripts/build-windows-installer.ps1'))) { throw "No base tree at $baseDir" }
 
@@ -70,6 +70,31 @@ function Get-IspCount($isp, [string]$target) {
 }
 function Set-IspMode($isp, [string]$mode) {
   Invoke-RestMethod -Method POST -Uri "$($isp.control)/mode" -Headers $ispHeaders -ContentType 'application/json' -Body (@{mode=$mode}|ConvertTo-Json -Compress) -TimeoutSec 5 | Out-Null
+}
+function Set-IspShape($isp, [int]$kbps, [int]$delayMs, [int]$bufferBytes) {
+  Invoke-RestMethod -Method POST -Uri "$($isp.control)/shape" -Headers $ispHeaders -ContentType 'application/json' -Body (@{downKbps=$kbps;delayMs=$delayMs;bufferBytes=$bufferBytes}|ConvertTo-Json -Compress) -TimeoutSec 5
+}
+
+# A slow line like the owner's DSL lines (2026-12-11: ~6 Mbit/s, ~100 ms
+# round trip; through Net Switch they gave about half, on 1.0.0 too): the
+# second TestISP limited to 6 Mbit/s with 50 ms each way and a 128 KiB queue.
+# One then two unpaced downloads of 20 s, by the download app pinned to that
+# line, or bound to its address with no Net Switch.
+function Measure-SlowLine([string]$label, [string]$bind='', [string]$exe=$m6Node) {
+  $result=@{}
+  Set-IspShape $secondaryIsp 6000 50 131072 | Out-Null
+  try {
+    foreach ($streams in 1,2) {
+      $file=Join-Path $sbOut "$label-slowline-$streams.json"
+      Wait-SbNode (Start-SbNode @($sbDriver,'bulk','198.19.128.2',"$($gamePorts.tcp)","$streams",'25000000','20',$file,$bind) $exe) 90 "slow-line download ($streams)"
+      $result["streams$streams"]=Get-Content -Raw $file | ConvertFrom-Json
+    }
+  } finally {
+    $shape=Set-IspShape $secondaryIsp 0 0 0
+    $result.queueDrops=$shape.drops
+  }
+  Write-Host "slow line ${label}: $(($result.streams1.bytes*8/20/1e6).ToString('0.00')) Mbit/s one download, $(($result.streams2.bytes*8/20/1e6).ToString('0.00')) two; queue drops $($result.queueDrops)"
+  return $result
 }
 
 # Responders: the m6 one (data path), a second m6 one only for probes so their
@@ -400,6 +425,7 @@ function Measure-Installed($build) {
   }
   if ('idle' -in $sbParts) { $result.idle=Measure-Idle }
   if ('upload' -in $sbParts) { $result.upload=Measure-Upload $build.Name }
+  if ('slowline' -in $sbParts) { $result.slowline=Measure-SlowLine $build.Name '' $bulkExe }
   if ('game' -in $sbParts) { $result.game=Measure-Game $build.Name }
   if ('tray' -in $sbParts) { $result.tray=Measure-Tray $build.Name }
   if ('restore' -in $sbParts) { $result.restore=Measure-RouteRestore }
@@ -425,6 +451,7 @@ try {
       $floor.dataTraffic='scoreboard/floor-traffic.json'
     }
     if ('upload' -in $sbParts) { $floor.upload=Measure-Upload 'floor' }
+    if ('slowline' -in $sbParts) { $floor.slowline=Measure-SlowLine 'floor' $secondaryIsp.address }
     if ('game' -in $sbParts) { $floor.game=Measure-Game 'floor' '' $secondaryIsp.address }
   } finally {
     Remove-NetRoute -InterfaceIndex $primaryIsp.index -DestinationPrefix '198.19.128.2/32' -Confirm:$false

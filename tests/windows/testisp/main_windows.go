@@ -95,6 +95,7 @@ type gateway struct {
 	index        int
 	uplinkIP     net.IP
 	mode         atomic.Int32 // 0 running, 1 paused, 2 dropping
+	shape        shaper       // slow line (POST /shape), off by default
 	stats        observations
 	udpCapacity  udpCapacityResponder
 	targetMu     sync.RWMutex
@@ -211,6 +212,15 @@ func serve(args []string) error {
 		}
 		g.mode.Store(mode)
 		json.NewEncoder(w).Encode(request)
+	})
+	mux.HandleFunc("POST /shape", func(w http.ResponseWriter, r *http.Request) {
+		var request shapeSettings
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&request) != nil || request.DownKbps < 0 || request.DelayMs < 0 || request.DelayMs > 2000 {
+			http.Error(w, "bad JSON", 400)
+			return
+		}
+		g.shape.set(request)
+		json.NewEncoder(w).Encode(map[string]any{"settings": request, "drops": g.shape.drops.Load()})
 	})
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) { g.close(); fmt.Fprint(w, "{}") })
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

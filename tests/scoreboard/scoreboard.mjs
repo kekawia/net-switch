@@ -42,6 +42,16 @@ function uploadNumbers(upload, into) {
   for (const streams of [1, 8]) into['uploadMbps' + streams] = median(upload.filter(u => u.streams === streams).map(u => u.mbps));
 }
 
+// The slow line (installed.ps1 Measure-SlowLine): 20 s downloads over a
+// 6 Mbit/s, 100 ms TestISP path, one and two at once.
+function slowLineNumbers(slow, into) {
+  if (!slow) return;
+  for (const streams of [1, 2]) {
+    const s = slow['streams' + streams];
+    if (s) into['slowLineMbps' + streams] = s.bytes * 8 / 20 / 1e6;
+  }
+}
+
 function gameNumbers(game, into) {
   if (!game) return;
   for (const kind of ['idle', 'loaded']) {
@@ -60,6 +70,7 @@ export function report(dir) {
   if (floor.dataTraffic) Object.assign(result.floor, trafficNumbers(read(path.join(dir, floor.dataTraffic))));
   gameNumbers(floor.game, result.floor);
   uploadNumbers(floor.upload, result.floor);
+  slowLineNumbers(floor.slowline, result.floor);
   for (const name of ['base', 'candidate']) {
     const file = path.join(sb, name + '.json');
     if (!fs.existsSync(file)) continue;
@@ -67,6 +78,7 @@ export function report(dir) {
     if (m.dataReport) Object.assign(out, productNumbers(read(path.join(dir, m.dataReport))));
     gameNumbers(m.game, out);
     uploadNumbers(m.upload, out);
+    slowLineNumbers(m.slowline, out);
     if (m.idleQuiet) { out.quietCpuSecondsPerMinute = m.idleQuiet.productCpuSecondsPerMinute; out.quietFirewallServiceCpuSecondsPerMinute = m.idleQuiet.bfeCpuSecondsPerMinute; }
     if (m.idle) { out.idleCpuSecondsPerMinute = m.idle.productCpuSecondsPerMinute; out.idleFirewallServiceCpuSecondsPerMinute = m.idle.bfeCpuSecondsPerMinute; }
     if (m.update) { out.updateGapMs = m.update.gapMs; out.updateFailedConnections = m.update.failed; }
@@ -98,7 +110,7 @@ export function report(dir) {
   return result;
 }
 
-const higherIsBetter = k => k.startsWith('mbps') || k.startsWith('uploadMbps') || k === 'downloadMbps';
+const higherIsBetter = k => k.startsWith('mbps') || k.startsWith('uploadMbps') || k.startsWith('slowLineMbps') || k === 'downloadMbps';
 const fmt = x => x == null || !Number.isFinite(x) ? '-' : Math.abs(x) >= 100 ? x.toFixed(0) : Math.abs(x) >= 10 ? x.toFixed(1) : x.toFixed(2);
 
 export function table(results) {

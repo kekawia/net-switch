@@ -128,6 +128,39 @@ func (g *gateway) startStack() (*stack.Stack, error) {
 	})
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, handle)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, g.udpHandler(link))
+	// writeHost reports false once the adapter is gone.
+	writeHost := func(data []byte) bool {
+		g.trace(data, traceReply)
+		err := g.device.Write(data)
+		if err != nil {
+			g.event("wintun-write-error", 0, "", err.Error())
+			if errors.Is(err, wintun.ErrAdapterRemoved) {
+				g.close()
+				return false
+			}
+		} else {
+			g.trace(data, traceDelivered)
+		}
+		g.stats.Lock()
+		if err != nil {
+			g.stats.TestISP.Errors++
+		} else {
+			g.stats.TestISP.PacketsOut++
+			g.stats.TestISP.BytesOut += uint64(len(data))
+		}
+		g.stats.Unlock()
+		return true
+	}
+	inject := func(data []byte) {
+		protocol := ipv4.ProtocolNumber
+		if data[0]>>4 == 6 {
+			protocol = ipv6.ProtocolNumber
+		}
+		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), data...))})
+		link.InjectInbound(protocol, pkt)
+		pkt.DecRef()
+	}
+	g.shape.start(g.done, func(data []byte) { writeHost(data) }, inject)
 	go func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -140,27 +173,13 @@ func (g *gateway) startStack() (*stack.Stack, error) {
 			view := packet.ToView()
 			data := view.AsSlice()
 			if g.mode.Load() == 0 {
-				g.trace(data, traceReply)
-				err := g.device.Write(data)
-				if err != nil {
-					g.event("wintun-write-error", 0, "", err.Error())
-					if errors.Is(err, wintun.ErrAdapterRemoved) {
-						view.Release()
-						packet.DecRef()
-						g.close()
-						return
-					}
-				} else {
-					g.trace(data, traceDelivered)
+				if g.shape.on() {
+					g.shape.toHost(data)
+				} else if !writeHost(data) {
+					view.Release()
+					packet.DecRef()
+					return
 				}
-				g.stats.Lock()
-				if err != nil {
-					g.stats.TestISP.Errors++
-				} else {
-					g.stats.TestISP.PacketsOut++
-					g.stats.TestISP.BytesOut += uint64(len(data))
-				}
-				g.stats.Unlock()
 			}
 			view.Release()
 			packet.DecRef()
@@ -223,13 +242,11 @@ func (g *gateway) startStack() (*stack.Stack, error) {
 			if n >= 40 && packet[0]>>4 == 6 && net.IP(packet[24:40]).String() != "2001:db8:198::2" {
 				continue
 			}
-			protocol := ipv4.ProtocolNumber
-			if packet[0]>>4 == 6 {
-				protocol = ipv6.ProtocolNumber
+			if g.shape.on() {
+				g.shape.toGateway(packet[:n])
+			} else {
+				inject(packet[:n])
 			}
-			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), packet[:n]...))})
-			link.InjectInbound(protocol, pkt)
-			pkt.DecRef()
 		}
 	}()
 	return s, nil

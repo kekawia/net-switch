@@ -15,8 +15,8 @@ on:
         default: main
         type: string
       parts:
-        description: Comma-separated parts (data, idle, upload, game, gap, failover, wake, tray, restore)
-        default: data,idle,upload,game,gap,failover,wake,tray,restore
+        description: Comma-separated parts (data, idle, upload, slowline, game, gap, failover, wake, tray, restore)
+        default: data,idle,upload,slowline,game,gap,failover,wake,tray,restore
         type: string
       pairs:
         description: How many pairs of jobs (each pair runs both orders)
@@ -42,7 +42,7 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=2048
       PRODUCT_ARCH: x64
       SCOREBOARD_ORDER: ${{ matrix.order }}
-      SCOREBOARD_PARTS: ${{ inputs.parts || 'data,idle,upload,game,gap,failover,wake,tray,restore' }}
+      SCOREBOARD_PARTS: ${{ inputs.parts || 'data,idle,upload,slowline,game,gap,failover,wake,tray,restore' }}
       SCOREBOARD_BASE_DIR: ${{ github.workspace }}/../scoreboard-base
       NETSWITCH_CACHE: ${{ github.workspace }}/dist/cache
     steps:
