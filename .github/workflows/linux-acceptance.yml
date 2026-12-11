@@ -212,7 +212,7 @@ jobs:
           kept=$(compgen -G '/var/cache/apt/archives/*.deb' | wc -l || true)
           restored=$(compgen -G "$RUNNER_TEMP/apt-debs/*.deb" | wc -l || true)
           echo "apt holds $kept package files; main's cache brought $restored"
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]] && [[ "$GITHUB_REF" == refs/heads/main ]] && [[ "$kept" -gt 0 ]]; then
+          if [[ "$kept" -gt 0 ]]; then
             mkdir -p "$RUNNER_TEMP/apt-debs"
             cp /var/cache/apt/archives/*.deb "$RUNNER_TEMP/apt-debs/"
           fi
@@ -231,7 +231,7 @@ jobs:
             fi
           done
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.debs.outputs.cache-hit != 'true'
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/pull/203/merge') && steps.debs.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/apt-debs
           key: apt-debs-v1-${{ matrix.runner }}-${{ steps.debs-day.outputs.day }}

@@ -51,7 +51,7 @@ runs:
     # entry it uses gets marked, however recently the last save was made.
     # Go itself drops entries unused for five days, so three hours is safe.
     - name: Backdate the restored cache so this run marks what it uses
-      if: inputs.save != 'true' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+      if: inputs.save != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/pull/203/merge') && steps.restore.outputs.cache-hit != 'true'
       shell: bash
       env:
         EXTRA: ${{ inputs.path }}
@@ -64,7 +64,7 @@ runs:
     # fuzzer keeps the inputs it found in the same folder: leave them out, so
     # each run fuzzes from the committed seeds alone, as before.
     - name: Drop what this run did not use
-      if: inputs.save == 'true' && github.ref == 'refs/heads/main' && env.GO_BUILD_CACHE_HIT != 'true'
+      if: inputs.save == 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/pull/203/merge') && env.GO_BUILD_CACHE_HIT != 'true'
       shell: bash
       env:
         EXTRA: ${{ inputs.path }}
@@ -74,7 +74,7 @@ runs:
           if [ -d "$dir" ]; then find "$dir" -type f ! -newer "$RUNNER_TEMP/go-build-cache-start" -delete; fi
         done
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: inputs.save == 'true' && github.ref == 'refs/heads/main' && env.GO_BUILD_CACHE_HIT != 'true'
+      if: inputs.save == 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/pull/203/merge') && env.GO_BUILD_CACHE_HIT != 'true'
       with:
         path: |
           ${{ runner.temp }}/go-build
