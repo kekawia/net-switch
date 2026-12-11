@@ -140,6 +140,26 @@ jobs:
       - name: Compare the drift guard's Go file selection with go list
         run: node .github/ci/golist-check.mjs
 
+  # The drift guard's self-tests rescan the whole tree about 40 times (about
+  # 90 seconds). The classifier runs only the real tree's checks, so every
+  # gated job starts that much sooner; a failure here still fails the run.
+  # Like the oracle, it has no gate and needs nothing from the classifier.
+  drift-self-tests:
+    name: Drift guard / self-tests
+    if: github.event_name != 'workflow_dispatch' || inputs.regular_jobs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Mutate the map, workflows and source; each mutation must fail the guard
+        run: node --test .github/ci/self/*.test.mjs
+
   control-security:
     name: Control security / ${{ matrix.runner }}
     if: github.event_name == 'workflow_dispatch' && inputs.control_security && !inputs.wintun_integrity

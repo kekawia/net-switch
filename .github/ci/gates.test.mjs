@@ -16,7 +16,8 @@ test('Control matrix runs the native Go control service on both architectures', 
 // Which group each job belongs to, written out independently of the files, so
 // a moved or new job fails here until someone decides what it depends on.
 // investigation: manual-only jobs that existed before gating. oracle: the go
-// list check of the drift guard, which must not depend on the classifier.
+// list check of the drift guard and the guard's self-tests, which must not
+// depend on the classifier.
 // manual: jobs a workflow_dispatch input selects and nothing else starts, so
 // they depend on no changed file and wait for no classifier.
 const expected = {
@@ -24,7 +25,7 @@ const expected = {
     'windows-acceptance': 'legacy_windows', testisp: 'testisp',
     'go1-windows': 'go_windows', 'go1-linux': 'go_linux', wintun: 'wintun', linux: 'node',
     'linux-helper': 'helper', 'test-node-22': 'node', 'test-node-24': 'node', installer: 'installer', 'installer-arm64': 'installer', arm64: 'node',
-    'control-security': 'investigation', 'testisp-reproduction': 'investigation', 'golist-oracle': 'oracle',
+    'control-security': 'investigation', 'testisp-reproduction': 'investigation', 'golist-oracle': 'oracle', 'drift-self-tests': 'oracle',
     'wintun-integrity': 'investigation', 'wintun-payload-pilot': 'investigation', 'wintun-boundaries': 'investigation',
   },
   control: { windows: 'control' },
