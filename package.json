@@ -1,6 +1,6 @@
 {
   "name": "net-switch",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Choose which internet connection each Windows app uses.",
   "license": "MIT",
