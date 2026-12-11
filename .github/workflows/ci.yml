@@ -465,7 +465,7 @@ jobs:
   go1-windows:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.go_windows != 'false') }}
-    name: Go 1.0 / ${{ matrix.name }}
+    name: Go 1.0 / ${{ matrix.name }}${{ matrix.part != 'all' && format(' / {0}', matrix.part) || '' }}
     runs-on: ${{ matrix.runner }}
     # Runs at night take 40-42 minutes, most of it the 1000x repeat steps
     # (pull requests and merges repeat 100x). At 45 minutes a runner a few
@@ -475,11 +475,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Windows x64
-            runner: windows-latest
-          - name: Windows ARM64
-            runner: windows-11-arm
+        # A pull request splits each runner's steps into parts of 2 to 5
+        # minutes (measured on #187) instead of 12.5 in one job: checks,
+        # replay, race and repeats; each step runs in exactly one part, and
+        # ARM64 has no race steps. Other runs keep one job per runner.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"Windows x64","runner":"windows-latest","part":"checks"},{"name":"Windows x64","runner":"windows-latest","part":"replay"},{"name":"Windows x64","runner":"windows-latest","part":"race"},{"name":"Windows x64","runner":"windows-latest","part":"repeats"},{"name":"Windows ARM64","runner":"windows-11-arm","part":"checks"},{"name":"Windows ARM64","runner":"windows-11-arm","part":"replay"},{"name":"Windows ARM64","runner":"windows-11-arm","part":"repeats"}]' || '[{"name":"Windows x64","runner":"windows-latest","part":"all"},{"name":"Windows ARM64","runner":"windows-11-arm","part":"all"}]') }}
     env: &go1-env
       GOTOOLCHAIN: local
       NETSWITCH_CHILD_CI: '1'
@@ -496,6 +496,7 @@ jobs:
       # The 1.0 trees by name: "./..." from the root would also walk dist/, where
       # the build scripts keep a whole Go toolchain.
       - name: Verify ordered patches and regenerate dependencies byte for byte
+        if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
         shell: pwsh
         run: |
           node scripts/generate-gvisor.mjs
@@ -512,35 +513,41 @@ jobs:
           # and compare it byte for byte, including new files and Git headers.
           node --test scripts/gvisor-diff.test.mjs scripts/repeat-close-tests.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - run: go vet ./internal/... ./cmd/... ./tests/...
+      - name: Vet the 1.0 trees
+        if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
+        run: go vet ./internal/... ./cmd/... ./tests/...
       - name: Prove the updater survives worker job and parent exit
-        if: runner.os == 'Windows'
+        if: ${{ runner.os == 'Windows' && (matrix.part == 'all' || matrix.part == 'checks') }}
         env:
           NETSWITCH_UPDATE_PROCESS_REQUIRED: '1'
         run: go test -v -count=1 -timeout=2m -run '^TestDetachedUpdaterSurvivesWorkerJobAndParentExit$' ./internal/lifecycle
       - name: Check update signing with the test build's development root
-        if: matrix.name == 'Linux x64'
+        if: ${{ matrix.name == 'Linux x64' && (matrix.part == 'all' || matrix.part == 'checks') }}
         shell: bash
         run: go test -v -count=1 -timeout=2m -tags=lifecycle_test ./internal/updates
       - name: Held hostile engine ownership folder through startup and recovery
-        if: runner.os == 'Windows'
+        if: ${{ runner.os == 'Windows' && (matrix.part == 'all' || matrix.part == 'checks') }}
         env:
           NETSWITCH_OWNERSHIP_DIRECTORY_CI: '1'
         run: go test -count=1 -v -timeout=3m -run '^TestOwnershipLockHostileDirectoryStartupAndRecovery$' ./internal/engine/windows
       - name: Deterministic gVisor dispatch regression
+        if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
         run: go test -mod=mod ${{ matrix.name != 'Windows ARM64' && '-race' || '' }} -v -count=1 -timeout=5m gvisor.dev/gvisor/pkg/tcpip/transport/tcp
+      # Both the replay tests and the race detector run the WebView2 host
+      # test, which skips itself without the staged loader.
       - uses: ./.github/actions/cache-pinned-archive
-        if: runner.os == 'Windows'
+        if: ${{ runner.os == 'Windows' && (matrix.part == 'all' || matrix.part == 'replay' || matrix.part == 'race') }}
         with:
           artifact: webview2
       - name: Stage WebView2Loader.dll for native desktop tests
-        if: runner.os == 'Windows'
+        if: ${{ runner.os == 'Windows' && (matrix.part == 'all' || matrix.part == 'replay' || matrix.part == 'race') }}
         shell: pwsh
         run: |
           $arch = if ('${{ matrix.name }}' -like '*ARM64*') { 'arm64' } else { 'x64' }
           $dir = (& .\scripts\prepare-webview2-tests.ps1 -Arch $arch | Select-Object -Last 1).Trim()
           [IO.File]::AppendAllText($env:GITHUB_ENV, "NETSWITCH_WEBVIEW2_LOADER_DIR=$dir`n")
       - name: Internal packages and native replay coverage
+        if: ${{ matrix.part == 'all' || matrix.part == 'replay' }}
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -563,14 +570,19 @@ jobs:
           if ($script:replayTestExit -ne 0) { exit $script:replayTestExit }
           if ($replayReportExit -ne 0) { exit $replayReportExit }
           exit 0
-      - run: go build ./internal/... ./cmd/... ./tests/...
+      - name: Build the 1.0 trees
+        if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
+        run: go build ./internal/... ./cmd/... ./tests/...
       - name: Install pinned govulncheck
+        if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
         run: go install -mod=mod golang.org/x/vuln/cmd/govulncheck@v1.9.0
       - name: Check reachable Go vulnerabilities on every PR
+        if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
         run: govulncheck ./internal/... ./cmd/... ./tests/...
       # The acceptance suites' QUIC fixture is its own module (QUIC stays out
       # of the product's dependencies), so "./tests/..." above skips it.
       - name: Vet and test the QUIC test fixture
+        if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
         shell: bash
         env:
           GOFLAGS: -mod=readonly -p=2
@@ -579,39 +591,44 @@ jobs:
           go -C tests/quicfixture vet ./...
           go -C tests/quicfixture test -count=1 -v -timeout=2m ./...
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: runner.os == 'Linux'
+        if: ${{ runner.os == 'Linux' && (matrix.part == 'all' || matrix.part == 'checks') }}
         with:
           node-version: '24'
           package-manager-cache: false
       - name: Compare random inputs against the Node oracle
-        if: runner.os == 'Linux'
+        if: ${{ runner.os == 'Linux' && (matrix.part == 'all' || matrix.part == 'checks') }}
         run: |
           go build -o ./bin/differential ./tests/differential/runner
           node tests/differential/run.mjs ./bin/differential
       - name: Race detector
-        if: matrix.name == 'Linux x64' || matrix.name == 'Linux ARM64' || matrix.name == 'Windows x64'
+        if: ${{ (matrix.name == 'Linux x64' || matrix.name == 'Linux ARM64' || matrix.name == 'Windows x64') && (matrix.part == 'all' || matrix.part == 'race') }}
         run: go test -race -v -timeout=15m ./internal/... ./cmd/... ./tests/...
       - name: Record the complete TIME_WAIT acceptance gate under race detection
-        if: matrix.name != 'Windows ARM64'
+        if: ${{ matrix.name != 'Windows ARM64' && (matrix.part == 'all' || matrix.part == 'race') }}
         run: go test -race -v -count=1 -timeout=5m -run 'TimeWait|Close|PacketOrderPerTuple' ./internal/engine/stack
       # Sustained default-limit load and full heap sampling run once, separately
       # from the race suite so timing and memory measurements stay meaningful.
       - name: Sustain 1000 successful connections per second at default limits
+        if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
         env:
           NETSWITCH_TIMEWAIT_GATE: '1'
         run: go test -v -count=1 -timeout=5m -run '^Test(TimeWait(ThousandPerSecondSuccess|SameTupleUnderLoad)|CloseAtCapUnderLoad|CloseRetainedOverflowLoad)$' ./internal/engine/stack
       - name: Measure other-flow latency during a closing 100 MB download
+        if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
         run: go test -run '^$' -bench '^BenchmarkCloseDownloadOtherFlow$' -benchtime=3x -count=1 -timeout=5m ./internal/engine/stack
       - name: Measure SYN admission at total and handshake caps with 65536 flows
+        if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
         run: go test -run '^$' -bench '^BenchmarkSYNAtCapacity$' -benchtime=1000x -count=1 -timeout=5m ./internal/engine/tcp
       - name: Prove every close path fails without admission release
-        if: matrix.name == 'Linux x64'
+        if: ${{ matrix.name == 'Linux x64' && (matrix.part == 'all' || matrix.part == 'checks') }}
         run: node scripts/prove-close-release.mjs
       - name: Measure retained TIME_WAIT memory after payload buffers drain
+        if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
         env:
           NETSWITCH_TIMEWAIT_PROFILE: timewait.pprof
         run: go test -v -count=1 -memprofilerate=1 -timeout=5m -run '^TestTimeWaitEndpointMemory$' ./internal/engine/stack
       - name: Keep the TIME_WAIT heap profile
+        if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: timewait-heap-${{ matrix.name }}
@@ -623,13 +640,16 @@ jobs:
       # on every merge it held four runners for 40 minutes while pull requests
       # waited for them.
       - name: Repeat clock and reopen boundaries (100 times on a pull request or merge, 1000 at night)
+        if: ${{ matrix.part == 'all' || matrix.part == 'repeats' }}
         run: node scripts/repeat-close-tests.mjs ${{ matrix.name != 'Windows ARM64' && '--race' || '' }} ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && '--batches=1' || '' }}
       - name: Check close repeats in one process without race instrumentation
+        if: ${{ matrix.part == 'all' || matrix.part == 'repeats' }}
         run: node scripts/repeat-close-tests.mjs --batches=1 --count=${{ (github.event_name == 'pull_request' || github.event_name == 'push') && '100' || '1000' }}
       - name: Repeat endpoint setup deduplication and cancellation 1000 times
+        if: ${{ matrix.part == 'all' || matrix.part == 'repeats' }}
         run: go test ${{ matrix.name != 'Windows ARM64' && '-race' || '' }} -v -count=1000 -timeout=2m -run '^Test(ReopenHookDuringEndpointSetupDeduplicates|CancelDuringEndpointSetup)$' ./internal/engine/tcp
       - name: Fuzz unprivileged packet and protocol paths
-        if: matrix.name == 'Linux x64'
+        if: ${{ matrix.name == 'Linux x64' && (matrix.part == 'all' || matrix.part == 'repeats') }}
         run: |
           go test -run '^$' -fuzz '^FuzzPackets$' -fuzztime 30s -parallel 2 ./internal/engine/packet
           go test -run '^$' -fuzz '^FuzzUDPHandler$' -fuzztime 30s -parallel 2 ./internal/engine/udp
@@ -638,16 +658,16 @@ jobs:
   go1-linux:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.go_linux != 'false') }}
-    name: Go 1.0 / ${{ matrix.name }}
+    name: Go 1.0 / ${{ matrix.name }}${{ matrix.part != 'all' && format(' / {0}', matrix.part) || '' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         # Pull requests run Linux x64 (Go 1.0 / Windows ARM64 already builds,
-        # vets and tests arm64); merges to main, the nightly and manual runs
-        # add Linux ARM64.
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"Linux x64","runner":"ubuntu-24.04"}]' || '[{"name":"Linux x64","runner":"ubuntu-24.04"},{"name":"Linux ARM64","runner":"ubuntu-24.04-arm"}]') }}
+        # vets and tests arm64), split into the same parts as Windows;
+        # merges to main, the nightly and manual runs add Linux ARM64.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"Linux x64","runner":"ubuntu-24.04","part":"checks"},{"name":"Linux x64","runner":"ubuntu-24.04","part":"replay"},{"name":"Linux x64","runner":"ubuntu-24.04","part":"race"},{"name":"Linux x64","runner":"ubuntu-24.04","part":"repeats"}]' || '[{"name":"Linux x64","runner":"ubuntu-24.04","part":"all"},{"name":"Linux ARM64","runner":"ubuntu-24.04-arm","part":"all"}]') }}
     env: *go1-env
     steps: *go1-steps
 

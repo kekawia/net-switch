@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { groups } from './changes.mjs';
-import { evaluate, jobRuns, readWorkflow } from './workflows.mjs';
+import { evaluate, expandMatrix, jobRuns, readWorkflow, runnerOS, truthy } from './workflows.mjs';
 
 const workflow = name => readWorkflow(readFileSync(new URL(`../workflows/${name}.yml`, import.meta.url), 'utf8'));
 
@@ -230,39 +230,110 @@ test('suites left to main run on every merge that changes product code and every
   assert.match(readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8'), /^ {2}schedule:\n {4}- cron: '41 22 \* \* \*'$/m);
 });
 
-test('pull requests test x64; merges to main, the nightly and manual runs add ARM64', () => {
+// A job's own text: readWorkflow refuses native-service-contracts.yml's
+// reusable-workflow job, and each matrix list is one line either way.
+function jobText(file, id) {
+  const text = readFileSync(new URL(`../workflows/${file}.yml`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const start = text.indexOf(`\n  ${id}:\n`);
+  assert.ok(start >= 0, `${file} has no job ${id}`);
+  const end = text.slice(start + 1).search(/\n {2}[\w-]+:\n/);
+  return end < 0 ? text.slice(start) : text.slice(start, start + 1 + end);
+}
+
+// The jobs GitHub makes from a job's matrix for one event: axes and include
+// lists, literal or chosen by an expression, expanded by GitHub's own rule.
+function matrixFor(file, id, event) {
   const functions = { fromJSON: text => JSON.parse(text), format: (text, ...args) => text.replace(/\{(\d+)\}/g, (_, index) => args[Number(index)]) };
-  const runners = (strategy, event) => {
-    const [, axis, expression] = /^\s+(include|runner): \$\{\{\s*(fromJSON\(.*\))\s*\}\}$/m.exec(strategy);
-    const list = evaluate(expression, { github: { event_name: event }, inputs: {}, functions });
-    return axis === 'include' ? list.map(entry => entry.runner) : list;
-  };
+  const text = jobText(file, id);
+  assert.doesNotMatch(text, /^ {8}exclude:/m, `${file} ${id}: exclude is not modelled here`);
+  const lists = [...text.matchAll(/^ {8}([\w-]+): \$\{\{\s*(fromJSON\(.*\))\s*\}\}$/gm)]
+    .map(([, axis, expression]) => [axis, evaluate(expression, { github: { event_name: event }, inputs: {}, functions })]);
+  for (const [, axis, values] of text.matchAll(/^ {8}([\w-]+): \[(.*)\]$/gm)) lists.push([axis, values.split(',').map(value => value.trim().replace(/^'(.*)'$/, '$1'))]);
+  const include = lists.find(([axis]) => axis === 'include')?.[1] ?? [];
+  const block = /^ {8}include:\n((?: {10}.*\n?)+)/m.exec(text);
+  if (block) for (const line of block[1].split('\n')) {
+    const item = /^ {10}- ([\w-]+): (.+)$/.exec(line), field = /^ {12}([\w-]+): (.+)$/.exec(line);
+    if (item) include.push({ [item[1]]: item[2] });
+    else if (field) include.at(-1)[field[1]] = field[2];
+  }
+  const rows = expandMatrix(lists.filter(([axis]) => axis !== 'include'), include);
+  assert.ok(rows.length && rows.every(row => row.runner), `${file} ${id} on ${event}: a job without a runner: ${JSON.stringify(rows)}`);
+  return rows;
+}
+
+test('the matrix reader expands include entries as GitHub does', () => {
+  // GitHub's documented example, its six jobs in its order.
+  assert.deepEqual(expandMatrix([['fruit', ['apple', 'pear']], ['animal', ['cat', 'dog']]], [
+    { color: 'green' }, { color: 'pink', animal: 'cat' }, { fruit: 'apple', shape: 'circle' }, { fruit: 'banana' }, { fruit: 'banana', animal: 'cat' },
+  ]), [
+    { fruit: 'apple', animal: 'cat', color: 'pink', shape: 'circle' },
+    { fruit: 'apple', animal: 'dog', color: 'green', shape: 'circle' },
+    { fruit: 'pear', animal: 'cat', color: 'pink' },
+    { fruit: 'pear', animal: 'dog', color: 'green' },
+    { fruit: 'banana' },
+    { fruit: 'banana', animal: 'cat' },
+  ]);
+  // An axis beside two runners in include: the second overwrites the first.
+  assert.deepEqual(expandMatrix([['part', ['all']]], [{ runner: 'a' }, { runner: 'b' }]), [{ part: 'all', runner: 'b' }]);
+  assert.deepEqual(expandMatrix([], [{ runner: 'a' }, { runner: 'b' }]), [{ runner: 'a' }, { runner: 'b' }]);
+});
+
+test('pull requests test x64; merges to main, the nightly and manual runs add ARM64', () => {
   const arm = runner => /arm/.test(runner);
+  const runners = (file, id, event) => matrixFor(file, id, event).map(entry => entry.runner);
   // Lifecycle and native services run on a pull request only when it changes
   // the suite itself; there too, x64 only.
   const jobs = [['ci', 'windows-acceptance'], ['ci', 'testisp'], ['ci', 'go1-linux'],
     ['linux-acceptance', 'linux'], ['lifecycle', 'services'], ['native-service-contracts', 'services']];
-  // The job's own text: readWorkflow refuses native-service-contracts.yml's
-  // reusable-workflow job, and the list is one line either way.
-  const jobText = (file, id) => {
-    const text = readFileSync(new URL(`../workflows/${file}.yml`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-    const start = text.indexOf(`\n  ${id}:\n`);
-    assert.ok(start >= 0, `${file} has no job ${id}`);
-    const end = text.slice(start + 1).search(/\n {2}[\w-]+:\n/);
-    return end < 0 ? text.slice(start) : text.slice(start, start + 1 + end);
-  };
   for (const [file, id] of jobs) {
-    const strategy = jobText(file, id);
-    const pr = runners(strategy, 'pull_request');
+    const pr = runners(file, id, 'pull_request');
     assert.ok(pr.length > 0 && !pr.some(arm), `${file} ${id} on a pull request: ${pr}`);
     for (const event of ['push', 'schedule', 'workflow_dispatch']) {
-      const all = runners(strategy, event);
+      const all = runners(file, id, event);
       assert.ok(all.some(arm) && pr.every(runner => all.includes(runner)), `${file} ${id} on ${event}: ${all}`);
     }
   }
   // Go 1.0 / Windows ARM64 stays on pull requests: it builds, vets and tests
   // arm64 for every change, the one ARM64 job a pull request keeps.
-  assert.deepEqual(workflow('ci').jobs.get('go1-windows').matrix.map(entry => entry.runner).sort(), ['windows-11-arm', 'windows-latest']);
+  for (const event of ['pull_request', 'push']) {
+    assert.deepEqual([...new Set(runners('ci', 'go1-windows', event))].sort(), ['windows-11-arm', 'windows-latest'], event);
+  }
+});
+
+// A pull request splits these jobs into parts that run beside each other.
+// Every step the whole job runs on a runner must run in at least one of that
+// runner's parts, and every part must run a step of its own: a misspelt part
+// name or a step left out of every part would otherwise drop a check from
+// pull requests without failing anything.
+test('a job split into parts on a pull request still runs every step there', () => {
+  const split = [['ci', 'go1-windows'], ['ci', 'go1-linux'], ['linux-acceptance', 'linux']];
+  const steps = new Proxy({}, { get: () => ({ outcome: 'success', conclusion: 'success' }) });
+  const runs = (step, entry, event) => !step.if || truthy(evaluate(step.if, {
+    matrix: entry, runner: { os: runnerOS(entry.runner) }, github: { event_name: event }, inputs: {}, steps, strategy: {}, env: {},
+    functions: { always: () => true, success: () => true, failure: () => false, cancelled: () => false },
+  }));
+  const name = (step, index) => step.keys.name?.inline ?? step.keys.uses?.inline ?? `step ${index + 1}`;
+  for (const [file, id] of split) {
+    const job = workflow(file).jobs.get(id);
+    let checked = 0;
+    for (const whole of matrixFor(file, id, 'push')) {
+      assert.equal(whole.part, 'all', `${file} ${id}: a merge to main runs one whole job per runner`);
+      const parts = matrixFor(file, id, 'pull_request').filter(entry => entry.runner === whole.runner);
+      if (!parts.length) continue; // an ARM64 runner pull requests leave to main
+      assert.ok(parts.length > 1 && parts.every(part => part.part !== 'all'), `${file} ${id} ${whole.runner}: ${JSON.stringify(parts)}`);
+      job.steps.forEach((step, index) => {
+        if (!runs(step, whole, 'push')) return;
+        assert.ok(parts.some(part => runs(step, part, 'pull_request')), `${file} ${id} ${whole.runner}: "${name(step, index)}" runs in no pull request part`);
+        checked += 1;
+      });
+      for (const part of parts) {
+        // Its own: a step that reads the part, in its condition or (as
+        // nsaccept --part does) in what it runs.
+        assert.ok(job.steps.some(step => /matrix\.part/.test(step.text) && runs(step, part, 'pull_request')), `${file} ${id} ${whole.runner}: part ${part.part} runs no step of its own`);
+      }
+    }
+    assert.ok(checked > 5, `${file} ${id}: only ${checked} steps checked`);
+  }
 });
 
 test('the gate scenarios actually ran', () => {

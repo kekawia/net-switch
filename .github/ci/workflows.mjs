@@ -185,7 +185,28 @@ function matrixEntries(runsOn, strategy) {
   return axes.reduce((rows, [name, values]) => rows.flatMap(row => values.map(value => ({ ...row, [name]: value }))), entries);
 }
 
-export const runnerOS = runner => /^windows/.test(runner) ? 'Windows' : /^ubuntu/.test(runner) ? 'Linux' : null;
+// GitHub's matrix expansion: the Cartesian product of the axes, then each
+// include entry merges into every original combination whose own values it
+// does not change, overwriting what an earlier entry added there; an entry
+// that fits none becomes a combination of its own. So an axis beside an
+// include list of two runners gives one job, on the second runner.
+// https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations#expanding-or-adding-matrix-configurations
+export function expandMatrix(axes, include = []) {
+  const combinations = axes.length
+    ? axes.reduce((rows, [name, values]) => rows.flatMap(row => values.map(value => ({ ...row, [name]: value }))), [{}])
+      .map(original => ({ original, values: { ...original } }))
+    : [];
+  const added = [];
+  for (const entry of include) {
+    const fits = combinations.filter(({ original }) => Object.entries(entry)
+      .every(([key, value]) => !(key in original) || String(original[key]) === String(value)));
+    for (const { values } of fits) Object.assign(values, entry);
+    if (!fits.length) added.push({ ...entry });
+  }
+  return [...combinations.map(({ values }) => values), ...added];
+}
+
+export const runnerOS = runner =>/^windows/.test(runner) ? 'Windows' : /^ubuntu/.test(runner) ? 'Linux' : null;
 
 // GitHub Actions expressions, for the operators these workflows use. Same
 // rules as GitHub: && and || return an operand, == compares strings without
