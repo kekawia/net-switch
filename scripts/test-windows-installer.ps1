@@ -888,4 +888,8 @@ setInterval(() => {}, 60000);
     }
   }
   Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+  # The clean-up ignores its tools' results (schtasks exits 1 when the task is
+  # already gone), and a CI step exits with the last tool's code. A failed
+  # case has thrown already; don't let clean-up decide a passing run.
+  $global:LASTEXITCODE = 0
 }
