@@ -316,8 +316,8 @@ window's **Settings**.
 ## Limitations
 
 - IPv6 is routed only while every line has an IPv6 address on the internet.
-  Otherwise apps are told IPv6 is unavailable, which makes them use IPv4
-  straight away instead of waiting on it. To always keep apps on IPv4, set
+  Otherwise Net Switch turns IPv6 connections away and apps use IPv4
+  instead. To always keep apps on IPv4, set
   `"ipv6": "off"` in `settings.json` while Net Switch is closed.
 - One connection always uses one line (see [Combining](#combining-your-lines)).
 - Traffic to devices on your own networks (router pages, printers, other PCs)
