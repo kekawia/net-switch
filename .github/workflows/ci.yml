@@ -263,15 +263,20 @@ jobs:
   windows-acceptance:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.legacy_windows != 'false') }}
-    name: Windows acceptance / ${{ matrix.arch }}
+    name: Windows acceptance / ${{ matrix.arch }}${{ matrix.part != 'all' && format(' / {0}', matrix.part) || '' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
         # Pull requests run x64; merges to main, the nightly and manual runs
-        # add ARM64, which took 21.6 of a pull request's 23.5 minutes.
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"arch":"x64","runner":"windows-latest"}]' || '[{"arch":"x64","runner":"windows-latest"},{"arch":"ARM64","runner":"windows-11-arm"}]') }}
+        # add ARM64, which took 21.6 of a pull request's 23.5 minutes. A pull
+        # request runs the 1.0 profile in one job and the native checks
+        # (pointer escapes, engine package tests, WFP, owner timing,
+        # WireGuard) in another, beside it; other runs keep one job per
+        # runner. Whole entries, never a part axis beside this list: GitHub
+        # lets a later include entry overwrite an earlier one's runner.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"arch":"x64","runner":"windows-latest","part":"profile"},{"arch":"x64","runner":"windows-latest","part":"native"}]' || '[{"arch":"x64","runner":"windows-latest","part":"all"},{"arch":"ARM64","runner":"windows-11-arm","part":"all"}]') }}
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: '2'
@@ -293,6 +298,7 @@ jobs:
           node-version: '24.21.0'
           package-manager-cache: false
       - name: Verify native pointer allocation with the pinned compiler
+        if: ${{ matrix.part == 'all' || matrix.part == 'native' }}
         run: |
           node scripts/check-windows-pointer-escapes.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -304,10 +310,6 @@ jobs:
           go build -o dist/windows-test/recovery/netswitch-engine.exe ./cmd/netswitch-engine
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test -c -o dist/windows-test/windows-platform.test.exe ./internal/engine/windows
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test -v ./internal/engine/... ./internal/winhandle
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test ./tests/windows/testisp
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go build -o dist/windows-test/testisp.exe ./tests/windows/testisp
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -327,22 +329,32 @@ jobs:
       - uses: ./.github/actions/cache-pinned-archive
         with:
           artifact: wintun
+      # These ran inside the build step until pull requests split the job, so
+      # a failure here skipped every check below; now the job still fails,
+      # and the checks below still run and keep their evidence.
+      - name: Test the engine packages with handle checks
+        if: ${{ matrix.part == 'all' || matrix.part == 'native' }}
+        run: |
+          go test -v ./internal/engine/... ./internal/winhandle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test ./tests/windows/testisp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify dynamic kernel WFP kill-switch detection and step-aside
-        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' && (matrix.part == 'all' || matrix.part == 'native') }}
         env:
           NETSWITCH_WFP_KILLSWITCH_CI: '1'
         run: |
           go test -count=1 -v -run '^TestHostedDynamicWFPKillSwitchStepAside$' ./internal/engine/windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Measure cold owner latency at 1950–2100 actual TCP rows
-        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' && (matrix.part == 'all' || matrix.part == 'native') }}
         env:
           NETSWITCH_LOOKUP_GATE: '1'
         run: |
           go test -count=1 -v -run '^TestOwnerSteadyColdTiming$' ./internal/engine/windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Attribute at least 995 of 1000 cold burst sockets
-        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' && (matrix.part == 'all' || matrix.part == 'native') }}
         env:
           NETSWITCH_LOOKUP_GATE: '1'
         run: |
@@ -356,21 +368,25 @@ jobs:
       - name: Run the 1.0 profile against the real Windows engine
         # A timing failure stays red, but must not hide independent packet and
         # lifecycle evidence. This is intentionally not continue-on-error.
-        if: ${{ !cancelled() && steps.native-build.outcome == 'success' && steps.native-dll.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' && steps.native-dll.outcome == 'success' && (matrix.part == 'all' || matrix.part == 'profile') }}
         env:
           NETSWITCH_ENGINE_TEST_TRACE: '1'
           NETSWITCH_ENGINE_HEAP_CAPTURE: '1'
+          # The OS port limit case (7 of the profile's 11 minutes) runs on
+          # merges to main, at night and on manual runs; the report lists it
+          # as left to main on a pull request.
+          NETSWITCH_ACCEPTANCE_PORT_LIMIT: ${{ github.event_name == 'pull_request' && 'main' || 'run' }}
         run: |
           node tests/windows/acceptance.mjs --engine-exe dist/windows-test/netswitch-engine.exe --profile v1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Cache pinned official WireGuard for Windows 1.1.1 MSI
-        if: ${{ !cancelled() && steps.native-build.outcome == 'success' && steps.native-dll.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' && steps.native-dll.outcome == 'success' && (matrix.part == 'all' || matrix.part == 'native') }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: dist/cache/wireguard-${{ matrix.arch == 'ARM64' && 'arm64' || 'amd64' }}-1.1.1.msi
           key: wireguard-msi-v1-1.1.1-${{ matrix.arch == 'ARM64' && 'arm64-8336335c738d4aff040fa9d11b752da65a80b6f41d3262d6ba5e82f97ebd1bd4' || 'amd64-7bfed60ad61b785c914b38b61555a975488e1d3ec472dbfb2fcdf498fca75242' }}
       - name: Verify and run official WireGuard 1.1.1 VPN modes and WFP kill-switch matrix
-        if: ${{ !cancelled() && steps.native-build.outcome == 'success' && steps.native-dll.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' && steps.native-dll.outcome == 'success' && (matrix.part == 'all' || matrix.part == 'native') }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -395,7 +411,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-acceptance-${{ matrix.arch }}
+          name: windows-acceptance-${{ matrix.arch }}${{ matrix.part != 'all' && format('-{0}', matrix.part) || '' }}
           path: |
             dist/windows-acceptance/*.json
             dist/windows-acceptance/testisp/*.json

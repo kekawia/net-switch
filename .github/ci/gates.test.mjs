@@ -306,7 +306,7 @@ test('pull requests test x64; merges to main, the nightly and manual runs add AR
 // name or a step left out of every part would otherwise drop a check from
 // pull requests without failing anything.
 test('a job split into parts on a pull request still runs every step there', () => {
-  const split = [['ci', 'go1-windows'], ['ci', 'go1-linux'], ['linux-acceptance', 'linux']];
+  const split = [['ci', 'windows-acceptance'], ['ci', 'go1-windows'], ['ci', 'go1-linux'], ['linux-acceptance', 'linux']];
   const steps = new Proxy({}, { get: () => ({ outcome: 'success', conclusion: 'success' }) });
   const runs = (step, entry, event) => !step.if || truthy(evaluate(step.if, {
     matrix: entry, runner: { os: runnerOS(entry.runner) }, github: { event_name: event }, inputs: {}, steps, strategy: {}, env: {},

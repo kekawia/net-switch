@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BaselineDefect, Report } from '../tests/windows/report.mjs';
 
@@ -73,6 +75,20 @@ test('confirmed baseline defects fail when the 1.0 profile is selected', async (
   assert.equal(baseline.results[0].status, 'confirmed-defect');
   const v1 = new Report('v1');
   await assert.rejects(v1.test('port reuse', 'baseline-defect', defect), /port stalls/);
+});
+
+test('a case left to the merge to main is listed and keeps the report from reading release-ready', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'acceptance-report-'));
+  try {
+    const file = path.join(directory, 'report.json');
+    const report = new Report('v1', file);
+    await report.test('pin', 'parity', async () => true);
+    report.leftToMain('OS port limit', 'runs on every merge to main');
+    await report.save(file);
+    const saved = JSON.parse(await readFile(file, 'utf8'));
+    assert.deepEqual(saved.results.map(({ name, status }) => [name, status]), [['pin', 'pass'], ['OS port limit', 'left-to-main']]);
+    assert.equal(saved.releaseReady, false);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 test('parity cases cannot opt into baseline exemptions', async () => {
