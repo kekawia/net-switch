@@ -1850,6 +1850,14 @@ func runMigrationHealthCheck(ctx context.Context, c Config, core *control.Core, 
 	defer cancel()
 
 	writeReport := func(rep migrationHealthReport) {
+		// A Control that is stopping refuses to turn routing on, without an
+		// error, and the stop cuts any step short: a failure then says
+		// nothing about the new version, and recording it rolled the install
+		// back. The next Control runs the check again.
+		if !rep.OK && (ctx.Err() != nil || core.Stopping()) {
+			log("post-install health check left to the next Control: this one is stopping")
+			return
+		}
 		rep.ID = mj.HealthCheckID
 		rep.ControlPID = os.Getpid()
 		if err := Save(filepath.Join(c.Data, "migration-health.json"), rep); err != nil {
@@ -2285,7 +2293,7 @@ func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) error {
 		activate := service.Activate
 		if opts.UpdateOperation != "" {
 			activate = service.ActivateAfterUpdate
-		} else if err := restartEarlyControl(ctx); err != nil {
+		} else if err := restartEarlyControl(ctx, storeDir); err != nil {
 			return rollbackToPrev(err)
 		}
 		if err := activate(ctx); err != nil {
@@ -2317,22 +2325,32 @@ func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) error {
 // restartEarlyControl stops a Control that started before the "installed"
 // journal existed. A desktop that lost Control reconnects by starting the
 // service (desktop.go), and it can do so as soon as InstallOrReplace has
-// created it. Control reads migration-journal.json only when it starts, so
-// such a Control never runs this install's health check: the wait times out
-// after 35 s and the install rolls back. Seen three times in one day of
-// scoreboard runs on hosted runners (2026-12-10): Control restarted about 1 s
-// after the old one quit, ready 2-4 s before the journal, and the timeout
-// 35 s after the journal. The services start on demand, so a
-// Control running now was started early (or, harmlessly, just after the
-// journal). Once stopped, the activation that follows, or the desktop again,
-// starts a Control that reads the journal. A signed update has its own
-// startup guard (ActivateAfterUpdate) and does not come here.
-func restartEarlyControl(ctx context.Context) error {
+// created it. Control reads migration-journal.json once, when it becomes
+// ready, so one that got there before the journal never runs this install's
+// health check: the wait times out after 35 s and the install rolls back.
+// Seen three times in one day of scoreboard runs on hosted runners
+// (2026-12-10): Control restarted about 1 s after the old one quit, ready
+// 2-4 s before the journal, and the timeout 35 s after the journal. The
+// services start on demand, so a Control running now was started early.
+// Once stopped, the activation that follows, or the desktop again, starts a
+// Control that reads the journal. A signed update has its own startup guard
+// (ActivateAfterUpdate) and does not come here.
+//
+// One started early may still become ready just after the journal and begin
+// the check; the stop then cuts it short. Whatever it recorded says nothing
+// about this install, so its record goes too (on main on 2026-12-11 such a
+// Control recorded "status=off" and the installer rolled back).
+func restartEarlyControl(ctx context.Context, storeDir string) error {
 	status, err := service.Query(service.Control)
 	if err != nil || status.Stopped {
 		return nil
 	}
-	return service.StopForUpdate(ctx)
+	if err := service.StopForUpdate(ctx); err != nil {
+		return err
+	}
+	_ = os.Remove(filepath.Join(storeDir, "migration-health.json"))
+	_ = os.Remove(filepath.Join(storeDir, "migration-health.json.bak"))
+	return nil
 }
 
 func queryCurrentControlRoutingWanted(ctx context.Context) bool {

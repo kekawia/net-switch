@@ -1003,6 +1003,10 @@ func (c *Core) ResumeRouting(ctx context.Context) error {
 	return c.Start(ctx)
 }
 func (c *Core) WantsRouting() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.wanted }
+
+// Stopping reports whether Control is shutting down. Start refuses to turn
+// routing on meanwhile, without an error.
+func (c *Core) Stopping() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.quitting }
 func (c *Core) restart(ctx context.Context) error {
 	ctx = c.ctx
 	c.mu.Lock()
