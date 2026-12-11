@@ -257,6 +257,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # Main tests two x64 Ubuntu versions: one kept cache each. Every go test
+      # below names its -count, so none takes a result from the cache.
+      - uses: ./.github/actions/go-build-cache
+        with:
+          key: -${{ matrix.runner }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ steps.pins.outputs.node_version }}
@@ -424,3 +429,7 @@ jobs:
           path: ${{ runner.temp }}/acceptance
           retention-days: 14
           if-no-files-found: error
+      - uses: ./.github/actions/go-build-cache
+        with:
+          key: -${{ matrix.runner }}
+          save: 'true'

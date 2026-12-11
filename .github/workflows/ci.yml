@@ -280,7 +280,8 @@ jobs:
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: '2'
-      GOFLAGS: -mod=vendor -p=2 -tags=netswitch_handlecheck
+      # -count=1: the kept compile cache never answers for a test.
+      GOFLAGS: -mod=vendor -p=2 -tags=netswitch_handlecheck -count=1
       NETSWITCH_EXPECT_HANDLECHECK: '1'
     defaults:
       run:
@@ -293,6 +294,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - uses: ./.github/actions/go-build-cache
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.21.0'
@@ -419,6 +421,9 @@ jobs:
             dist/windows-wireguard/*.json
             dist/windows-wireguard/*.log*
           retention-days: 14
+      - uses: ./.github/actions/go-build-cache
+        with:
+          save: 'true'
 
   testisp:
     needs: changes
@@ -435,7 +440,8 @@ jobs:
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: '2'
-      GOFLAGS: -mod=vendor -p=2
+      # -count=1: the kept compile cache never answers for a test.
+      GOFLAGS: -mod=vendor -p=2 -count=1
     defaults:
       run:
         shell: powershell
@@ -447,6 +453,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - uses: ./.github/actions/go-build-cache
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
@@ -473,6 +480,9 @@ jobs:
           name: testisp-proof-${{ matrix.arch }}
           path: dist/testisp-proof/
           retention-days: 14
+      - uses: ./.github/actions/go-build-cache
+        with:
+          save: 'true'
 
   # Net Switch 1.0, in progress: the Go code in the root module (cmd/, internal/).
   # Nothing here ships until 1.0; 0.3.x keeps building from the jobs below.
@@ -500,7 +510,8 @@ jobs:
       GOTOOLCHAIN: local
       NETSWITCH_CHILD_CI: '1'
       GOMAXPROCS: '2'
-      GOFLAGS: -mod=vendor -p=2
+      # -count=1: the kept compile cache never answers for a test.
+      GOFLAGS: -mod=vendor -p=2 -count=1
     steps: &go1-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -509,6 +520,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - uses: ./.github/actions/go-build-cache
       # The 1.0 trees by name: "./..." from the root would also walk dist/, where
       # the build scripts keep a whole Go toolchain.
       - name: Verify ordered patches and regenerate dependencies byte for byte
@@ -670,6 +682,9 @@ jobs:
           go test -run '^$' -fuzz '^FuzzPackets$' -fuzztime 30s -parallel 2 ./internal/engine/packet
           go test -run '^$' -fuzz '^FuzzUDPHandler$' -fuzztime 30s -parallel 2 ./internal/engine/udp
           go test -run '^$' -fuzz '^FuzzProtocol$' -fuzztime 30s -parallel 2 ./internal/engine/protocol
+      - uses: ./.github/actions/go-build-cache
+        with:
+          save: 'true'
 
   go1-linux:
     needs: changes
@@ -1190,6 +1205,10 @@ jobs:
     defaults:
       run:
         shell: pwsh
+    env:
+      # -count=1: the kept compile cache never answers for a test. The build
+      # scripts set their own GOFLAGS for what they build.
+      GOFLAGS: -count=1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1210,6 +1229,10 @@ jobs:
       - uses: ./.github/actions/cache-pinned-archive
         with:
           artifact: inno
+      # The installer build keeps its own Go cache beside the pinned archives.
+      - uses: ./.github/actions/go-build-cache
+        with:
+          path: dist/cache/go-home/buildcache
       - name: Run Windows x64 installer, 0.3.x migration, rollback, and uninstall suite
         run: ./scripts/test-windows-installer.ps1 -Arch x64 -Cases ${{ matrix.cases }}
       # A job that hits its time limit is cancelled, not failed: keep its logs too.
@@ -1219,6 +1242,10 @@ jobs:
         with:
           name: installer-logs-x64-${{ matrix.cases }}
           path: dist/installer-logs-x64
+      - uses: ./.github/actions/go-build-cache
+        with:
+          save: 'true'
+          path: dist/cache/go-home/buildcache
 
   # Ruleset "Protect main" requires this name, which a matrix job can't keep:
   # it passes when every installer job above passed, fails when one did not,

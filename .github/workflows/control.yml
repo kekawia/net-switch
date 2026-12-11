@@ -76,7 +76,8 @@ jobs:
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: '2'
-      GOFLAGS: -mod=vendor -p=2
+      # -count=1: the kept compile cache never answers for a test.
+      GOFLAGS: -mod=vendor -p=2 -count=1
     defaults:
       run:
         shell: pwsh
@@ -86,6 +87,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - uses: ./.github/actions/go-build-cache
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '24'
@@ -177,3 +179,6 @@ jobs:
           name: control-${{ matrix.arch }}-${{ matrix.control }}
           path: dist/tun-test/
           retention-days: 7
+      - uses: ./.github/actions/go-build-cache
+        with:
+          save: 'true'
