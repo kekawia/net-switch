@@ -1,0 +1,109 @@
+name: Speed scoreboard
+# Started by hand: gh workflow run scoreboard.yml --ref <branch> [-f base=main],
+# or by pushing a branch named scoreboard/<anything> (compared with main).
+# Two jobs measure the same three things on their own runner, in opposite
+# orders: no Net Switch (the floor), the base branch, and this branch. Runner
+# speed differs about 2x between machines, so each job compares only its own
+# numbers; the last job prints both jobs side by side.
+on:
+  push:
+    branches: ['scoreboard/**']
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Branch or commit to compare against
+        default: main
+        type: string
+      parts:
+        description: Comma-separated parts (data, idle, upload, game, gap, failover, wake, tray, restore)
+        default: data,idle,upload,game,gap,failover,wake,tray,restore
+        type: string
+      pairs:
+        description: How many pairs of jobs (each pair runs both orders)
+        default: '1'
+        type: choice
+        options: ['1', '2', '3']
+permissions:
+  contents: read
+concurrency:
+  group: scoreboard-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  measure:
+    name: Measure (${{ matrix.order }} ${{ matrix.pair }})
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [base-first, candidate-first]
+        pair: ${{ fromJSON(format('[{0}]', inputs.pairs == '3' && '1,2,3' || inputs.pairs == '2' && '1,2' || '1')) }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      NODE_OPTIONS: --max-old-space-size=2048
+      PRODUCT_ARCH: x64
+      SCOREBOARD_ORDER: ${{ matrix.order }}
+      SCOREBOARD_PARTS: ${{ inputs.parts || 'data,idle,upload,game,gap,failover,wake,tray,restore' }}
+      SCOREBOARD_BASE_DIR: ${{ github.workspace }}/../scoreboard-base
+      NETSWITCH_CACHE: ${{ github.workspace }}/dist/cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check out the base tree beside this one
+        shell: pwsh
+        env:
+          BASE: ${{ inputs.base || 'main' }}
+        run: |
+          $ref = if (git rev-parse --verify --quiet "origin/$env:BASE") { "origin/$env:BASE" } else { $env:BASE }
+          git worktree add --detach $env:SCOREBOARD_BASE_DIR $ref
+          if ($LASTEXITCODE -ne 0) { throw "No base $env:BASE" }
+          git -C $env:SCOREBOARD_BASE_DIR log --oneline -1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: ./.github/actions/cache-pinned-archive
+        with:
+          artifact: go
+      - uses: ./.github/actions/cache-pinned-archive
+        with:
+          artifact: wintun
+      - uses: ./.github/actions/cache-pinned-archive
+        with:
+          artifact: webview2
+      - uses: ./.github/actions/cache-pinned-archive
+        with:
+          artifact: inno
+      - name: Build test-only CPU trace reader
+        shell: pwsh
+        run: |
+          dotnet publish tests/m6/accounting/M6Cpu.csproj -c Release -r "win-$env:PRODUCT_ARCH" --self-contained true "-p:Platform=$env:PRODUCT_ARCH" "-p:PlatformTarget=$env:PRODUCT_ARCH" -o dist/m6-reader
+          exit $LASTEXITCODE
+      - name: Measure the floor, the base and this branch
+        shell: pwsh
+        run: ./scripts/test-windows-installer.ps1 -Arch $env:PRODUCT_ARCH -Qualification scoreboard
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: scoreboard-${{ matrix.order }}-${{ matrix.pair }}
+          path: |
+            dist/installer-logs-x64/scoreboard
+            dist/installer-logs-x64/m6-*
+            dist/installer-logs-x64/scoreboard-*.log
+            dist/installer-logs-x64/failure
+          if-no-files-found: warn
+  scoreboard:
+    needs: measure
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: scoreboard-*
+          path: results
+      - name: Print the scoreboard
+        run: node tests/scoreboard/scoreboard.mjs aggregate results scoreboard.md

@@ -88,6 +88,18 @@ export const declared = [{
   outside: 'the block profile that the engine writes beside the CPU profile above',
   why: 'it only writes a new file next to the CPU profile; it reads nothing from the repository',
 }, {
+  from: 'tests/scoreboard/installed.ps1', call: "Test-Path((Join-Path $baseDir 'scripts/build-windows-installer.ps1'))",
+  outside: 'the base branch worktree scoreboard.yml checks out beside the repository (SCOREBOARD_BASE_DIR, ../scoreboard-base)',
+  why: 'the scoreboard builds the base branch from its own checkout; the script checks that checkout exists before building from it',
+}, {
+  from: 'tests/scoreboard/installed.ps1', call: "&((Join-Path $baseDir 'scripts/build-windows-installer.ps1'))",
+  outside: 'the build script of the base branch worktree above',
+  why: 'the warm-up installer is built from the base branch, so the base branch\'s own build script runs, never this repository\'s',
+}, {
+  from: 'tests/scoreboard/installed.ps1', call: 'Test-Path($warmSetup)',
+  outside: 'the warm-up installer the base worktree\'s build writes into its own dist folder',
+  why: 'checks that the warm-up build above produced its installer',
+}, {
   from: 'internal/desktop/singleinstance_linux.go', call: 'os.Lstat(xdg)',
   outside: 'the signed-in user XDG_RUNTIME_DIR runtime directory where the single-instance lock and socket directory live',
   why: 'checks that XDG_RUNTIME_DIR is an owned directory rather than a symlink; it never reads repository files',
