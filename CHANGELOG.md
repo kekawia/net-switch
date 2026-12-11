@@ -6,8 +6,30 @@ change behavior.
 
 ## [Unreleased]
 
-- When a line stops answering while your apps use it, they move to another
-  line in about 16 seconds instead of about 40.
+## [1.0.1] - 2026-12-11
+
+To update, use **Update now** in Net Switch, or download the installer below
+and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
+
+- **Security update.** Net Switch is now built with Go 1.27.5, which fixes
+  security flaws in the web code its line checks use.
+- **Faster switching.** When a line stops answering while your apps use it,
+  they move to another line in about 16 seconds instead of about 40.
+- **Lighter on your PC.** Downloads take about a quarter less CPU. While your
+  PC is idle, Net Switch uses about a third less CPU, and Windows' firewall
+  service no longer does work for it every second.
+- **The tray panel opens at once,** even when every core of your PC is busy.
+- **The tray icon keeps updating.** After the taskbar restarted or was busy,
+  the icon and its tooltip could stop changing until you quit Net Switch.
+- **The tray icon stays where you put it.** Each update used to move it under
+  the ^ menu next to the clock.
+- **Installing by hand finishes.** Running a newer installer while Net Switch
+  was open could sometimes wait 35 seconds and then put the previous version
+  back.
+
+The installers still aren't code-signed (see the
+[code signing policy](README.md#code-signing-policy)), so Windows SmartScreen
+may warn you: choose **More info**, then **Run anyway**.
 
 ## [1.0.0] - 2026-12-09
 
