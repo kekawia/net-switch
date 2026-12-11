@@ -92,6 +92,7 @@ var (
 	procGetProcAddress              = kernel32.NewProc("GetProcAddress")
 	procGlobalAlloc                 = kernel32.NewProc("GlobalAlloc")
 	procGlobalFree                  = kernel32.NewProc("GlobalFree")
+	procSetThreadPriority           = kernel32.NewProc("SetThreadPriority")
 	procRegisterClassExW            = user32.NewProc("RegisterClassExW")
 	procCreateWindowExW             = user32.NewProc("CreateWindowExW")
 	procDestroyWindow               = user32.NewProc("DestroyWindow")
@@ -346,6 +347,13 @@ func (l *Loop) runThread(windowTitle string, ready chan<- error) {
 	defer close(l.done)
 
 	l.threadID = windows.GetCurrentThreadId()
+	// This thread sleeps in GetMessage until the person clicks the tray icon
+	// or the panel needs drawing. At Normal it waited its turn behind every
+	// busy program: with all cores busy, a click took about 78 ms to show the
+	// panel (hosted x64, 2026-12-10). One step above Normal answers at once and
+	// costs nothing while it sleeps.
+	const threadPriorityAboveNormal = 1
+	_, _, _ = procSetThreadPriority.Call(uintptr(windows.CurrentThread()), threadPriorityAboveNormal)
 	enableDPIAwareness()
 	_ = comctl32.Load()
 	icc := initCommonControlsEx{dwSize: uint32(unsafe.Sizeof(initCommonControlsEx{})), dwICC: iccWin95Classes}
