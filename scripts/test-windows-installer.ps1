@@ -679,7 +679,27 @@ setInterval(() => {}, 60000);
   # CASE 3: 1.0.0 -> 1.0.1 versioned upgrade, launcher delegation & undo restore
   # =========================================================================
   Write-Host "=== CASE 3: 1.0.0 -> 1.0.1 versioned upgrade and uninstall with Windows Undo ==="
+  # A desktop that loses Control starts it again as soon as it can, which
+  # during an upgrade is the moment the installer has created the new
+  # service, before the install's journal exists. Do that here on purpose:
+  # the upgrade must still pass its health check.
+  $earlyStart = Start-Job -ScriptBlock {
+    $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\NetSwitch'
+    $deadline = (Get-Date).AddMinutes(3)
+    while ((Get-Date) -lt $deadline) {
+      $image = (Get-ItemProperty -LiteralPath $key -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+      if ("$image" -like '*app-1.0.1*') {
+        & sc.exe start NetSwitch | Out-Null
+        return "started at $([DateTime]::UtcNow.ToString('o')) (sc exit $LASTEXITCODE)"
+      }
+      Start-Sleep -Milliseconds 10
+    }
+    return 'the 1.0.1 service never appeared'
+  }
   Invoke-SilentInstaller -ExePath $setup101 -LogName 'case3-upgrade-1.0.1.log' | Out-Null
+  $earlyResult = Receive-Job -Job $earlyStart -Wait -AutoRemoveJob
+  Write-Host "Case 3: early Control start: $earlyResult"
+  if ("$earlyResult" -notlike 'started at*(sc exit 0)') { throw "Case 3: the early Control start did not happen: $earlyResult" }
 
   $current3 = (Get-Content -LiteralPath (Join-Path $appDir 'current') -Raw).Trim()
   if ($current3 -ne 'app-1.0.1') { throw "Case 3: expected {app}\current == 'app-1.0.1', got '$current3'" }
