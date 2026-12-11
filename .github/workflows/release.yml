@@ -188,15 +188,21 @@ jobs:
           gh release create "v$RELEASE_VERSION" --draft --verify-tag --title "Net Switch $RELEASE_VERSION" --notes-file dist/release-notes.md dist/release/*
           gh release edit "v$RELEASE_VERSION" --draft=false
 
-  rpm-repository:
-    needs: signed-release
+  # The Fedora repository is uploaded for Pages here, long before the deploy.
+  # deploy-pages looks up the run's artifacts once, without retrying, and
+  # GitHub can take seconds to list a new upload (actions/deploy-pages#451):
+  # with both steps in one job, 1.0.1's deploy missed its artifact on the
+  # first two tries. Uploading in its own job also lets a failed deploy be
+  # re-run alone; re-running a job that uploads and deploys adds a second
+  # github-pages artifact, which deploy-pages refuses. The artifact is kept
+  # a week instead of a day so the deploy can be re-run that long.
+  rpm-repository-upload:
+    name: Upload the Fedora repository for Pages
+    needs: linux-packages
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: github-pages
     permissions:
       contents: read
-      pages: write
-      id-token: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -205,4 +211,16 @@ jobs:
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
         with:
           path: dist/linux/repo
+          retention-days: 7
+
+  rpm-repository:
+    needs: [signed-release, rpm-repository-upload]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: github-pages
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
