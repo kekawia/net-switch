@@ -127,6 +127,9 @@ type Connection struct {
 	// destination address of a flow whose upstream connection is established.
 	// It is empty for flows still connecting, so they never count as evidence.
 	Host string
+	// TCP marks a TCP flow. Its established upstream means its server answered;
+	// a UDP flow's upstream is established before any answer arrives.
+	TCP bool
 }
 
 // Counter is a cumulative byte count within one accounting generation. A new

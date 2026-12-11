@@ -313,6 +313,7 @@ func nativeConnection(f flows.Record) ce.Connection {
 	if f.PhysicalSource.IsValid() && f.Destination.IsValid() {
 		c.Host = f.Destination.Addr().Unmap().String()
 	}
+	c.TCP = f.Protocol == "tcp"
 	return c
 }
 

@@ -6,6 +6,9 @@ change behavior.
 
 ## [Unreleased]
 
+- When a line stops answering while your apps use it, they move to another
+  line in about 16 seconds instead of about 40.
+
 ## [1.0.0] - 2026-12-09
 
 Net Switch 1.0 is rebuilt from the ground up. Its own routing engine and two

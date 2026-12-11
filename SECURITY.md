@@ -129,7 +129,9 @@ No telemetry. Besides update checks, Net Switch makes one kind of request on
 its own: **line checks**, while routing is on with two lines or more.
 
 About every 15 seconds, each line connects to a test address, and every 5
-seconds while a line is in doubt. The addresses take turns:
+seconds while a line is in doubt. While your apps wait on a line that doesn't
+answer, up to three full checks run on it, two seconds apart. The addresses
+take turns:
 
 - `1.1.1.1` (Cloudflare);
 - `8.8.8.8` (Google);

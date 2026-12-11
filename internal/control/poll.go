@@ -271,6 +271,71 @@ func (c *Core) closeExhausted(ctx context.Context, connections []engine.Connecti
 
 var defaultTargets = []string{"1.1.1.1:443", "8.8.8.8:443", "9.9.9.9:443"}
 
+const (
+	// waitingAfterMS: a line's apps have waited this long for a server, with
+	// no answer since, so they are stuck on it.
+	waitingAfterMS = 1500
+	// confirmStaggerMS spaces the side-by-side full checks that confirm a
+	// failure while apps wait, so the line must stay silent across all of them,
+	// not for one instant.
+	confirmStaggerMS = 2000
+)
+
+// waitingLinesLocked updates each line's waitingSince from one flow snapshot
+// and reports the lines whose apps have waited waitingAfterMS for a server. A
+// flow still connecting (no established upstream, no bytes) waits. A TCP flow
+// with an established upstream, or any flow with bytes from its server,
+// answered. A wait counts only if it began after the line's newest answer and
+// after its last passed check, since either proves the line worked since. The
+// wait spans short-lived flows: apps that give up and retry keep waiting.
+func (c *Core) waitingLinesLocked(conns []engine.Connection, now int64) map[string]bool {
+	if conns == nil {
+		return nil // no observation: keep the last state, start nothing
+	}
+	type flow struct {
+		line  string
+		start int64
+		conn  *engine.Connection
+	}
+	observed := make([]flow, 0, len(conns))
+	answered := map[string]int64{}
+	for i := range conns {
+		line := apps.ConnectionLine(&conns[i].Connection)
+		start, err := time.Parse(time.RFC3339Nano, conns[i].Start)
+		if line == nil || err != nil {
+			continue
+		}
+		f := flow{*line, start.UnixMilli(), &conns[i]}
+		observed = append(observed, f)
+		if f.conn.Host != "" && (f.conn.TCP || f.conn.Download > 0) {
+			answered[f.line] = max(answered[f.line], f.start)
+		}
+	}
+	oldest := map[string]int64{}
+	for _, f := range observed {
+		l := c.lanes[f.line]
+		if l == nil || f.conn.Host != "" || f.conn.Download > 0 || f.conn.Upload > 0 || f.start <= max(answered[f.line], l.passedAt) {
+			continue
+		}
+		if at, ok := oldest[f.line]; !ok || f.start < at {
+			oldest[f.line] = f.start
+		}
+	}
+	waiting := map[string]bool{}
+	for id, l := range c.lanes {
+		since, ok := oldest[id]
+		if !ok {
+			l.waitingSince = nil
+			continue
+		}
+		if l.waitingSince == nil || *l.waitingSince <= max(answered[id], l.passedAt) || *l.waitingSince > since {
+			l.waitingSince = ptr(since)
+		}
+		waiting[id] = now-*l.waitingSince >= waitingAfterMS
+	}
+	return waiting
+}
+
 // acceptProbe applies the two checks every probe result must pass before it
 // may change a line's state. A quick result can never stand in for the full
 // HTTPS check that brings a line back (spec §4.5), and a result from an engine
@@ -328,6 +393,7 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 			delete(c.evidence, id)
 		}
 	}
+	waiting := c.waitingLinesLocked(conns, now)
 	for _, conn := range conns {
 		line := apps.ConnectionLine(&conn.Connection)
 		if line == nil || conn.Download <= 0 || conn.Host == "" {
@@ -352,19 +418,46 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 	jobs := []probeJob{}
 	for _, item := range c.itemsLocked() {
 		l := c.lanes[item.ID]
-		if l.probing || !c.canTestLocked(item.ID, s) || l.health.HadAddress == nil || !*l.health.HadAddress {
+		if !c.canTestLocked(item.ID, s) || l.health.HadAddress == nil || !*l.health.HadAddress {
 			continue
 		}
 		doubt := l.health.InDoubt()
-		wait := int64(15000)
-		if doubt {
-			wait = 5000
+		// A line counts as down after ProbeFailsToFail failed full checks. While
+		// its apps wait for servers, those checks run side by side, started
+		// confirmStaggerMS apart, rather than one after another up to 15 s apart:
+		// on a silent line each waits out its 10 s timeout, so in sequence the
+		// apps waited about 40 s. A line nobody waits on keeps that schedule.
+		confirm := waiting[item.ID] && !l.health.Offline && !l.health.AwaitingPass
+		running := l.confirming
+		if l.probing {
+			running++
 		}
-		if l.probeAt != nil && now-*l.probeAt < wait {
-			continue
+		if confirm {
+			if running >= linehealth.ProbeFailsToFail-l.health.ProbeFails || (l.probeAt != nil && now-*l.probeAt < confirmStaggerMS) {
+				continue
+			}
+		} else {
+			if running > 0 {
+				continue
+			}
+			wait := int64(15000)
+			if doubt {
+				wait = 5000
+			}
+			if l.probeAt != nil && now-*l.probeAt < wait {
+				continue
+			}
 		}
 		l.probeAt = ptr(now)
-		l.probing = true
+		confirmRound := confirm
+		if confirmRound {
+			l.confirming++
+			doubt = true // a confirming round is always a full check
+		} else {
+			l.probing = true
+		}
+		l.round++
+		round := l.round
 		generation := l.generation
 		id := item.ID
 		index := uint32(0)
@@ -373,7 +466,9 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 				index = uint32(js.Number(a["index"]))
 			}
 		}
-		realPassed := len(c.evidence[id]) >= 2 && l.health.Up != nil && *l.health.Up && !l.health.Offline && !l.health.AwaitingPass
+		// Apps' traffic stands in for a check, except while apps wait: traffic
+		// from before the wait says nothing about the line now.
+		realPassed := !confirmRound && len(c.evidence[id]) >= 2 && l.health.Up != nil && *l.health.Up && !l.health.Offline && !l.health.AwaitingPass
 		targets := probeTargets(c.values["probeTargets"], c.values["probeTargetsCustom"] == true)
 		custom := customTargets(c.values["probeTargets"], c.values["probeTargetsCustom"] == true)
 		operator := l.operator % len(targets)
@@ -428,9 +523,16 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 			if current != l || l.generation != generation {
 				return
 			}
-			l.probing = false
+			if confirmRound {
+				l.confirming--
+			} else {
+				l.probing = false
+			}
 			if result.Outcome == engine.Unavailable {
 				return
+			}
+			if result.Outcome == engine.LineFailed && round < l.passedRound {
+				return // a round started after this one has already passed
 			}
 			if result.Delay != nil {
 				l.delay = ptr(math.Round(*result.Delay))
@@ -449,6 +551,10 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 				// Parallel operator checks confirm one round, not three votes.
 				l.health.NoteProbe(ptr(false), now)
 			} else {
+				l.passedRound = max(l.passedRound, round)
+				if !realPassed {
+					l.passedAt = c.now()
+				}
 				l.health.NoteProbe(ptr(true), now)
 			}
 		}})
