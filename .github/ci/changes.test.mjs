@@ -23,13 +23,15 @@ const cases = {
 };
 // Expected dependencies are deliberately independent of the classifier's map.
 // Changing that map must also explain why this coverage contract has changed.
+// No group selects the Wintun session job: it runs on merges to main, the
+// nightly and manual runs only, never on a pull request.
 const frozen = ['node', 'helper', 'installer', 'go_linux', 'control'];
-const goShared = ['go_windows', 'go_linux', 'installer', 'legacy_windows', 'testisp', 'wintun', 'acceptance', 'control'];
+const goShared = ['go_windows', 'go_linux', 'installer', 'legacy_windows', 'testisp', 'acceptance', 'control'];
 const expected = {
   docs: [],
   frozen,
   go_shared: goShared,
-  go_windows: ['go_windows', 'installer', 'legacy_windows', 'testisp', 'wintun', 'control'],
+  go_windows: ['go_windows', 'installer', 'legacy_windows', 'testisp', 'control'],
   go_linux: ['go_linux', 'acceptance'],
   tests_linux: ['go_windows', 'go_linux', 'acceptance'],
   tests_windows: ['node', 'go_windows', 'installer', 'legacy_windows', 'testisp', 'control'],

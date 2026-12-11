@@ -1,8 +1,12 @@
 name: Native service contracts
 
 on:
+  # A pull request runs it only when it changes the suite itself: in a month
+  # of pull requests it failed once in 84 runs, while its two 12-minute jobs
+  # held runners every pull request waited on. Every merge to main that
+  # changes an input below runs it.
   pull_request:
-    paths: ['internal/**', 'cmd/**', 'tests/lifecycle/**', 'tests/linux/**', 'tests/windows/**', 'scripts/build-common.ps1', 'scripts/run-native-proof.mjs', 'packaging/versions.json', 'go.mod', 'go.sum', 'vendor/**', '.github/workflows/native-service-contracts.yml', '.github/ci/registrar-breakaway.mjs']
+    paths: ['tests/lifecycle/**', 'scripts/run-native-proof.mjs', '.github/workflows/native-service-contracts.yml', '.github/ci/registrar-breakaway.mjs']
   push:
     branches: [main]
     paths: ['internal/**', 'cmd/**', 'tests/lifecycle/**', 'tests/linux/**', 'tests/windows/**', 'scripts/build-common.ps1', 'scripts/run-native-proof.mjs', 'packaging/versions.json', 'go.mod', 'go.sum', 'vendor/**', '.github/workflows/native-service-contracts.yml', '.github/ci/registrar-breakaway.mjs']

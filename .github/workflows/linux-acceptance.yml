@@ -76,7 +76,6 @@ jobs:
       installer: ${{ steps.filter.outputs.installer }}
       legacy_windows: ${{ steps.filter.outputs.legacy_windows }}
       testisp: ${{ steps.filter.outputs.testisp }}
-      wintun: ${{ steps.filter.outputs.wintun }}
       go_windows: ${{ steps.filter.outputs.go_windows }}
       go_linux: ${{ steps.filter.outputs.go_linux }}
       acceptance: ${{ steps.filter.outputs.acceptance }}

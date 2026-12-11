@@ -37,8 +37,8 @@ test('a map that misses a Go build fails, whatever the map says about Go', () =>
   fails({ groupsOf: without('tests_linux', 'go_windows') }, /^tests\/linux\/wire\/wire\.go \(area tests_linux\) .*go1-windows.* go_windows job/);
   // Reached only through imports from ./tests/windows/testisp.
   fails({ groupsOf: without('go_shared', 'testisp') }, /^internal\/\S+\.go \(area go_shared\) .*ci\.yml testisp.* imports .* testisp job/);
-  // A Windows-only file in the Wintun package, from the job's go test -c.
-  fails({ groupsOf: without('go_windows', 'wintun') }, /^internal\/wintun\/\S+_windows\.go .* wintun job/);
+  // A Windows-only file in the Wintun package, from Go 1.0's go vet and go test.
+  fails({ groupsOf: without('go_windows', 'go_windows') }, /^internal\/wintun\/\S+_windows\.go .* go_windows job/);
   // A file that only a build tag keeps on Windows.
   fails({ areaOf: mapped('tests/linux/cmd/nsaccept/main_other.go', 'go_linux') }, /main_other\.go \(area go_linux\) .* go_windows job/);
 });
@@ -50,7 +50,7 @@ test('embeds are expanded the way Go does, and fail when they match nothing', ()
   // locality rule now makes that README Wintun's input, so the real map
   // passes; a map that calls it documentation still fails.
   assert.deepEqual(driftProblems({ overrides: embed('//go:embed *.md') }).problems, []);
-  fails({ overrides: embed('//go:embed *.md'), areaOf: mapped('internal/wintun/README.md', 'docs') }, /^internal\/wintun\/README\.md \(area docs\) is read by internal\/wintun\/ring_windows\.go, which a wintun job runs/);
+  fails({ overrides: embed('//go:embed *.md'), areaOf: mapped('internal/wintun/README.md', 'docs') }, /^internal\/wintun\/README\.md \(area docs\) is read by internal\/wintun\/ring_windows\.go, which a go_windows job runs/);
   // A glob that matches nothing fails, as it does in Go.
   fails({ overrides: embed('//go:embed *.txt') }, /ring_windows\.go: \/\/go:embed \*\.txt: no matching files found/);
   // A directory: its files, but not hidden or underscore ones without all:.
@@ -60,9 +60,9 @@ test('embeds are expanded the way Go does, and fail when they match nothing', ()
   // as well, so only what ring_windows.go reads counts here.)
   const embedded = options => driftProblems(options).problems.filter(problem => problem.includes('is read by internal/wintun/ring_windows.go,'));
   const directory = embedded({ overrides: { ...embed('//go:embed guide'), ...tree }, areaOf: asDocs });
-  assert.ok(directory.some(problem => /^internal\/wintun\/guide\/a\.md .* wintun job/.test(problem)), directory.join('\n'));
+  assert.ok(directory.some(problem => /^internal\/wintun\/guide\/a\.md .* go_windows job/.test(problem)), directory.join('\n'));
   assert.ok(!directory.some(problem => /guide\/[_.]/.test(problem)), 'hidden files skipped');
-  assert.ok(embedded({ overrides: { ...embed('//go:embed all:guide'), ...tree }, areaOf: asDocs }).some(problem => /^internal\/wintun\/guide\/_b\.md .* wintun job/.test(problem)));
+  assert.ok(embedded({ overrides: { ...embed('//go:embed all:guide'), ...tree }, areaOf: asDocs }).some(problem => /^internal\/wintun\/guide\/_b\.md .* go_windows job/.test(problem)));
   fails({ overrides: { ...embed('//go:embed "guide"'), 'internal/wintun/guide/_only.md': 'x' } }, /\/\/go:embed guide: cannot embed directory guide: contains no embeddable files/);
   // Patterns Go rejects.
   fails({ overrides: embed('//go:embed ../README.md') }, /\/\/go:embed \.\.\/README\.md: invalid pattern syntax/);
@@ -90,21 +90,23 @@ test("the reviewer's Go case: a Windows test reads outside its folder through a 
   // the file it can reach selects the test's jobs by the locality rule.
   const local = driftProblems({ overrides: { ...addGoTest('func readLocal(name string) { os.ReadFile(filepath.Join("testdata", name)) }'), 'internal/wintun/testdata/frame.bin': 'x' } });
   assert.deepEqual(local.problems, []);
-  assert.ok(local.groupsAt('internal/wintun/testdata/frame.bin').includes('wintun'), 'followed as everything under testdata');
+  assert.ok(local.groupsAt('internal/wintun/testdata/frame.bin').includes('go_windows'), 'followed as everything under testdata');
 });
 
 test("the reviewer's PowerShell case: Get-ChildItem from the script's parent folder", () => {
-  const script = 'scripts/prepare-wintun-tests.ps1';
+  // Go 1.0 / Windows runs this script on every pull request that changes
+  // Windows Go code.
+  const script = 'scripts/prepare-webview2-tests.ps1';
   fails({ overrides: edit(script, text => `${text}\nGet-ChildItem -Path (Join-Path $PSScriptRoot "..") -Filter *.md -Recurse | Get-Content\n`) },
-    /^scripts\/prepare-wintun-tests\.ps1:\d+: Get-ChildItem\(\(Join-Path \$PSScriptRoot "\.\."\)\): lists the whole repository/);
-  // One folder lower it is followed: every file under tests/ reaches the
-  // Wintun jobs, and the map doesn't select them there.
-  fails({ overrides: edit(script, text => `${text}\nGet-ChildItem -Path (Join-Path $PSScriptRoot "../tests/windows") -Filter *.md -Recurse | Get-Content\n`) },
-    /^tests\/windows\/README\.md \(area tests_windows\) is read by scripts\/prepare-wintun-tests\.ps1, which a wintun job runs/);
+    /^scripts\/prepare-webview2-tests\.ps1:\d+: Get-ChildItem\(\(Join-Path \$PSScriptRoot "\.\."\)\): lists the whole repository/);
+  // One folder lower it is followed: every file under lib/ reaches the Go 1.0
+  // jobs, and the map doesn't select them there.
+  fails({ overrides: edit(script, text => `${text}\nGet-ChildItem -Path (Join-Path $PSScriptRoot "../lib") -Recurse | Get-Content\n`) },
+    /^lib\/tray\.cs \(area frozen\) is read by scripts\/prepare-webview2-tests\.ps1, which a go_windows job runs/);
   // A path from a computed name on the repository root, and from a variable
   // the script never sets.
-  fails({ overrides: edit(script, text => `${text}\n$name = $args[0]\nGet-Content (Join-Path $PSScriptRoot "../$name")\n`) }, /prepare-wintun-tests\.ps1:\d+: .*a computed part directly on the repository root/);
-  fails({ overrides: edit(script, text => `${text}\nGet-Content $env:REVIEW_INPUT\n`) }, /prepare-wintun-tests\.ps1:\d+: Get-Content\(\$env:REVIEW_INPUT\): reads a path from environment variable REVIEW_INPUT/);
+  fails({ overrides: edit(script, text => `${text}\n$name = $args[0]\nGet-Content (Join-Path $PSScriptRoot "../$name")\n`) }, /prepare-webview2-tests\.ps1:\d+: .*a computed part directly on the repository root/);
+  fails({ overrides: edit(script, text => `${text}\nGet-Content $env:REVIEW_INPUT\n`) }, /prepare-webview2-tests\.ps1:\d+: Get-Content\(\$env:REVIEW_INPUT\): reads a path from environment variable REVIEW_INPUT/);
 });
 
 test("the reviewer's workflow case: a step runs a computed executable", () => {

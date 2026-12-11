@@ -48,7 +48,7 @@ test('Go files are reached from the go commands, not from the map', () => {
   // Imports: the TestISP job builds ./tests/windows/testisp only.
   const testispOnly = [...reach].filter(([file, keys]) => file.startsWith('internal/') && [...keys.keys()].some(key => key.startsWith('testisp ')));
   assert.ok(testispOnly.length > 0, 'TestISP reaches internal packages through imports');
-  assert.ok(groupsAt('internal/wintun/ring_windows.go').includes('wintun'));
+  assert.ok(groupsAt('internal/wintun/ring_windows.go').includes('go_windows'));
   assert.ok(!groupsAt('internal/wintun/ring_windows.go').includes('go_linux'));
   // The Go control build imports the root package, which embeds the UI.
   assert.ok(groupsAt('assets.go').includes('control'));

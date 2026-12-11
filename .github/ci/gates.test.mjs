@@ -20,12 +20,13 @@ test('Control matrix runs the native Go control service on both architectures', 
 // depend on the classifier.
 // manual: jobs a workflow_dispatch input selects and nothing else starts, so
 // they depend on no changed file and wait for no classifier.
-// main: ARM64 jobs that pull requests leave to merges to main, the nightly and
-// manual runs (pull requests test x64), so they wait for no classifier.
+// main: jobs that pull requests leave to merges to main, the nightly and
+// manual runs, so they wait for no classifier: the ARM64 jobs (pull requests
+// test x64) and the Wintun session suite.
 const expected = {
   ci: {
     'windows-acceptance': 'legacy_windows', testisp: 'testisp',
-    'go1-windows': 'go_windows', 'go1-linux': 'go_linux', wintun: 'wintun', linux: 'node',
+    'go1-windows': 'go_windows', 'go1-linux': 'go_linux', wintun: 'main', linux: 'node',
     'linux-helper': 'helper', 'test-node-22': 'node', 'test-node-24': 'node', installer: 'installer', 'installer-arm64': 'main', arm64: 'main',
     'control-security': 'investigation', 'testisp-reproduction': 'investigation', 'golist-oracle': 'oracle', 'drift-self-tests': 'oracle',
     'wintun-integrity': 'investigation', 'wintun-payload-pilot': 'investigation', 'wintun-boundaries': 'investigation',
@@ -206,6 +207,29 @@ test('required checks keep their exact names on plain jobs', () => {
   assert.match(jobs.get('test-node-24').steps[1].text, /node-version: '24'/);
 });
 
+// Suites that pull requests run only when they change the suite itself still
+// run on every merge to main that changes product code, and every night.
+test('suites left to main run on every merge that changes product code and every night', () => {
+  const paths = (text, event) => {
+    const match = new RegExp(`^  ${event}:\\n(?: +#.*\\n| +branches: .*\\n)* +paths: \\[(.*)\\]$`, 'm').exec(text);
+    assert.ok(match, event);
+    return match[1].split(',').map(path => path.trim().replace(/^'|'$/g, ''));
+  };
+  for (const file of ['lifecycle', 'native-service-contracts', 'linux-packages']) {
+    const text = readFileSync(new URL(`../workflows/${file}.yml`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const push = paths(text, 'push'), pr = paths(text, 'pull_request');
+    for (const path of ['internal/**', 'cmd/**', 'go.mod', 'vendor/**']) {
+      assert.ok(push.includes(path), `${file}: a merge to main changing ${path}`);
+      assert.ok(!pr.includes(path), `${file}: a pull request changing ${path}`);
+    }
+    assert.ok(pr.every(path => push.includes(path)), `${file}: what a pull request runs on also runs on main`);
+    assert.match(text, /^ {2}push:\n {4}branches: \[main\]$/m, file);
+    assert.match(text, /^ {2}schedule:\n {4}- cron: '41 22 \* \* \*'$/m, file);
+  }
+  assert.equal(expected.ci.wintun, 'main');
+  assert.match(readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8'), /^ {2}schedule:\n {4}- cron: '41 22 \* \* \*'$/m);
+});
+
 test('pull requests test x64; merges to main, the nightly and manual runs add ARM64', () => {
   const functions = { fromJSON: text => JSON.parse(text), format: (text, ...args) => text.replace(/\{(\d+)\}/g, (_, index) => args[Number(index)]) };
   const runners = (strategy, event) => {
@@ -214,7 +238,9 @@ test('pull requests test x64; merges to main, the nightly and manual runs add AR
     return axis === 'include' ? list.map(entry => entry.runner) : list;
   };
   const arm = runner => /arm/.test(runner);
-  const jobs = [['ci', 'windows-acceptance'], ['ci', 'testisp'], ['ci', 'go1-linux'], ['ci', 'wintun'],
+  // Lifecycle and native services run on a pull request only when it changes
+  // the suite itself; there too, x64 only.
+  const jobs = [['ci', 'windows-acceptance'], ['ci', 'testisp'], ['ci', 'go1-linux'],
     ['linux-acceptance', 'linux'], ['lifecycle', 'services'], ['native-service-contracts', 'services']];
   // The job's own text: readWorkflow refuses native-service-contracts.yml's
   // reusable-workflow job, and the list is one line either way.

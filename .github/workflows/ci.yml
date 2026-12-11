@@ -93,7 +93,6 @@ jobs:
       installer: ${{ steps.filter.outputs.installer }}
       legacy_windows: ${{ steps.filter.outputs.legacy_windows }}
       testisp: ${{ steps.filter.outputs.testisp }}
-      wintun: ${{ steps.filter.outputs.wintun }}
       go_windows: ${{ steps.filter.outputs.go_windows }}
       go_linux: ${{ steps.filter.outputs.go_linux }}
       acceptance: ${{ steps.filter.outputs.acceptance }}
@@ -918,18 +917,23 @@ jobs:
           path: bin/wintun-*-cpu.pprof
           retention-days: 14
 
+  # On merges to main, the nightly and manual runs, never on a pull request,
+  # so it waits for no changed-files check. In a month of pull requests it
+  # failed once in 91 runs, while its 15 minutes held one of the 20 runners
+  # GitHub's free plan gives at once.
   wintun:
-    needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.wintun != 'false') }}
+    if: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) }}
     name: Wintun session / ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests run x64; merges to main, the nightly and manual runs
-        # add ARM64.
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"arch":"x64","runner":"windows-latest"}]' || '[{"arch":"x64","runner":"windows-latest"},{"arch":"arm64","runner":"windows-11-arm"}]') }}
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: '4'
