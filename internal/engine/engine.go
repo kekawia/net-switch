@@ -137,8 +137,9 @@ func (e *Engine) Start(ctx context.Context, r policy.Revision) (policy.Applied, 
 		cleanup := e.stopLocked(context.WithoutCancel(ctx))
 		return policy.Applied{}, errors.Join(err, cleanup)
 	}
-	if tun.MTU() != ns.MTU {
-		return rollback(fmt.Errorf("TUN MTU must be %d", ns.MTU))
+	mtu := tun.MTU()
+	if mtu < ns.MTU || mtu > ns.MaxPacket {
+		return rollback(fmt.Errorf("TUN MTU must be %d to %d", ns.MTU, ns.MaxPacket))
 	}
 	if err := e.deps.Routes.Prepare(ctx, osLines(r.Config.Lines)); err != nil {
 		return rollback(err)
@@ -152,6 +153,7 @@ func (e *Engine) Start(ctx context.Context, r policy.Revision) (policy.Applied, 
 	}
 	e.lines = cloneLines(r.Config.Lines)
 	link := ns.NewLink()
+	link.SetMTU(uint32(mtu))
 	s, err := ns.New(link, ns.DefaultOptions())
 	if err != nil {
 		return rollback(err)
@@ -234,11 +236,11 @@ func (e *Engine) Start(ctx context.Context, r policy.Revision) (policy.Applied, 
 		if provTun == nil {
 			if batchReader, ok := tun.(platform.BatchReader); ok {
 				const readBatchSize = 64
-				backing := make([]byte, readBatchSize*ns.MTU)
+				backing := make([]byte, readBatchSize*mtu)
 				bufs := make([][]byte, readBatchSize)
 				sizes := make([]int, readBatchSize)
 				for i := range bufs {
-					bufs[i] = backing[i*ns.MTU : (i+1)*ns.MTU : (i+1)*ns.MTU]
+					bufs[i] = backing[i*mtu : (i+1)*mtu : (i+1)*mtu]
 				}
 				for {
 					n, err := batchReader.ReadBatch(run, bufs, sizes)
@@ -277,7 +279,7 @@ func (e *Engine) Start(ctx context.Context, r policy.Revision) (policy.Applied, 
 				}
 			}
 		}
-		b := make([]byte, ns.MTU)
+		b := make([]byte, mtu)
 		for {
 			var (
 				n    int
