@@ -177,8 +177,15 @@ type interfaceSettings struct {
 func settings(r windows.MibIpInterfaceRow) interfaceSettings {
 	return interfaceSettings{r.NlMtu, r.Metric, r.UseAutomaticMetric, r.DadTransmits, r.RouterDiscoveryBehavior}
 }
+
+// tunMTU is the TUN's MTU, and with it the largest packet the engine writes to
+// Windows. Wintun's own limit is 65535, but the ring writer drops a packet that
+// size whenever its guard must pad the entry, so the TUN stays at the largest
+// packet that always gets through.
+const tunMTU = wintun.MaxWritePacket
+
 func desiredInterface() interfaceSettings {
-	return interfaceSettings{MTU: wintun.MaxPacketSize, Metric: 0, RouterDiscovery: 0}
+	return interfaceSettings{MTU: tunMTU, Metric: 0, RouterDiscovery: 0}
 }
 func putSettings(r *windows.MibIpInterfaceRow, s interfaceSettings) {
 	r.NlMtu, r.Metric, r.UseAutomaticMetric, r.DadTransmits, r.RouterDiscoveryBehavior = s.MTU, s.Metric, s.Automatic, s.DAD, s.RouterDiscovery
@@ -329,7 +336,7 @@ func (o object) Create(ctx context.Context, fp journal.Fingerprint) error {
 		return createWFP(o.all, o.kind, fp)
 	}
 	if o.kind == "adapter" {
-		a, err := wintun.Create(wintun.Config{Name: fp["name"], GUID: fp["guid"], TunnelType: "NetSwitch", MTU: wintun.MaxPacketSize})
+		a, err := wintun.Create(wintun.Config{Name: fp["name"], GUID: fp["guid"], TunnelType: "NetSwitch", MTU: tunMTU})
 		o.all.adapter = a
 		if err == nil {
 			err = o.all.rememberAdapter(a.LUID())

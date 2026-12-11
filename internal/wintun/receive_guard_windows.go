@@ -97,17 +97,21 @@ func (g *receiveGuard) room(capacity uint32) uint64 {
 	return uint64(capacity) - 4 - (g.vtail - g.vhead)
 }
 
+// shiftBytes is what shift adds. Entry ends are at least eight bytes apart, so
+// four bytes always clear the collision.
+const shiftBytes = 4
+
 // shift reports how many bytes to add after a packet so that its entry does
 // not end where an entry of the lap before ended, and how many queued ends
-// are older than that lap. Entry ends are at least eight bytes apart, so four
-// bytes always clear the collision.
+// are older than that lap. The bytes count in the entry's size, so a packet
+// can take them only up to MaxWritePacket.
 func (g *receiveGuard) shift(size, capacity uint32) (extra uint32, old int) {
 	before := g.vtail + uint64(size) - uint64(capacity)
 	for old < g.ends.n && g.ends.at(old) < before {
 		old++
 	}
 	if old < g.ends.n && g.ends.at(old) == before {
-		extra = 4
+		extra = shiftBytes
 	}
 	return
 }
