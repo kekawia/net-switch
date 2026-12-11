@@ -295,8 +295,6 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/go-build-cache
-        with:
-          key: -${{ matrix.part }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.21.0'
@@ -425,7 +423,6 @@ jobs:
           retention-days: 14
       - uses: ./.github/actions/go-build-cache
         with:
-          key: -${{ matrix.part }}
           save: 'true'
 
   testisp:
@@ -524,8 +521,6 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/go-build-cache
-        with:
-          key: -${{ matrix.part }}
       # The 1.0 trees by name: "./..." from the root would also walk dist/, where
       # the build scripts keep a whole Go toolchain.
       - name: Verify ordered patches and regenerate dependencies byte for byte
@@ -689,7 +684,6 @@ jobs:
           go test -run '^$' -fuzz '^FuzzProtocol$' -fuzztime 30s -parallel 2 ./internal/engine/protocol
       - uses: ./.github/actions/go-build-cache
         with:
-          key: -${{ matrix.part }}
           save: 'true'
 
   go1-linux:
@@ -1238,7 +1232,6 @@ jobs:
       # The installer build keeps its own Go cache beside the pinned archives.
       - uses: ./.github/actions/go-build-cache
         with:
-          key: -${{ matrix.cases }}
           path: dist/cache/go-home/buildcache
       - name: Run Windows x64 installer, 0.3.x migration, rollback, and uninstall suite
         run: ./scripts/test-windows-installer.ps1 -Arch x64 -Cases ${{ matrix.cases }}
@@ -1251,7 +1244,6 @@ jobs:
           path: dist/installer-logs-x64
       - uses: ./.github/actions/go-build-cache
         with:
-          key: -${{ matrix.cases }}
           save: 'true'
           path: dist/cache/go-home/buildcache
 
