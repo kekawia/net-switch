@@ -121,6 +121,10 @@ func TestOwnerSteadyColdTiming(t *testing.T) {
 		held = append(held, [2]net.Conn{client, server})
 	}
 	owners := NewOwners()
+	// This gate times the table read, which every keyed miss and every
+	// probation lookup still takes. The keyed read has its own tests and
+	// would otherwise answer almost every sample here without a snapshot.
+	owners.keyedOff.Store(true)
 	counter, frequency := lookupPerformanceClock(t)
 	const count = 500
 	var samples, preciseSamples []time.Duration

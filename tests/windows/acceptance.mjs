@@ -127,7 +127,8 @@ function client(command, args = {}, timeout = 120_000) {
 // allowance above the 100 ms freeze-gate bound (the 250 ms overload hold), so a
 // slow sample needs its counters and the TCP table rows behind them.
 const lookupCounters = ['count', 'misses', 'ambiguous', 'tcpHolds', 'tcpHeldFound', 'tcpHoldReads',
-  'tcpLateIdentities', 'tcpRefreshes', 'cacheMissRefreshes', 'tcpRetries', 'tcpReadNanos', 'tcpIndexNanos'];
+  'tcpLateIdentities', 'tcpRefreshes', 'cacheMissRefreshes', 'tcpRetries', 'tcpReadNanos', 'tcpIndexNanos',
+  'tcpKeyed', 'tcpKeyedMisses'];
 const lookupHistograms = ['buckets', 'snapshotBuckets', 'processBuckets', 'refreshBuckets', 'tcpReadBuckets'];
 
 async function engineOwnerLookup() {
@@ -141,7 +142,8 @@ function lookupSnapshot(lookup) {
   return { error: lookup.error, maxUS: lookup.maxUS, tcpReadMaxUS: lookup.tcpReadMaxUS, tcpHolds: lookup.tcpHolds,
     tcpHeldFound: lookup.tcpHeldFound, tcpHoldReads: lookup.tcpHoldReads,
     tcpLateIdentities: lookup.tcpLateIdentities, tcpRawRows: lookup.tcpRawRows,
-    tcpPeakRows: lookup.tcpPeakRows, tcpRowsByFamily: lookup.tcpRowsByFamily, upperUS: lookup.upperUS };
+    tcpPeakRows: lookup.tcpPeakRows, tcpRowsByFamily: lookup.tcpRowsByFamily, upperUS: lookup.upperUS,
+    tcpKeyedAgreed: lookup.tcpKeyedAgreed, tcpKeyedOff: lookup.tcpKeyedOff };
 }
 
 function lookupDelta(before, after) {
