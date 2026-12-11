@@ -9,7 +9,10 @@ inputs:
     description: "'true' for the job's last step, which saves the cache on main."
     default: 'false'
   key:
-    description: Tells apart two jobs with one id on the same kind of runner.
+    description: >-
+      Tells apart two jobs with one id on the same kind of runner, such as
+      the parts of a split job: parts that shared one key would save only the
+      first finisher's share, and the others would start cold.
     default: ''
   path:
     description: Another folder to keep, such as a build script's own Go cache.

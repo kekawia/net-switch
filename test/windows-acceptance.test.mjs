@@ -77,16 +77,16 @@ test('confirmed baseline defects fail when the 1.0 profile is selected', async (
   await assert.rejects(v1.test('port reuse', 'baseline-defect', defect), /port stalls/);
 });
 
-test('a case left to the merge to main is listed and keeps the report from reading release-ready', async () => {
+test('a case left to the nightly is listed and keeps the report from reading release-ready', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'acceptance-report-'));
   try {
     const file = path.join(directory, 'report.json');
     const report = new Report('v1', file);
     await report.test('pin', 'parity', async () => true);
-    report.leftToMain('OS port limit', 'runs on every merge to main');
+    report.leftToNightly('OS port limit', 'runs every night');
     await report.save(file);
     const saved = JSON.parse(await readFile(file, 'utf8'));
-    assert.deepEqual(saved.results.map(({ name, status }) => [name, status]), [['pin', 'pass'], ['OS port limit', 'left-to-main']]);
+    assert.deepEqual(saved.results.map(({ name, status }) => [name, status]), [['pin', 'pass'], ['OS port limit', 'left-to-nightly']]);
     assert.equal(saved.releaseReady, false);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

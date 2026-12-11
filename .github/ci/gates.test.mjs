@@ -20,14 +20,14 @@ test('Control matrix runs the native Go control service on both architectures', 
 // depend on the classifier.
 // manual: jobs a workflow_dispatch input selects and nothing else starts, so
 // they depend on no changed file and wait for no classifier.
-// main: jobs that pull requests leave to merges to main, the nightly and
+// nightly: jobs that pull requests and merges to main leave to the nightly and
 // manual runs, so they wait for no classifier: the ARM64 jobs (pull requests
-// test x64) and the Wintun session suite.
+// and merges test x64) and the Wintun session suite.
 const expected = {
   ci: {
     'windows-acceptance': 'legacy_windows', testisp: 'testisp',
-    'go1-windows': 'go_windows', 'go1-linux': 'go_linux', wintun: 'main', linux: 'node',
-    'linux-helper': 'helper', 'test-node-22': 'node', 'test-node-24': 'node', 'installer-cases': 'installer', installer: 'installer', 'installer-arm64': 'main', arm64: 'main',
+    'go1-windows': 'go_windows', 'go1-linux': 'go_linux', wintun: 'nightly', linux: 'node',
+    'linux-helper': 'helper', 'test-node-22': 'node', 'test-node-24': 'node', 'installer-cases': 'installer', installer: 'installer', 'installer-arm64': 'nightly', arm64: 'nightly',
     'control-security': 'investigation', 'testisp-reproduction': 'investigation', 'golist-oracle': 'oracle', 'drift-self-tests': 'oracle',
     'wintun-integrity': 'investigation', 'wintun-payload-pilot': 'investigation', 'wintun-boundaries': 'investigation',
   },
@@ -48,18 +48,18 @@ const acceptanceInputs = [
   { run: '', release_gate: true, trace_artifact: '123' },
 ];
 
-// What each job should do, from the PR's description rather than the files:
-// main pushes run everything; a manual CI run starts only the investigation
+// What each job should do, from the PRs' descriptions rather than the files:
+// the nightly runs everything; a manual CI run starts only the investigation
 // unless regular_jobs is set (Control and Acceptance have no other purpose
-// for a manual run); a PR job runs unless the classifier succeeded and said
-// false for its group, and never if it is an ARM64-only job; nothing starts
-// in a cancelled run.
+// for a manual run); a job of a pull request or a merge to main runs unless
+// the classifier succeeded and said false for its group, and never if it is
+// an ARM64-only job; nothing starts in a cancelled run.
 function shouldRun(file, group, s) {
   if (s.cancelled) return false;
-  // Every push and pull request, whatever the classifier did; manual runs
-  // only with the regular jobs.
+  // Every push, pull request and night, whatever the classifier did; manual
+  // runs only with the regular jobs.
   if (group === 'oracle') return s.event !== 'workflow_dispatch' || s.inputs.regular_jobs;
-  if (group === 'main') return s.event !== 'pull_request' && (s.event !== 'workflow_dispatch' || s.inputs.regular_jobs);
+  if (group === 'nightly') return s.event === 'schedule' || (s.event === 'workflow_dispatch' && s.inputs.regular_jobs);
   if (group === 'investigation') {
     // Either option replaces the default TestISP investigation.
     if (s.event !== 'workflow_dispatch') return false;
@@ -76,7 +76,7 @@ function shouldRun(file, group, s) {
   if (s.event === 'workflow_dispatch' && file === 'ci' && !s.inputs.regular_jobs) return false;
   // The engine run steps aside for the two manual-only jobs.
   if (s.event === 'workflow_dispatch' && file === 'linux-acceptance' && (s.inputs.release_gate || s.inputs.trace_artifact)) return false;
-  if (s.event !== 'pull_request') return true;
+  if (s.event !== 'pull_request' && s.event !== 'push') return true;
   return s.changesResult !== 'success' || s.outputs[group] !== 'false';
 }
 
@@ -117,7 +117,7 @@ function* scenarios(file, changes) {
     ]),
     {},
   ];
-  for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
+  for (const event of ['push', 'pull_request', 'schedule', 'workflow_dispatch']) {
     for (const inputs of event === 'workflow_dispatch' ? inputSets : [{}]) {
       for (const cancelled of [false, true]) {
         const base = { event, inputs, cancelled, outputs: {} };
@@ -146,7 +146,7 @@ function checkGates(file, { jobs }) {
   assert.deepEqual([...jobs.keys()].filter(id => id !== 'changes').sort(), Object.keys(expected[file]).sort());
   for (const [id, group] of Object.entries(expected[file])) {
     const job = jobs.get(id);
-    if (group === 'oracle' || group === 'main') {
+    if (group === 'oracle' || group === 'nightly') {
       assert.deepEqual(job.needs, [], id);
       assert.doesNotMatch(job.if ?? '', /needs\./, id);
     } else if (group === 'manual') {
@@ -226,34 +226,32 @@ test('Installer smoke test passes only when every installer job passed', () => {
 test('the installer jobs of a pull request run every installer case', () => {
   const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const cases = event => matrixFor('ci', 'installer-cases', event).map(entry => entry.cases);
-  assert.deepEqual(cases('push'), ['all']);
+  assert.deepEqual(cases('schedule'), ['all']);
   assert.deepEqual(cases('pull_request').sort(), ['migration', 'signed-updates', 'updater-deaths']);
+  assert.deepEqual(cases('push').sort(), cases('pull_request').sort(), 'a merge to main runs the same jobs');
   assert.match(jobText('ci', 'installer-cases'), /test-windows-installer\.ps1 -Arch x64 -Cases \$\{\{ matrix\.cases \}\}$/m);
   assert.match(read('scripts/test-windows-installer.ps1'), /\[ValidateSet\('all', 'migration', 'signed-updates', 'updater-deaths'\)\] \[string\] \$Cases = 'all'$/m);
   assert.match(read('scripts/test-windows-installer.ps1'), /if \(\$passedCases -ne 5\) \{/);
   assert.match(read('scripts/test-signed-updates.ps1'), /^\$signedExpected = switch \(\$Cases\) \{ 'signed-updates' \{ 10 \} 'updater-deaths' \{ 7 \} default \{ 17 \} \}$/m);
 });
 
-// Suites that pull requests run only when they change the suite itself still
-// run on every merge to main that changes product code, and every night.
-test('suites left to main run on every merge that changes product code and every night', () => {
+// Suites that pull requests run only when they change the suite itself run
+// the same way on merges to main, and on every runner every night.
+test('suites left to the nightly run on a merge exactly when they would on a pull request', () => {
   const paths = (text, event) => {
     const match = new RegExp(`^  ${event}:\\n(?: +#.*\\n| +branches: .*\\n)* +paths: \\[(.*)\\]$`, 'm').exec(text);
     assert.ok(match, event);
-    return match[1].split(',').map(path => path.trim().replace(/^'|'$/g, ''));
+    return match[1].split(',').map(path => path.trim().replace(/^'|'$/g, '')).sort();
   };
   for (const file of ['lifecycle', 'native-service-contracts', 'linux-packages']) {
     const text = readFileSync(new URL(`../workflows/${file}.yml`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     const push = paths(text, 'push'), pr = paths(text, 'pull_request');
-    for (const path of ['internal/**', 'cmd/**', 'go.mod', 'vendor/**']) {
-      assert.ok(push.includes(path), `${file}: a merge to main changing ${path}`);
-      assert.ok(!pr.includes(path), `${file}: a pull request changing ${path}`);
-    }
-    assert.ok(pr.every(path => push.includes(path)), `${file}: what a pull request runs on also runs on main`);
-    assert.match(text, /^ {2}push:\n {4}branches: \[main\]$/m, file);
+    assert.deepEqual(push, pr, `${file}: a merge to main runs it for the same files as a pull request`);
+    for (const path of ['internal/**', 'cmd/**', 'go.mod', 'vendor/**']) assert.ok(!pr.includes(path), `${file}: a change to ${path}`);
+    assert.match(text, /^ {2}push:\n(?: {4}#.*\n)* {4}branches: \[main\]$/m, file);
     assert.match(text, /^ {2}schedule:\n {4}- cron: '41 22 \* \* \*'$/m, file);
   }
-  assert.equal(expected.ci.wintun, 'main');
+  assert.equal(expected.ci.wintun, 'nightly');
   assert.match(readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8'), /^ {2}schedule:\n {4}- cron: '41 22 \* \* \*'$/m);
 });
 
@@ -305,22 +303,23 @@ test('the matrix reader expands include entries as GitHub does', () => {
   assert.deepEqual(expandMatrix([], [{ runner: 'a' }, { runner: 'b' }]), [{ runner: 'a' }, { runner: 'b' }]);
 });
 
-test('pull requests test x64; merges to main, the nightly and manual runs add ARM64', () => {
+test('pull requests and merges test x64; the nightly and manual runs add ARM64', () => {
   const arm = runner => /arm/.test(runner);
   const runners = (file, id, event) => matrixFor(file, id, event).map(entry => entry.runner);
-  // Lifecycle and native services run on a pull request only when it changes
-  // the suite itself; there too, x64 only.
+  // Lifecycle and native services run on a pull request or merge only when
+  // it changes the suite itself; there too, x64 only.
   const jobs = [['ci', 'windows-acceptance'], ['ci', 'testisp'], ['ci', 'go1-windows'], ['ci', 'go1-linux'], ['control', 'windows'],
     ['linux-acceptance', 'linux'], ['lifecycle', 'services'], ['native-service-contracts', 'services']];
   for (const [file, id] of jobs) {
     const pr = runners(file, id, 'pull_request');
     assert.ok(pr.length > 0 && !pr.some(arm), `${file} ${id} on a pull request: ${pr}`);
-    for (const event of ['push', 'schedule', 'workflow_dispatch']) {
+    assert.deepEqual(matrixFor(file, id, 'push'), matrixFor(file, id, 'pull_request'), `${file} ${id}: a merge to main runs the pull request's jobs`);
+    for (const event of ['schedule', 'workflow_dispatch']) {
       const all = runners(file, id, event);
       assert.ok(all.some(arm) && pr.every(runner => all.includes(runner)), `${file} ${id} on ${event}: ${all}`);
     }
   }
-  // Every workflow that leaves arm64 to main also runs every night.
+  // Every workflow that leaves arm64 to the nightly has one.
   for (const file of new Set(jobs.map(([file]) => file))) {
     assert.match(readFileSync(new URL(`../workflows/${file}.yml`, import.meta.url), 'utf8').replace(/\r\n/g, '\n'), /^ {2}schedule:\n {4}- cron: '41 22 \* \* \*'$/m, file);
   }
@@ -345,11 +344,11 @@ test('a pull request still vets and builds the Go trees for arm64', () => {
   }
 });
 
-// A pull request splits these jobs into parts that run beside each other.
-// Every step the whole job runs on a runner must run in at least one of that
-// runner's parts, and every part must run a step of its own: a misspelt part
-// name or a step left out of every part would otherwise drop a check from
-// pull requests without failing anything.
+// A pull request or merge splits these jobs into parts that run beside each
+// other. Every step the nightly's whole job runs on a runner must run in at
+// least one of that runner's parts, and every part must run a step of its
+// own: a misspelt part name or a step left out of every part would otherwise
+// drop a check from pull requests without failing anything.
 test('a job split into parts on a pull request still runs every step there', () => {
   const split = [['ci', 'windows-acceptance'], ['ci', 'go1-windows'], ['ci', 'go1-linux'], ['linux-acceptance', 'linux']];
   const steps = new Proxy({}, { get: () => ({ outcome: 'success', conclusion: 'success' }) });
@@ -361,13 +360,13 @@ test('a job split into parts on a pull request still runs every step there', () 
   for (const [file, id] of split) {
     const job = workflow(file).jobs.get(id);
     let checked = 0;
-    for (const whole of matrixFor(file, id, 'push')) {
-      assert.equal(whole.part, 'all', `${file} ${id}: a merge to main runs one whole job per runner`);
+    for (const whole of matrixFor(file, id, 'schedule')) {
+      assert.equal(whole.part, 'all', `${file} ${id}: the nightly runs one whole job per runner`);
       const parts = matrixFor(file, id, 'pull_request').filter(entry => entry.runner === whole.runner);
-      if (!parts.length) continue; // an ARM64 runner pull requests leave to main
+      if (!parts.length) continue; // an ARM64 runner pull requests leave to the nightly
       assert.ok(parts.length > 1 && parts.every(part => part.part !== 'all'), `${file} ${id} ${whole.runner}: ${JSON.stringify(parts)}`);
       job.steps.forEach((step, index) => {
-        if (!runs(step, whole, 'push')) return;
+        if (!runs(step, whole, 'schedule')) return;
         assert.ok(parts.some(part => runs(step, part, 'pull_request')), `${file} ${id} ${whole.runner}: "${name(step, index)}" runs in no pull request part`);
         checked += 1;
       });
@@ -389,12 +388,15 @@ test('the gate scenarios actually ran', () => {
 
 test('a broken gate fails the gate check', () => {
   const text = readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-  const gate = "if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.installer != 'false') }}";
+  const gate = "if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) && ((github.event_name != 'pull_request' && github.event_name != 'push') || needs.changes.result != 'success' || needs.changes.outputs.installer != 'false') }}";
   assert.ok(text.includes(gate), 'installer gate as written today');
   const mutations = {
     'no cancelled check': gate.replace('!cancelled() && ', ''),
     'skips when the classifier fails': gate.replace("needs.changes.result != 'success' || ", ''),
-    'filters main pushes': gate.replace("github.event_name != 'pull_request' || ", ''),
+    'runs every merge in full': gate.replace(" && github.event_name != 'push')", ')'),
+    'filters pull requests only': gate.replace("(github.event_name != 'pull_request' && github.event_name != 'push')", "github.event_name != 'pull_request'"),
+    'lets the classifier filter the nightly': gate.replace("(github.event_name != 'pull_request' && github.event_name != 'push') || ", ''),
+    'skips the nightly': gate.replace('!cancelled() && ', "!cancelled() && github.event_name != 'schedule' && "),
     'runs on every manual run': gate.replace("(github.event_name != 'workflow_dispatch' || inputs.regular_jobs) && ", ''),
     'never runs on manual runs': gate.replace('|| inputs.regular_jobs', ''),
     'another group': gate.replace('outputs.installer', 'outputs.node'),
@@ -421,12 +423,12 @@ test('a broken gate fails the gate check', () => {
 test('a broken Acceptance gate fails the gate check', () => {
   const text = readFileSync(new URL('../workflows/linux-acceptance.yml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const check = broken => checkGates('linux-acceptance', readWorkflow(broken));
-  const engine = "!cancelled() && !inputs.release_gate && !inputs.trace_artifact && (github.event_name != 'pull_request'";
+  const engine = "!cancelled() && !inputs.release_gate && !inputs.trace_artifact && ((github.event_name";
   const gate = "if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_gate }}";
   assert.ok(text.includes(engine) && text.includes(gate), 'gates as written today');
   assert.doesNotThrow(() => check(text));
-  assert.throws(() => check(text.replace(engine, "!cancelled() && !inputs.trace_artifact && (github.event_name != 'pull_request'")), assert.AssertionError, 'engine run beside the release gate');
-  assert.throws(() => check(text.replace(engine, "!cancelled() && !inputs.release_gate && (github.event_name != 'pull_request'")), assert.AssertionError, 'engine run beside a trace analysis');
+  assert.throws(() => check(text.replace(engine, "!cancelled() && !inputs.trace_artifact && ((github.event_name")), assert.AssertionError, 'engine run beside the release gate');
+  assert.throws(() => check(text.replace(engine, "!cancelled() && !inputs.release_gate && ((github.event_name")), assert.AssertionError, 'engine run beside a trace analysis');
   assert.throws(() => check(text.replace(gate, "if: ${{ inputs.release_gate }}")), assert.AssertionError, 'release gate on pushes');
   assert.throws(() => check(text.replace(gate, "if: ${{ github.event_name == 'workflow_dispatch' }}")), assert.AssertionError, 'release gate on every manual run');
 });

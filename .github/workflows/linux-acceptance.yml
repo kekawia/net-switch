@@ -53,16 +53,16 @@ permissions:
 
 concurrency:
   # A new commit replaces the same PR's older run. Merges to main queue one
-  # behind another, so each main commit is tested in full without two runs
-  # taking the shared runners at once.
+  # behind another, so each main commit gets its own run (and its own changed
+  # files decide its jobs) without two runs taking the shared runners at once.
   group: ${{ github.event_name == 'pull_request' && format('linux-acceptance-pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && 'linux-acceptance-main' || format('linux-acceptance-run-{0}', github.run_id) }}
   queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Picks the jobs a pull request needs from its changed files
-  # (.github/ci/changes.mjs); pushes, manual runs, stacked PRs and the ci:full
-  # label get every group. A gated job runs unless this job succeeded and
+  # Picks the jobs a pull request or a merge to main needs from its changed
+  # files (.github/ci/changes.mjs); the nightly, manual runs, other pushes,
+  # stacked PRs and the ci:full label get every group. A gated job runs unless this job succeeded and
   # answered false for its group, so a failure here costs runner time, never
   # coverage. .github/ci/gates.test.mjs checks every gate below.
   changes:
@@ -149,7 +149,7 @@ jobs:
           gh api "repos/${{ github.repository }}/actions/artifacts/$ARTIFACT/zip" | node scripts/ci-trace-summary.mjs
   linux:
     needs: changes
-    if: ${{ !cancelled() && !inputs.release_gate && !inputs.trace_artifact && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.acceptance != 'false') }}
+    if: ${{ !cancelled() && !inputs.release_gate && !inputs.trace_artifact && ((github.event_name != 'pull_request' && github.event_name != 'push') || needs.changes.result != 'success' || needs.changes.outputs.acceptance != 'false') }}
     name: Linux acceptance / ${{ matrix.runner }}${{ matrix.part != 'all' && format(' / part {0}', matrix.part) || '' }}
     # Pinned labels: ubuntu-latest moves between releases.
     runs-on: ${{ matrix.runner }}
@@ -158,14 +158,14 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        # A pull request runs Ubuntu 26.04 x64; merges to main, the nightly
+        # A pull request or merge to main runs Ubuntu 26.04 x64; the nightly
         # and manual runs cover all four, ARM64 included.
-        runner: ${{ fromJSON(inputs.runner && inputs.runner != 'all' && format('["{0}"]', inputs.runner) || github.event_name == 'pull_request' && '["ubuntu-26.04"]' || '["ubuntu-24.04","ubuntu-26.04","ubuntu-24.04-arm","ubuntu-26.04-arm"]') }}
-        # A pull request splits the cases into four jobs of equal measured
-        # time (nsaccept run --part; each case runs in exactly one): about
-        # 3.5 minutes of cases each instead of 14 in one job. Other runs keep
-        # one job per runner, so main's four runners don't become sixteen.
-        part: ${{ fromJSON(github.event_name == 'pull_request' && '["1/4","2/4","3/4","4/4"]' || '["all"]') }}
+        runner: ${{ fromJSON(inputs.runner && inputs.runner != 'all' && format('["{0}"]', inputs.runner) || (github.event_name == 'pull_request' || github.event_name == 'push') && '["ubuntu-26.04"]' || '["ubuntu-24.04","ubuntu-26.04","ubuntu-24.04-arm","ubuntu-26.04-arm"]') }}
+        # A pull request or merge splits the cases into four jobs of equal
+        # measured time (nsaccept run --part; each case runs in exactly one):
+        # about 3.5 minutes of cases each instead of 14 in one job. Other runs
+        # keep one job per runner, so the nightly's four don't become sixteen.
+        part: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'push') && '["1/4","2/4","3/4","4/4"]' || '["all"]') }}
     env:
       GOTOOLCHAIN: local
       CGO_ENABLED: '0'
@@ -291,7 +291,7 @@ jobs:
       # below names its -count, so none takes a result from the cache.
       - uses: ./.github/actions/go-build-cache
         with:
-          key: -${{ matrix.runner }}
+          key: -${{ matrix.runner }}-${{ matrix.part }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ steps.pins.outputs.node_version }}
@@ -461,5 +461,5 @@ jobs:
           if-no-files-found: error
       - uses: ./.github/actions/go-build-cache
         with:
-          key: -${{ matrix.runner }}
+          key: -${{ matrix.runner }}-${{ matrix.part }}
           save: 'true'

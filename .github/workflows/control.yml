@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 # A new commit replaces the same PR's older run. Pushes to a branch queue one
-# behind another, so each commit is tested in full without two runs taking
+# behind another, so each commit gets its own run without two runs taking
 # the shared runners at once.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('control-pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('control-push-{0}', github.ref) || format('control-run-{0}', github.run_id) }}
@@ -24,9 +24,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Picks the jobs a pull request needs from its changed files
-  # (.github/ci/changes.mjs); pushes, manual runs, stacked PRs and the ci:full
-  # label get every group. A gated job runs unless this job succeeded and
+  # Picks the jobs a pull request or a merge to main needs from its changed
+  # files (.github/ci/changes.mjs); the nightly, manual runs, other pushes,
+  # stacked PRs and the ci:full label get every group. A gated job runs unless this job succeeded and
   # answered false for its group, so a failure here costs runner time, never
   # coverage. .github/ci/gates.test.mjs checks every gate below.
   changes:
@@ -62,7 +62,7 @@ jobs:
 
   windows:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.control != 'false') }}
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'push') || needs.changes.result != 'success' || needs.changes.outputs.control != 'false') }}
     name: Control / Windows ${{ matrix.arch }} / ${{ matrix.control }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -74,7 +74,7 @@ jobs:
         # add arm64, which never failed in 131 pull request runs (2026-11-11
         # to 12-11). One list: an include entry for a runner the axis lacks
         # would add that runner back as a job of its own.
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"runner":"windows-latest","arch":"x64","control":"go"}]' || '[{"runner":"windows-latest","arch":"x64","control":"go"},{"runner":"windows-11-arm","arch":"arm64","control":"go"}]') }}
+        include: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'push') && '[{"runner":"windows-latest","arch":"x64","control":"go"}]' || '[{"runner":"windows-latest","arch":"x64","control":"go"},{"runner":"windows-11-arm","arch":"arm64","control":"go"}]') }}
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: '2'

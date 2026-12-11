@@ -36,11 +36,11 @@ export class Report {
     }
   }
   deferred(name, milestone, reason) { this.results.push({ name, label: 'parity', status: 'deferred', milestone, reason }); }
-  // A case this run leaves to the merge to main, the nightly and manual runs,
-  // which run it in full. Recorded so the report says what it did not check.
-  leftToMain(name, reason) {
-    this.results.push({ name, label: 'parity', status: 'left-to-main', reason });
-    console.log(`LEFT TO MAIN [parity] ${name}: ${reason}`);
+  // A case this run leaves to the nightly and manual runs, which run it in
+  // full. Recorded so the report says what it did not check.
+  leftToNightly(name, reason) {
+    this.results.push({ name, label: 'parity', status: 'left-to-nightly', reason });
+    console.log(`LEFT TO NIGHTLY [parity] ${name}: ${reason}`);
   }
   pendingMilestone(name, milestone, reason) {
     if (![2, 5].includes(milestone)) throw new Error('Only lifecycle and installer work may be pending in the engine profile');

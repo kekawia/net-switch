@@ -111,8 +111,8 @@ test('renames account for both source and destination and new destinations force
   assert.deepEqual(enabled(classify(['internal/engine/old.go', 'OLD.md'], tree('internal/engine/old.go', 'OLD.md'))), [...expected.go_shared].sort());
 });
 
-test('all non-PR events, tags, full label and empty diffs run everything', () => {
-  for (const eventName of ['push', 'workflow_dispatch', 'release', 'merge_group']) {
+test('the nightly, manual runs, other events, full label and empty diffs run everything', () => {
+  for (const eventName of ['schedule', 'workflow_dispatch', 'release', 'merge_group', 'unclassified push']) {
     assert.equal(classify(['README.md'], new Set(['README.md']), { eventName }).full, true);
     assert.equal(decide(eventName, {}, () => { throw new Error('must not read a diff'); }).full, true);
   }
@@ -198,6 +198,38 @@ test('a pull request into the default branch is classified from its diff', () =>
   const result = decide('pull_request', prEvent('main'), docsOnlyGit);
   assert.equal(result.full, false);
   assert.deepEqual(enabled(result), []);
+});
+
+// A merge to main runs what a pull request with the same changes would run.
+const pushEvent = (fields = {}) => ({ ref: 'refs/heads/main', before: 'a'.repeat(40), after: 'b'.repeat(40), forced: false, repository: { default_branch: 'main' }, ...fields });
+
+test('a merge to main is classified from the commits it pushed', () => {
+  const reads = [];
+  const git = args => { reads.push(args.slice(0, 3)); return docsOnlyGit(args); };
+  const docs = decide('push', pushEvent(), git);
+  assert.equal(docs.full, false);
+  assert.deepEqual(enabled(docs), []);
+  assert.deepEqual(reads[0], ['merge-base', 'a'.repeat(40), 'b'.repeat(40)], 'from the commit before the push');
+  // The same diff selects the same groups as a pull request would.
+  const pushed = decide('push', pushEvent(), gitWith('internal/platform/linux/socket_linux.go', {}));
+  const proposed = decide('pull_request', prEvent('main'), gitWith('internal/platform/linux/socket_linux.go', {}));
+  assert.equal(pushed.full, false);
+  assert.deepEqual(enabled(pushed), enabled(proposed));
+  assert.ok(enabled(pushed).includes('go_linux'));
+  // A root document that code names still runs everything on main too.
+  assert.equal(decide('push', pushEvent(), gitWith('README.md', { 'scripts/x.ps1': 'Get-Content README.md' })).full, true);
+});
+
+test('a push without a usable starting commit, or to another branch, runs everything', () => {
+  const mustNotDiff = () => { throw new Error('must not read a diff'); };
+  for (const fields of [{ forced: true }, { before: '0'.repeat(40) }, { before: undefined }, { ref: 'refs/heads/port/control-service' }, { ref: 'refs/tags/v1.0.2' }, { repository: {} }]) {
+    const result = decide('push', pushEvent(fields), mustNotDiff);
+    assert.equal(result.full, true, JSON.stringify(fields));
+    assert.deepEqual(enabled(result), [...groups].sort());
+  }
+  // History that lacks the starting commit fails the diff: everything runs.
+  assert.equal(run('push', () => JSON.stringify(pushEvent()), () => { throw new Error('bad object'); }).full, true);
+  assert.equal(run('push', () => JSON.stringify(pushEvent({ after: 'HEAD' })), docsOnlyGit).full, true);
 });
 
 test('stacked pull requests run everything, because a retarget to main starts no run', () => {

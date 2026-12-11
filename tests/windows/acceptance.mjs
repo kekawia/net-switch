@@ -970,9 +970,9 @@ try {
   if (options.profile === 'v1') {
     const portLimit = 'OS port limit refuses cleanly, preserves flows and recovers within the 512 MiB budget';
     // 430 of a pull request's 660 seconds of cases: native port and UDP
-    // baselines, then Windows' own two-minute TIME_WAIT. Pull requests leave
-    // it to the merge to main and the nightly (ci.yml sets the variable).
-    if (process.env.NETSWITCH_ACCEPTANCE_PORT_LIMIT === 'main') report.leftToMain(portLimit, 'runs on every merge to main, every night and on manual runs');
+    // baselines, then Windows' own two-minute TIME_WAIT. Pull requests and
+    // merges to main leave it to the nightly (ci.yml sets the variable).
+    if (process.env.NETSWITCH_ACCEPTANCE_PORT_LIMIT === 'nightly') report.leftToNightly(portLimit, 'runs every night and on manual runs');
     else await report.test(portLimit, 'parity', async () => {
       await client('close');
       const { capacity } = await import('./capacity.mjs');

@@ -1,12 +1,12 @@
 name: Linux packages
 on:
-  # Every input of the packages and their install tests.
+  # A pull request, and its merge to main, run it only when they change the
+  # packaging itself: in a month of pull requests it failed once in 79 runs,
+  # while its five jobs held runners every pull request waited on. The
+  # nightly and every release build it whatever changed.
   push:
     branches: [main]
-    paths: ['packaging/linux/**','scripts/build-linux-packages.sh','scripts/linux-aur.sh','scripts/sign-linux-repo.sh','scripts/package-*.sh','scripts/engine-notices.mjs','tests/lifecycle/**','tests/linux/**','internal/**','cmd/**','ui/**','assets.go','package.json','go.mod','go.sum','vendor/**','third_party/**','LICENSE','licenses/**','THIRD_PARTY_NOTICES.md','docs/user-guide.md','.github/workflows/linux-packages.yml','.github/workflows/release.yml']
-  # A pull request runs it only when it changes the packaging itself: in a
-  # month of pull requests it failed once in 79 runs, while its five jobs held
-  # runners every pull request waited on.
+    paths: ['packaging/linux/**','scripts/build-linux-packages.sh','scripts/linux-aur.sh','scripts/sign-linux-repo.sh','scripts/package-*.sh','.github/workflows/linux-packages.yml']
   pull_request:
     paths: ['packaging/linux/**','scripts/build-linux-packages.sh','scripts/linux-aur.sh','scripts/sign-linux-repo.sh','scripts/package-*.sh','.github/workflows/linux-packages.yml']
   schedule:

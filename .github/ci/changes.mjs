@@ -106,11 +106,15 @@ export function areaFor(path, tracked = new Set()) {
 // namedDocs: root Markdown files whose name appears in tracked non-Markdown
 // text. Something may open such a file by a path nobody can follow statically,
 // so a change to it is not documentation-only.
+// Pull requests and merges to main are classified from their diff; any other
+// event (the nightly, manual runs) runs everything.
+const diffEvents = new Set(['pull_request', 'push']);
+
 export function classify(paths, knownPaths, { eventName = 'pull_request', labels = [], namedDocs = new Set() } = {}) {
   const selected = new Set();
   const reasons = [];
-  let full = eventName !== 'pull_request' || labels.includes('ci:full') || paths.length === 0;
-  if (full) reasons.push(eventName !== 'pull_request' ? `event: ${eventName}` : labels.includes('ci:full') ? 'label: ci:full' : 'empty diff');
+  let full = !diffEvents.has(eventName) || labels.includes('ci:full') || paths.length === 0;
+  if (full) reasons.push(!diffEvents.has(eventName) ? `event: ${eventName}` : labels.includes('ci:full') ? 'label: ci:full' : 'empty diff');
   for (const path of paths) {
     let area = knownPaths.has(path) ? areaFor(path, knownPaths) : null;
     if (area === 'docs' && namedDocs.has(path)) {
@@ -158,6 +162,7 @@ export function namedRootDocs(paths, head, git) {
 }
 
 export function decide(eventName, event, git) {
+  if (eventName === 'push') return decidePush(event, git);
   if (eventName !== 'pull_request' || event.pull_request?.labels?.some(label => label.name === 'ci:full')) {
     return classify([], new Set(), { eventName, labels: event.pull_request?.labels?.map(label => label.name) });
   }
@@ -172,6 +177,29 @@ export function decide(eventName, event, git) {
   const { paths, knownPaths, mergeBase, namedDocs } = changedFiles(event.pull_request?.base?.sha, event.pull_request?.head?.sha, git);
   const result = classify(paths, knownPaths, { namedDocs });
   result.reasons.unshift(`merge base: ${mergeBase}`);
+  return result;
+}
+
+// A merge to the default branch runs what a pull request with the same
+// changes runs, from the commit before the push to the pushed one; the
+// nightly runs the full set. A push with no usable "before" (a new branch,
+// a force push) or to another branch runs everything. Every push to main is
+// checked: its runs queue behind each other and none is cancelled.
+function decidePush(event, git) {
+  const defaultBranch = event.repository?.default_branch;
+  const before = event.before ?? '';
+  const why = !defaultBranch || event.ref !== `refs/heads/${defaultBranch}` ? `ref ${JSON.stringify(event.ref ?? null)} is not the default branch ${JSON.stringify(defaultBranch ?? null)}`
+    : event.forced ? 'force push'
+    : /^0*$/.test(before) ? 'no commit before the push'
+    : null;
+  if (why) {
+    const result = classify([], new Set(), { eventName: 'unclassified push' });
+    result.reasons = [why];
+    return result;
+  }
+  const { paths, knownPaths, mergeBase, namedDocs } = changedFiles(before, event.after, git);
+  const result = classify(paths, knownPaths, { eventName: 'push', namedDocs });
+  result.reasons.unshift(`pushed onto: ${mergeBase}`);
   return result;
 }
 
