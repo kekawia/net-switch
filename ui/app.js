@@ -3297,6 +3297,28 @@ function buildSettingsPanel() {
   }
   const sections = rows.length ? [h('section', { class: 'panel-section' }, rows)] : [];
 
+  if (state.mode === 'tun') {
+    const saved = settings.destination;
+    const app = h('input', { required: true, list: 'destination-apps', value: saved?.app ?? '', placeholder: 'Executable path' });
+    const hosts = h('input', { required: true, value: saved?.host ?? '', placeholder: 'Hostname or IP address' });
+    const line = h('select', {}, allLines().map(item => h('option', {
+      value: item.id, selected: item.id === saved?.line, text: item.label,
+    })));
+    const save = destination => run('destination', () => api('/api/settings', { destination }));
+    sections.push(h('section', { class: 'panel-section' },
+      h('h3', { text: 'Destination override' }),
+      h('form', { onsubmit: event => {
+        event.preventDefault();
+        save({ app: app.value.trim(), host: hosts.value.trim(), line: line.value });
+      } },
+        h('label', {}, 'Application', app),
+        h('datalist', { id: 'destination-apps' }, state.apps.filter(item => item.path).map(item => h('option', { value: item.path, text: item.name }))),
+        h('label', {}, 'Destination', hosts), h('label', {}, 'Internet connection', line),
+        h('button', { class: 'button', type: 'submit', disabled: busy, text: 'Save rule' }),
+        saved && h('button', { class: 'button', type: 'button', disabled: busy, text: 'Remove rule', onclick: () => save(null) }),
+      )));
+  }
+
   if (Array.isArray(settings.probeTargets)) {
     const save = h('button', {
       class: 'button',

@@ -116,6 +116,9 @@ type meter struct {
 	sampled int64 // when it was taken, from the reading; 0 if not given
 }
 type Core struct {
+	destinationRefresh                           time.Time
+	destinationLock                              sync.Mutex
+	destination                                  *engine.DestinationRule
 	mu                                           sync.Mutex
 	op                                           Options
 	ctx                                          context.Context
@@ -719,7 +722,7 @@ func (c *Core) policyLocked() engine.Policy {
 	if !excludeVirtual {
 		shares = c.sharesLocked(ordered)
 	}
-	p := engine.Policy{Lines: ordered, AppLines: append(apps.Pins{}, c.pinsLocked()...), Combine: combine, AutoBalance: combine && c.values["combineMode"] == "auto" && len(shares) >= 2, Shares: shares, Blocked: []string{}, Lanes: map[string]string{}, IPv6: c.effectiveIPv6Locked()}
+	p := engine.Policy{Destination: c.destination, Lines: ordered, AppLines: append(apps.Pins{}, c.pinsLocked()...), Combine: combine, AutoBalance: combine && c.values["combineMode"] == "auto" && len(shares) >= 2, Shares: shares, Blocked: []string{}, Lanes: map[string]string{}, IPv6: c.effectiveIPv6Locked()}
 	current := c.op.Engine.Snapshot()
 	if p.Combine && current.Policy.Combine && c.values["combineMode"] == "auto" && len(p.Shares) == len(current.Policy.Shares) {
 		sameIDs, moved := true, false
@@ -860,6 +863,7 @@ func (c *Core) SetPowerSuspended(suspended bool) {
 func (c *Core) Start(ctx context.Context) error {
 	ctx = c.ctx
 	return c.startQueue.Do(ctx, func() error {
+		c.refreshDestination(ctx)
 		if c.op.ServiceMode {
 			c.mu.Lock()
 			blocked := len(c.failureTimes) >= 5 || c.now() < c.retryAt || c.powerSuspended

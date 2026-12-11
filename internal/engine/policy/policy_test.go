@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"net/netip"
 	"testing"
 
 	"github.com/kekawia/net-switch/internal/engine/platform"
@@ -150,5 +151,19 @@ func TestVPNAndProxyMainLineBlockWhenDown(t *testing.T) {
 	}
 	if d, err := pp.Decide(platform.Owner{AppID: "updater"}, 5000, false, 1); err != nil || d.Line != "cable" {
 		t.Fatalf("pinned app on cable with blocked proxy main: got (%+v, %v)", d, err)
+	}
+}
+
+func TestDestinationOverride(t *testing.T) {
+	c := Config{Lines: []platform.Line{{ID: "cable"}, {ID: "wifi"}}, AppLines: map[string]string{"game": "cable"}, Destination: &platform.DestinationRule{App: "game", Line: "wifi", Addresses: []netip.Addr{netip.MustParseAddr("198.51.100.1")}}}
+	p, err := Compile(Revision{N: 1, Hash: Hash(c), Config: c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ app, ip, want string }{{"game", "198.51.100.1", "wifi"}, {"game", "198.51.100.2", "cable"}, {"other", "198.51.100.1", "cable"}} {
+		d, _, err := p.DecideWith(platform.Owner{AppID: tc.app}, 12345, false, netip.MustParseAddr(tc.ip), 1, nil)
+		if err != nil || d.Line != tc.want {
+			t.Fatalf("%+v: %+v %v", tc, d, err)
+		}
 	}
 }

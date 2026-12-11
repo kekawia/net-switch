@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/bits"
 	"net/netip"
+	"slices"
 
 	"github.com/kekawia/net-switch/internal/engine/flowapi"
 	"github.com/kekawia/net-switch/internal/engine/platform"
@@ -21,14 +22,15 @@ var ErrBlocked = errors.New("app is pinned to a blocked line")
 var ErrIPv6 = errors.New("IPv6 is disabled")
 
 type Config struct {
-	Lines       []platform.Line   `json:"lines"`
-	AppLines    map[string]string `json:"appLines"`
-	Combine     bool              `json:"combine"`
-	AutoBalance bool              `json:"autoBalance,omitempty"`
-	Shares      map[string]uint64 `json:"shares"`
-	Lanes       map[string]string `json:"lanes"`
-	Blocked     []string          `json:"blocked"`
-	IPv6        bool              `json:"ipv6"`
+	Lines       []platform.Line           `json:"lines"`
+	Destination *platform.DestinationRule `json:"destination,omitempty"`
+	AppLines    map[string]string         `json:"appLines"`
+	Combine     bool                      `json:"combine"`
+	AutoBalance bool                      `json:"autoBalance,omitempty"`
+	Shares      map[string]uint64         `json:"shares"`
+	Lanes       map[string]string         `json:"lanes"`
+	Blocked     []string                  `json:"blocked"`
+	IPv6        bool                      `json:"ipv6"`
 }
 type Revision struct {
 	N      uint64 `json:"n"`
@@ -165,18 +167,21 @@ func (p *Policy) ShareTargets() []ShareTarget {
 }
 
 func (p *Policy) Decide(owner platform.Owner, sourcePort uint16, ipv6 bool, k uint64) (flowapi.Decision, error) {
-	d, _, err := p.DecideWith(owner, sourcePort, ipv6, k, nil)
+	d, _, err := p.DecideWith(owner, sourcePort, ipv6, netip.Addr{}, k, nil)
 	return d, err
 }
 
 // DecideWith evaluates the policy identically to Decide, delegating unpinned
 // AutoBalance selection to pick when non-nil and returning whether the flow
 // was admitted through combining (as opposed to an explicit pin or fallback).
-func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, k uint64, pick func([]ShareTarget, uint64) (ShareTarget, bool)) (flowapi.Decision, bool, error) {
+func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, destination netip.Addr, k uint64, pick func([]ShareTarget, uint64) (ShareTarget, bool)) (flowapi.Decision, bool, error) {
 	if ipv6 && !p.config.IPv6 {
 		return flowapi.Decision{}, false, ErrIPv6
 	}
 	lane := p.config.AppLines[owner.AppID]
+	if rule := p.config.Destination; rule != nil && !owner.Ambiguous && rule.App == owner.AppID && slices.Contains(rule.Addresses, destination.Unmap()) {
+		lane = rule.Line
+	}
 	if lane != "" && p.blocked[lane] {
 		return flowapi.Decision{}, false, ErrBlocked
 	}

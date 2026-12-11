@@ -61,6 +61,7 @@ func (c *Core) Poll(ctx context.Context) error {
 	if s.Status != "on" {
 		return nil
 	}
+	c.refreshDestination(ctx)
 	// Routing decisions never wait for the statistics endpoint. Closure intents
 	// carry the acknowledged apply point, so reads after it cannot close new flows.
 	policyErr := c.laneQueue.Do(ctx, func() error { return c.closeExhausted(ctx, nil, gen) })

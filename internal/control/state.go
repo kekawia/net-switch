@@ -366,6 +366,9 @@ func (c *Core) State() map[string]any {
 			"changed":           map[string]any{"cableDefault": metricChanged, "keepBoth": policyChanged},
 		},
 	}
+	if rule := c.values["destination"]; rule != nil {
+		state["settings"].(map[string]any)["destination"] = rule
+	}
 	if c.usageIssue != "" {
 		state["usageError"] = c.usageIssue
 	}

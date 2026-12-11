@@ -95,6 +95,13 @@ func NativeRevision(r Revision, rules apppath.Rules) (policy.Revision, error) {
 			config.AppLines[id] = pin.LineID
 		}
 	}
+	if rule := p.Destination; rule != nil && known[rule.Line] {
+		if id, ok := pinIdentity(rule.App, rules); ok {
+			copy := *rule
+			copy.App = id
+			config.Destination = &copy
+		}
+	}
 	blocked := map[string]bool{}
 	for _, id := range p.Blocked {
 		if known[id] && !blocked[id] {

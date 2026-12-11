@@ -343,7 +343,7 @@ func (f *ticket) Resolve(owner platform.Owner) (flowapi.Decision, error) {
 	if len(owner.Path) > 1024 || len(owner.AppID) > 512 || len(owner.Generation) > 256 {
 		return flowapi.Decision{}, errors.New("owner identity too long")
 	}
-	d, combined, err := t.policy.DecideWith(owner, f.record.Source.Port(), f.record.Destination.Addr().Is6(), t.k.Load()+1, func(targets []policy.ShareTarget, k uint64) (policy.ShareTarget, bool) {
+	d, combined, err := t.policy.DecideWith(owner, f.record.Source.Port(), f.record.Destination.Addr().Is6(), f.record.Destination.Addr(), t.k.Load()+1, func(targets []policy.ShareTarget, k uint64) (policy.ShareTarget, bool) {
 		return t.balancer.pickLocked(targets, k, t.now())
 	})
 	if err != nil {
