@@ -503,9 +503,11 @@ jobs:
       matrix:
         # A pull request splits each runner's steps into parts of 2 to 5
         # minutes (measured on #187) instead of 12.5 in one job: checks,
-        # replay, race and repeats; each step runs in exactly one part, and
-        # ARM64 has no race steps. Other runs keep one job per runner.
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"Windows x64","runner":"windows-latest","part":"checks"},{"name":"Windows x64","runner":"windows-latest","part":"replay"},{"name":"Windows x64","runner":"windows-latest","part":"race"},{"name":"Windows x64","runner":"windows-latest","part":"repeats"},{"name":"Windows ARM64","runner":"windows-11-arm","part":"checks"},{"name":"Windows ARM64","runner":"windows-11-arm","part":"replay"},{"name":"Windows ARM64","runner":"windows-11-arm","part":"repeats"}]' || '[{"name":"Windows x64","runner":"windows-latest","part":"all"},{"name":"Windows ARM64","runner":"windows-11-arm","part":"all"}]') }}
+        # replay, race and repeats; each step runs in exactly one part. Other
+        # runs keep one job per runner and add Windows ARM64: in 109 pull
+        # request runs (2026-11-11 to 12-11) it never failed without x64, and
+        # the x64 checks part still vets and builds every tree for arm64.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"Windows x64","runner":"windows-latest","part":"checks"},{"name":"Windows x64","runner":"windows-latest","part":"replay"},{"name":"Windows x64","runner":"windows-latest","part":"race"},{"name":"Windows x64","runner":"windows-latest","part":"repeats"}]' || '[{"name":"Windows x64","runner":"windows-latest","part":"all"},{"name":"Windows ARM64","runner":"windows-11-arm","part":"all"}]') }}
     env: &go1-env
       GOTOOLCHAIN: local
       NETSWITCH_CHILD_CI: '1'
@@ -601,6 +603,17 @@ jobs:
       - name: Build the 1.0 trees
         if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
         run: go build ./internal/... ./cmd/... ./tests/...
+      # Pull requests run no ARM64 runner, so the x64 runners compile and vet
+      # every tree for arm64 too: code that doesn't build there still fails
+      # before it merges. About 90 seconds with nothing compiled yet.
+      - name: Vet and build the 1.0 trees for arm64
+        if: ${{ (matrix.name == 'Windows x64' || matrix.name == 'Linux x64') && (matrix.part == 'all' || matrix.part == 'checks') }}
+        shell: bash
+        env:
+          GOARCH: arm64
+        run: |
+          go vet ./internal/... ./cmd/... ./tests/...
+          go build ./internal/... ./cmd/... ./tests/...
       - name: Install pinned govulncheck
         if: ${{ matrix.part == 'all' || matrix.part == 'checks' }}
         run: go install -mod=mod golang.org/x/vuln/cmd/govulncheck@v1.9.0
@@ -695,9 +708,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests run Linux x64 (Go 1.0 / Windows ARM64 already builds,
-        # vets and tests arm64), split into the same parts as Windows;
-        # merges to main, the nightly and manual runs add Linux ARM64.
+        # Pull requests run Linux x64, split into the same parts as Windows
+        # (its checks part vets and builds for arm64); merges to main, the
+        # nightly and manual runs add Linux ARM64.
         include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"Linux x64","runner":"ubuntu-24.04","part":"checks"},{"name":"Linux x64","runner":"ubuntu-24.04","part":"replay"},{"name":"Linux x64","runner":"ubuntu-24.04","part":"race"},{"name":"Linux x64","runner":"ubuntu-24.04","part":"repeats"}]' || '[{"name":"Linux x64","runner":"ubuntu-24.04","part":"all"},{"name":"Linux ARM64","runner":"ubuntu-24.04-arm","part":"all"}]') }}
     env: *go1-env
     steps: *go1-steps

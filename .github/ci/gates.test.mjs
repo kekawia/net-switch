@@ -310,7 +310,7 @@ test('pull requests test x64; merges to main, the nightly and manual runs add AR
   const runners = (file, id, event) => matrixFor(file, id, event).map(entry => entry.runner);
   // Lifecycle and native services run on a pull request only when it changes
   // the suite itself; there too, x64 only.
-  const jobs = [['ci', 'windows-acceptance'], ['ci', 'testisp'], ['ci', 'go1-linux'],
+  const jobs = [['ci', 'windows-acceptance'], ['ci', 'testisp'], ['ci', 'go1-windows'], ['ci', 'go1-linux'], ['control', 'windows'],
     ['linux-acceptance', 'linux'], ['lifecycle', 'services'], ['native-service-contracts', 'services']];
   for (const [file, id] of jobs) {
     const pr = runners(file, id, 'pull_request');
@@ -320,10 +320,28 @@ test('pull requests test x64; merges to main, the nightly and manual runs add AR
       assert.ok(all.some(arm) && pr.every(runner => all.includes(runner)), `${file} ${id} on ${event}: ${all}`);
     }
   }
-  // Go 1.0 / Windows ARM64 stays on pull requests: it builds, vets and tests
-  // arm64 for every change, the one ARM64 job a pull request keeps.
-  for (const event of ['pull_request', 'push']) {
-    assert.deepEqual([...new Set(runners('ci', 'go1-windows', event))].sort(), ['windows-11-arm', 'windows-latest'], event);
+  // Every workflow that leaves arm64 to main also runs every night.
+  for (const file of new Set(jobs.map(([file]) => file))) {
+    assert.match(readFileSync(new URL(`../workflows/${file}.yml`, import.meta.url), 'utf8').replace(/\r\n/g, '\n'), /^ {2}schedule:\n {4}- cron: '41 22 \* \* \*'$/m, file);
+  }
+});
+
+// With no ARM64 runner on a pull request, the x64 Go jobs' checks part
+// compiles and vets every tree for arm64, on Windows and on Linux.
+test('a pull request still vets and builds the Go trees for arm64', () => {
+  const steps = new Proxy({}, { get: () => ({ outcome: 'success', conclusion: 'success' }) });
+  for (const id of ['go1-windows', 'go1-linux']) {
+    const job = workflow('ci').jobs.get(id);
+    const step = job.steps.find(candidate => candidate.keys.name?.inline === 'Vet and build the 1.0 trees for arm64');
+    assert.ok(step, id);
+    assert.match(step.text, /^ {10}GOARCH: arm64$/m, id);
+    assert.equal(step.keys.shell?.inline, 'bash', `${id}: bash stops at the first failing command`);
+    assert.deepEqual(step.run.trim().split('\n').map(line => line.trim()), ['go vet ./internal/... ./cmd/... ./tests/...', 'go build ./internal/... ./cmd/... ./tests/...'], id);
+    const parts = matrixFor('ci', id, 'pull_request').filter(entry => truthy(evaluate(step.if, {
+      matrix: entry, runner: { os: runnerOS(entry.runner) }, github: { event_name: 'pull_request' }, inputs: {}, steps, strategy: {}, env: {},
+      functions: { always: () => true, success: () => true, failure: () => false, cancelled: () => false },
+    })));
+    assert.equal(parts.length, 1, `${id}: runs in exactly one pull request part`);
   }
 });
 

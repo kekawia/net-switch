@@ -6,6 +6,10 @@ on:
   # The ci:full label is read on the PR's next push. Label changes don't start
   # a run: they would share the PR's concurrency group and cancel its run.
   pull_request:
+  # Every night too, with the other nightly suites: it tests arm64, which pull
+  # requests leave out.
+  schedule:
+    - cron: '41 22 * * *'
   workflow_dispatch:
 
 permissions:
@@ -66,13 +70,11 @@ jobs:
       fail-fast: false
       max-parallel: 10
       matrix:
-        runner: [windows-latest, windows-11-arm]
-        control: [go]
-        include:
-          - runner: windows-latest
-            arch: x64
-          - runner: windows-11-arm
-            arch: arm64
+        # Pull requests run x64; merges to main, the nightly and manual runs
+        # add arm64, which never failed in 131 pull request runs (2026-11-11
+        # to 12-11). One list: an include entry for a runner the axis lacks
+        # would add that runner back as a job of its own.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"runner":"windows-latest","arch":"x64","control":"go"}]' || '[{"runner":"windows-latest","arch":"x64","control":"go"},{"runner":"windows-11-arm","arch":"arm64","control":"go"}]') }}
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: '2'
