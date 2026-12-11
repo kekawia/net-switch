@@ -180,17 +180,42 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A pull request installs the package files main downloaded, instead of
+      # fetching them from the Ubuntu mirror, which took 4 to 10 minutes in 3
+      # of 85 runs (12-11). apt checks each file against the signed package
+      # index before using it and downloads whatever is missing or newer.
+      # Main downloads afresh and saves once a day, so nothing stale piles up.
+      - name: Name today's package files
+        id: debs-day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: debs
+        with:
+          path: ${{ runner.temp }}/apt-debs
+          key: apt-debs-v1-${{ matrix.runner }}-${{ steps.debs-day.outputs.day }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('apt-debs-v1-{0}-', matrix.runner) || '' }}
       # squashfs-tools: `snap pack` builds the test snap with it.
       # policy-rc.d keeps postinst scripts (danted, squid) from starting host daemons.
       - name: Install test tools
         run: |
           sudo apt-get update -q
+          if compgen -G "$RUNNER_TEMP/apt-debs/*.deb" > /dev/null; then
+            sudo cp "$RUNNER_TEMP"/apt-debs/*.deb /var/cache/apt/archives/
+          fi
           printf '#!/bin/sh\nexit 101\n' | sudo install -m 0755 /dev/stdin /usr/sbin/policy-rc.d
           trap 'sudo rm -f /usr/sbin/policy-rc.d' EXIT
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
             jq nftables iproute2 flatpak fuse3 squashfs-tools \
             dante-server microsocks squid-openssl wireguard-tools gcc make libc6-dev
           sudo rm -f /usr/sbin/policy-rc.d
+          # compgen finds nothing with exit 1, which pipefail would turn into a failure.
+          kept=$(compgen -G '/var/cache/apt/archives/*.deb' | wc -l || true)
+          restored=$(compgen -G "$RUNNER_TEMP/apt-debs/*.deb" | wc -l || true)
+          echo "apt holds $kept package files; main's cache brought $restored"
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]] && [[ "$GITHUB_REF" == refs/heads/main ]] && [[ "$kept" -gt 0 ]]; then
+            mkdir -p "$RUNNER_TEMP/apt-debs"
+            cp /var/cache/apt/archives/*.deb "$RUNNER_TEMP/apt-debs/"
+          fi
           # Ubuntu 26.04 ships default AppArmor profiles for wg and wg-quick
           # that omit capability dac_read_search on wg and capability net_admin
           # plus read access on src_valid_mark in wg-quick//sysctl, breaking
@@ -205,6 +230,11 @@ jobs:
               fi
             fi
           done
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.debs.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/apt-debs
+          key: apt-debs-v1-${{ matrix.runner }}-${{ steps.debs-day.outputs.day }}
       - name: Read the pinned snap revisions
         id: snaps
         run: |
