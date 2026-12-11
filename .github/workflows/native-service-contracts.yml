@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       runner:
-        description: 'One runner for focused diagnostics; PRs use Windows x64, Windows ARM64 and Ubuntu 24.04, main and the nightly run all five'
+        description: 'One runner for focused diagnostics; PRs use Windows x64 and Ubuntu 24.04, main and the nightly run all five'
         type: choice
         options: [all, windows-latest, windows-11-arm, ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04]
         default: all
@@ -51,7 +51,7 @@ jobs:
       # two, where the fifth waited 34 minutes on #161.
       max-parallel: 3
       matrix:
-        runner: ${{ fromJSON(inputs.runner && inputs.runner != 'all' && format('["{0}"]', inputs.runner) || github.event_name == 'pull_request' && '["windows-latest","windows-11-arm","ubuntu-24.04"]' || '["windows-latest","windows-11-arm","ubuntu-24.04","ubuntu-24.04-arm","ubuntu-26.04"]') }}
+        runner: ${{ fromJSON(inputs.runner && inputs.runner != 'all' && format('["{0}"]', inputs.runner) || github.event_name == 'pull_request' && '["windows-latest","ubuntu-24.04"]' || '["windows-latest","windows-11-arm","ubuntu-24.04","ubuntu-24.04-arm","ubuntu-26.04"]') }}
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: '2'

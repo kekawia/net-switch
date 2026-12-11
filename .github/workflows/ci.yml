@@ -270,11 +270,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            runner: windows-latest
-          - arch: ARM64
-            runner: windows-11-arm
+        # Pull requests run x64; merges to main, the nightly and manual runs
+        # add ARM64, which took 21.6 of a pull request's 23.5 minutes.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"arch":"x64","runner":"windows-latest"}]' || '[{"arch":"x64","runner":"windows-latest"},{"arch":"ARM64","runner":"windows-11-arm"}]') }}
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: '2'
@@ -416,11 +414,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            runner: windows-latest
-          - arch: ARM64
-            runner: windows-11-arm
+        # Pull requests run x64; merges to main, the nightly and manual runs
+        # add ARM64.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"arch":"x64","runner":"windows-latest"}]' || '[{"arch":"x64","runner":"windows-latest"},{"arch":"ARM64","runner":"windows-11-arm"}]') }}
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: '2'
@@ -649,11 +645,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Linux x64
-            runner: ubuntu-24.04
-          - name: Linux ARM64
-            runner: ubuntu-24.04-arm
+        # Pull requests run Linux x64 (Go 1.0 / Windows ARM64 already builds,
+        # vets and tests arm64); merges to main, the nightly and manual runs
+        # add Linux ARM64.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"Linux x64","runner":"ubuntu-24.04"}]' || '[{"name":"Linux x64","runner":"ubuntu-24.04"},{"name":"Linux ARM64","runner":"ubuntu-24.04-arm"}]') }}
     env: *go1-env
     steps: *go1-steps
 
@@ -932,11 +927,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            runner: windows-latest
-          - arch: arm64
-            runner: windows-11-arm
+        # Pull requests run x64; merges to main, the nightly and manual runs
+        # add ARM64.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"arch":"x64","runner":"windows-latest"}]' || '[{"arch":"x64","runner":"windows-latest"},{"arch":"arm64","runner":"windows-11-arm"}]') }}
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: '4'
@@ -1181,9 +1174,10 @@ jobs:
           name: installer-logs-x64
           path: dist/installer-logs-x64
 
+  # ARM64: on merges to main, the nightly and manual runs, never on a pull
+  # request, so it waits for no changed-files check.
   installer-arm64:
-    needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.installer != 'false') }}
+    if: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) }}
     name: Installer smoke test (ARM64)
     runs-on: windows-11-arm
     timeout-minutes: 90
@@ -1221,9 +1215,10 @@ jobs:
           name: installer-logs-arm64
           path: dist/installer-logs-arm64
 
+  # ARM64: on merges to main, the nightly and manual runs, never on a pull
+  # request, so it waits for no changed-files check.
   arm64:
-    needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.node != 'false') }}
+    if: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) }}
     name: Windows ARM64 / tests and installer
     runs-on: windows-11-arm
     timeout-minutes: 30

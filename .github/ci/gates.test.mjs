@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { groups } from './changes.mjs';
-import { jobRuns, readWorkflow } from './workflows.mjs';
+import { evaluate, jobRuns, readWorkflow } from './workflows.mjs';
 
 const workflow = name => readWorkflow(readFileSync(new URL(`../workflows/${name}.yml`, import.meta.url), 'utf8'));
 
@@ -20,11 +20,13 @@ test('Control matrix runs the native Go control service on both architectures', 
 // depend on the classifier.
 // manual: jobs a workflow_dispatch input selects and nothing else starts, so
 // they depend on no changed file and wait for no classifier.
+// main: ARM64 jobs that pull requests leave to merges to main, the nightly and
+// manual runs (pull requests test x64), so they wait for no classifier.
 const expected = {
   ci: {
     'windows-acceptance': 'legacy_windows', testisp: 'testisp',
     'go1-windows': 'go_windows', 'go1-linux': 'go_linux', wintun: 'wintun', linux: 'node',
-    'linux-helper': 'helper', 'test-node-22': 'node', 'test-node-24': 'node', installer: 'installer', 'installer-arm64': 'installer', arm64: 'node',
+    'linux-helper': 'helper', 'test-node-22': 'node', 'test-node-24': 'node', installer: 'installer', 'installer-arm64': 'main', arm64: 'main',
     'control-security': 'investigation', 'testisp-reproduction': 'investigation', 'golist-oracle': 'oracle', 'drift-self-tests': 'oracle',
     'wintun-integrity': 'investigation', 'wintun-payload-pilot': 'investigation', 'wintun-boundaries': 'investigation',
   },
@@ -45,12 +47,14 @@ const acceptanceInputs = [
 // main pushes run everything; a manual CI run starts only the investigation
 // unless regular_jobs is set (Control and Acceptance have no other purpose
 // for a manual run); a PR job runs unless the classifier succeeded and said
-// false for its group; nothing starts in a cancelled run.
+// false for its group, and never if it is an ARM64-only job; nothing starts
+// in a cancelled run.
 function shouldRun(file, group, s) {
   if (s.cancelled) return false;
   // Every push and pull request, whatever the classifier did; manual runs
   // only with the regular jobs.
   if (group === 'oracle') return s.event !== 'workflow_dispatch' || s.inputs.regular_jobs;
+  if (group === 'main') return s.event !== 'pull_request' && (s.event !== 'workflow_dispatch' || s.inputs.regular_jobs);
   if (group === 'investigation') {
     // Either option replaces the default TestISP investigation.
     if (s.event !== 'workflow_dispatch') return false;
@@ -137,7 +141,7 @@ function checkGates(file, { jobs }) {
   assert.deepEqual([...jobs.keys()].filter(id => id !== 'changes').sort(), Object.keys(expected[file]).sort());
   for (const [id, group] of Object.entries(expected[file])) {
     const job = jobs.get(id);
-    if (group === 'oracle') {
+    if (group === 'oracle' || group === 'main') {
       assert.deepEqual(job.needs, [], id);
       assert.doesNotMatch(job.if ?? '', /needs\./, id);
     } else if (group === 'manual') {
@@ -200,6 +204,39 @@ test('required checks keep their exact names on plain jobs', () => {
   assert.deepEqual(steps('test-node-22'), steps('test-node-24'));
   assert.match(jobs.get('test-node-22').steps[1].text, /node-version: '22'/);
   assert.match(jobs.get('test-node-24').steps[1].text, /node-version: '24'/);
+});
+
+test('pull requests test x64; merges to main, the nightly and manual runs add ARM64', () => {
+  const functions = { fromJSON: text => JSON.parse(text), format: (text, ...args) => text.replace(/\{(\d+)\}/g, (_, index) => args[Number(index)]) };
+  const runners = (strategy, event) => {
+    const [, axis, expression] = /^\s+(include|runner): \$\{\{\s*(fromJSON\(.*\))\s*\}\}$/m.exec(strategy);
+    const list = evaluate(expression, { github: { event_name: event }, inputs: {}, functions });
+    return axis === 'include' ? list.map(entry => entry.runner) : list;
+  };
+  const arm = runner => /arm/.test(runner);
+  const jobs = [['ci', 'windows-acceptance'], ['ci', 'testisp'], ['ci', 'go1-linux'], ['ci', 'wintun'],
+    ['linux-acceptance', 'linux'], ['lifecycle', 'services'], ['native-service-contracts', 'services']];
+  // The job's own text: readWorkflow refuses native-service-contracts.yml's
+  // reusable-workflow job, and the list is one line either way.
+  const jobText = (file, id) => {
+    const text = readFileSync(new URL(`../workflows/${file}.yml`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const start = text.indexOf(`\n  ${id}:\n`);
+    assert.ok(start >= 0, `${file} has no job ${id}`);
+    const end = text.slice(start + 1).search(/\n {2}[\w-]+:\n/);
+    return end < 0 ? text.slice(start) : text.slice(start, start + 1 + end);
+  };
+  for (const [file, id] of jobs) {
+    const strategy = jobText(file, id);
+    const pr = runners(strategy, 'pull_request');
+    assert.ok(pr.length > 0 && !pr.some(arm), `${file} ${id} on a pull request: ${pr}`);
+    for (const event of ['push', 'schedule', 'workflow_dispatch']) {
+      const all = runners(strategy, event);
+      assert.ok(all.some(arm) && pr.every(runner => all.includes(runner)), `${file} ${id} on ${event}: ${all}`);
+    }
+  }
+  // Go 1.0 / Windows ARM64 stays on pull requests: it builds, vets and tests
+  // arm64 for every change, the one ARM64 job a pull request keeps.
+  assert.deepEqual(workflow('ci').jobs.get('go1-windows').matrix.map(entry => entry.runner).sort(), ['windows-11-arm', 'windows-latest']);
 });
 
 test('the gate scenarios actually ran', () => {

@@ -33,10 +33,10 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 4
-      # A pull request runs Windows x64, Windows ARM64 and Linux x64; main and
-      # the nightly run add Linux ARM64 and Ubuntu 26.04.
+      # A pull request runs Windows x64 and Linux x64; merges to main, the
+      # nightly and manual runs add Windows ARM64, Linux ARM64 and Ubuntu 26.04.
       matrix:
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"runner":"windows-latest","os":"Windows","arch":"x64"},{"runner":"windows-11-arm","os":"Windows","arch":"ARM64"},{"runner":"ubuntu-24.04","os":"Linux","arch":"x64"}]' || '[{"runner":"windows-latest","os":"Windows","arch":"x64"},{"runner":"windows-11-arm","os":"Windows","arch":"ARM64"},{"runner":"ubuntu-24.04","os":"Linux","arch":"x64"},{"runner":"ubuntu-24.04-arm","os":"Linux","arch":"ARM64"},{"runner":"ubuntu-26.04","os":"Linux","arch":"x64","variant":" (Ubuntu 26.04)"}]') }}
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"runner":"windows-latest","os":"Windows","arch":"x64"},{"runner":"ubuntu-24.04","os":"Linux","arch":"x64"}]' || '[{"runner":"windows-latest","os":"Windows","arch":"x64"},{"runner":"windows-11-arm","os":"Windows","arch":"ARM64"},{"runner":"ubuntu-24.04","os":"Linux","arch":"x64"},{"runner":"ubuntu-24.04-arm","os":"Linux","arch":"ARM64"},{"runner":"ubuntu-26.04","os":"Linux","arch":"x64","variant":" (Ubuntu 26.04)"}]') }}
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: '2'

@@ -110,6 +110,7 @@ export function readWorkflow(text) {
       runsOn: fields['runs-on']?.inline,
       matrix: matrixEntries(fields['runs-on']?.inline, strategy),
       hasStrategy: Boolean(fields.strategy),
+      strategy,
       outputs: fields.outputs ? Object.fromEntries(blocks(fields.outputs.lines, 6).map(entry => [entry.key, entry.inline])) : {},
       env: fields.env ? Object.fromEntries(blocks(fields.env.lines, 6).map(entry => [entry.key, entry.inline])) : {},
       workingDirectory: runKeys['working-directory'],
@@ -145,6 +146,23 @@ function matrixEntries(runsOn, strategy) {
       const parsed = JSON.parse(array);
       if (!Array.isArray(parsed) || !parsed.every(name => typeof name === 'string')) throw new Error(`Unsupported runner list: ${array}`);
       runners = runners.concat(parsed);
+    }
+  }
+  // An include list chosen by an expression, like fromJSON(github.event_name
+  // == 'pull_request' && '[{...}]' || '[{...},{...}]'): every entry of every
+  // literal list, so the guard sees each runner the job may use.
+  const computedInclude = /^\s+include: \$\{\{\s*fromJSON\((.*)\)\s*\}\}$/m.exec(strategy);
+  if (computedInclude) {
+    const seen = new Set();
+    for (const [, array] of computedInclude[1].matchAll(/'(\[[^']*\])'/g)) {
+      const parsed = JSON.parse(array);
+      if (!Array.isArray(parsed) || !parsed.every(entry => entry && typeof entry === 'object' && typeof entry.runner === 'string')) throw new Error(`Unsupported include list: ${array}`);
+      for (const entry of parsed) {
+        const key = JSON.stringify(entry);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        include.push(Object.fromEntries(Object.entries(entry).map(([name, value]) => [name, String(value)])));
+      }
     }
   }
   const entries = include.filter(entry => entry.runner && !runners.includes(entry.runner));
