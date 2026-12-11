@@ -2,6 +2,11 @@ name: Linux packages
 on:
   pull_request:
     paths: ['packaging/linux/**','scripts/build-linux-packages.sh','scripts/linux-aur.sh','scripts/sign-linux-repo.sh','scripts/package-*.sh','scripts/engine-notices.mjs','tests/lifecycle/**','tests/linux/**','internal/**','cmd/**','ui/**','assets.go','package.json','go.mod','go.sum','vendor/**','third_party/**','LICENSE','licenses/**','THIRD_PARTY_NOTICES.md','docs/user-guide.md','.github/workflows/linux-packages.yml','.github/workflows/release.yml']
+  # On main only when the disk images can change, to store them for pull
+  # requests (the smoke job below).
+  push:
+    branches: [main]
+    paths: ['scripts/package-guest.sh','.github/workflows/linux-packages.yml']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -97,7 +102,12 @@ jobs:
         with:
           name: linux-packages
           path: dist/linux
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      # The Fedora and Arch disk images are about 550 MB each. Only main
+      # stores them, which every pull request can read: when each pull
+      # request stored its own copy, 17 copies (9.4 GB) filled the
+      # repository's 10 GB and pushed main's other caches out.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: guest-image
         if: matrix.family != 'deb'
         with:
           path: ${{ runner.temp }}/netswitch-package-images
@@ -111,3 +121,8 @@ jobs:
           else
             bash scripts/package-guest.sh "$FAMILY" "$PWD/dist/linux"
           fi
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.family != 'deb' && github.ref == 'refs/heads/main' && steps.guest-image.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/netswitch-package-images
+          key: package-guest-${{ matrix.family }}-${{ hashFiles('scripts/package-guest.sh') }}
