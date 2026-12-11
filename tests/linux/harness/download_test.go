@@ -14,7 +14,16 @@ import (
 	"time"
 )
 
+// quickRetries keeps the retry schedule but makes each wait a millisecond:
+// these tests used to sleep 45 seconds between attempts on every CI run.
+func quickRetries(t *testing.T) {
+	saved := retryStep
+	retryStep = time.Millisecond
+	t.Cleanup(func() { retryStep = saved })
+}
+
 func TestDownloadRetriesRejectedBody(t *testing.T) {
+	quickRetries(t)
 	good := []byte("the verified tool archive")
 	sum := sha256.Sum256(good)
 	for _, kind := range []string{"valid", "hash", "size", "interrupted"} {
@@ -57,6 +66,7 @@ func TestDownloadRetriesRejectedBody(t *testing.T) {
 }
 
 func TestDownloadRejectsPersistentBody(t *testing.T) {
+	quickRetries(t)
 	good := []byte("the verified tool archive")
 	sum := sha256.Sum256(good)
 	bad := bytes.Clone(good)

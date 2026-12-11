@@ -8,6 +8,20 @@ import (
 	"github.com/kekawia/net-switch/tests/linux/harness"
 )
 
+// A time for a case that no longer exists would only skew the split, but it
+// means the table has gone stale: refresh it.
+func TestCaseSecondsNameRealCases(t *testing.T) {
+	ids := map[string]bool{}
+	for _, c := range Cases(Config{}) {
+		ids[c.ID] = true
+	}
+	for id := range CaseSeconds {
+		if !ids[id] {
+			t.Errorf("CaseSeconds has %s, which is no case", id)
+		}
+	}
+}
+
 func TestReleaseCatalogueHasNoBlockersOrPendingGates(t *testing.T) {
 	formerlyDeferred := map[string]bool{
 		"overload.udp-sessions-per-app":      false,

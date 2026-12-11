@@ -168,9 +168,20 @@ function matrixEntries(runsOn, strategy) {
   const entries = include.filter(entry => entry.runner && !runners.includes(entry.runner));
   for (const runner of runners) entries.push({ ...include.find(entry => entry.runner === runner), runner });
   if (!entries.length) throw new Error(`No runners found for matrix job: ${strategy}`);
-  const axes = [...strategy.matchAll(/^ {8}([\w-]+): (\[.*\])$/gm)]
-    .filter(([, name]) => name !== 'runner')
+  // Other axes, literal or chosen by an expression like fromJSON(github.
+  // event_name == 'pull_request' && '["1/4","2/4"]' || '["all"]'): every
+  // value either list may give.
+  const literalAxes = [...strategy.matchAll(/^ {8}([\w-]+): (\[.*\])$/gm)]
     .map(([, name, values]) => [name, flowList(values)]);
+  const computedAxes = [...strategy.matchAll(/^ {8}([\w-]+): \$\{\{\s*fromJSON\((.*)\)\s*\}\}$/gm)]
+    .map(([, name, expression]) => [name, [...new Set([...expression.matchAll(/'(\[[^']*\])'/g)]
+      .filter(([, array]) => !array.includes('{'))
+      .flatMap(([, array]) => {
+        const parsed = JSON.parse(array);
+        if (!Array.isArray(parsed) || !parsed.every(value => ['string', 'number'].includes(typeof value))) throw new Error(`Unsupported ${name} list: ${array}`);
+        return parsed.map(String);
+      }))]]);
+  const axes = [...literalAxes, ...computedAxes].filter(([name]) => name !== 'runner' && name !== 'include');
   return axes.reduce((rows, [name, values]) => rows.flatMap(row => values.map(value => ({ ...row, [name]: value }))), entries);
 }
 

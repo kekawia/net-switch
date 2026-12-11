@@ -151,7 +151,7 @@ jobs:
   linux:
     needs: changes
     if: ${{ !cancelled() && !inputs.release_gate && !inputs.trace_artifact && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.acceptance != 'false') }}
-    name: Linux acceptance / ${{ matrix.runner }}
+    name: Linux acceptance / ${{ matrix.runner }}${{ matrix.part != 'all' && format(' / part {0}', matrix.part) || '' }}
     # Pinned labels: ubuntu-latest moves between releases.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -162,12 +162,22 @@ jobs:
         # A pull request runs Ubuntu 26.04 x64; merges to main, the nightly
         # and manual runs cover all four, ARM64 included.
         runner: ${{ fromJSON(inputs.runner && inputs.runner != 'all' && format('["{0}"]', inputs.runner) || github.event_name == 'pull_request' && '["ubuntu-26.04"]' || '["ubuntu-24.04","ubuntu-26.04","ubuntu-24.04-arm","ubuntu-26.04-arm"]') }}
+        # A pull request splits the cases into four jobs of equal measured
+        # time (nsaccept run --part; each case runs in exactly one): about
+        # 3.5 minutes of cases each instead of 14 in one job. Other runs keep
+        # one job per runner, so main's four runners don't become sixteen.
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["1/4","2/4","3/4","4/4"]' || '["all"]') }}
     env:
       GOTOOLCHAIN: local
       CGO_ENABLED: '0'
     steps:
       - name: Record the job's start for failure evidence
-        run: echo "NSACCEPT_JOB_START=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$GITHUB_ENV"
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          echo "NSACCEPT_JOB_START=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$GITHUB_ENV"
+          # Artifact names allow no slash: part 1/4 uploads as -part-1-of-4.
+          if [[ "$PART" != all ]]; then echo "NSACCEPT_ARTIFACT_PART=-part-${PART%/*}-of-${PART#*/}" >> "$GITHUB_ENV"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -252,13 +262,20 @@ jobs:
         with:
           node-version: ${{ steps.pins.outputs.node_version }}
           package-manager-cache: false
-      - name: Build the harness
-        id: harness
+      # The first part runs the harness's own tests and the kernel interface
+      # tests; every part builds what its cases run.
+      - name: Test the harness
+        if: ${{ matrix.part == 'all' || matrix.part == '1/4' }}
         env:
           GOFLAGS: -mod=vendor
         run: |
           go test -count=1 -v ./tests/linux/harness ./tests/linux/suite
           go test -count=1 -v ./internal/journal
+      - name: Build the harness
+        id: harness
+        env:
+          GOFLAGS: -mod=vendor
+        run: |
           go build -trimpath -o "$RUNNER_TEMP/nsaccept" ./tests/linux/cmd/nsaccept
           "$RUNNER_TEMP/nsaccept" release-gate
           go build -trimpath -o "$RUNNER_TEMP/netswitch-engine" ./cmd/netswitch-engine
@@ -266,6 +283,7 @@ jobs:
           node scripts/engine-notices.mjs "$RUNNER_TEMP/netswitch-engine" --check
           go test -c -o "$RUNNER_TEMP/linux-platform.test" ./internal/engine/linux
       - name: Test Linux kernel interfaces and crash recovery in a private namespace
+        if: ${{ matrix.part == 'all' || matrix.part == '1/4' }}
         env:
           COLD_REPEATS: ${{ github.event_name == 'workflow_dispatch' && inputs.shared_tests && '100' || '20' }}
         run: |
@@ -316,6 +334,7 @@ jobs:
         env:
           RUN_FILTER: ${{ inputs.run }}
           PROFILE: ${{ inputs.profile }}
+          PART: ${{ matrix.part != 'all' && matrix.part || '' }}
         run: >-
           sudo systemd-run --scope --quiet -p Delegate=yes --unit "nsaccept-${{ github.run_id }}-${{ strategy.job-index }}" --
           env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY"
@@ -326,12 +345,13 @@ jobs:
           --build-mode release
           --out "$RUNNER_TEMP/acceptance/release"
           --quic "$RUNNER_TEMP/nsquic"
-          --app-uid "$(id -u)" --app-gid "$(id -g)" --run "$RUN_FILTER"
+          --app-uid "$(id -u)" --app-gid "$(id -g)" --run "$RUN_FILTER" --part "$PART"
       - name: Run fault-injection acceptance against the tagged binary
         if: ${{ !cancelled() && inputs.engine_build != 'release' && steps.harness.outcome == 'success' && steps.quic.outcome == 'success' }}
         env:
           RUN_FILTER: ${{ inputs.run }}
           PROFILE: ${{ inputs.profile }}
+          PART: ${{ matrix.part != 'all' && matrix.part || '' }}
         run: >-
           sudo systemd-run --scope --quiet -p Delegate=yes --unit "nsaccept-faults-${{ github.run_id }}-${{ strategy.job-index }}" --
           env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY"
@@ -342,7 +362,7 @@ jobs:
           --build-mode faults
           --out "$RUNNER_TEMP/acceptance/faults"
           --quic "$RUNNER_TEMP/nsquic"
-          --app-uid "$(id -u)" --app-gid "$(id -g)" --run "$RUN_FILTER"
+          --app-uid "$(id -u)" --app-gid "$(id -g)" --run "$RUN_FILTER" --part "$PART"
       - name: Summarize capacity heap and goroutine profiles
         if: ${{ always() }}
         run: |
@@ -401,7 +421,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-acceptance-${{ matrix.runner }}
+          name: linux-acceptance-${{ matrix.runner }}${{ env.NSACCEPT_ARTIFACT_PART }}
           path: ${{ runner.temp }}/acceptance
           retention-days: 14
           if-no-files-found: error
