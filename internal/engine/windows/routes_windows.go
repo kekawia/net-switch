@@ -63,6 +63,9 @@ type Routes struct {
 	statsTun        atomic.Pointer[wintun.Session]
 	active          atomic.Bool
 	capture         []journal.Fingerprint
+	address6        journal.Fingerprint // the TUN's IPv6 address, live only while systemIPv6
+	address6Live    bool
+	systemIPv6      bool // another adapter has public IPv6 (publicIPv6)
 	vpnRoutes       map[string]journal.Fingerprint
 	permissions     []journal.Creation
 	cancel          context.CancelFunc
@@ -215,11 +218,12 @@ func (r *Routes) openTun(ctx context.Context) (platform.TunDevice, error) {
 			setup = append(setup, journal.Creation{Kind: "dns", Fingerprint: maps.Clone(fp)})
 		}
 	}
-	for _, prefix := range []string{"198.18.0.1/30", "fdfe:dcba:9876::1/126"} {
-		fp := maps.Clone(base)
-		fp["prefix"] = prefix
-		setup = append(setup, journal.Creation{Kind: "address", Fingerprint: fp})
-	}
+	address4 := maps.Clone(base)
+	address4["prefix"] = "198.18.0.1/30"
+	setup = append(setup, journal.Creation{Kind: "address", Fingerprint: address4})
+	r.address6 = maps.Clone(base)
+	r.address6["prefix"] = "fdfe:dcba:9876::1/126"
+	r.address6Live = false
 	layer := journal.Creation{Kind: "wfp-sublayer", Fingerprint: wfpLayerFingerprint(r.Instance)}
 	filters := wfpFilterFingerprints(r.Instance, luid, index)
 	setup = append(setup, layer)
@@ -287,7 +291,53 @@ func (r *Routes) resolve(lines []platform.Line) (bindingTable, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.systemIPv6 = publicIPv6(adapters)
 	return resolveBindings(lines, adapters, r.lines, r.bindings.Load()), nil
+}
+
+// publicIPv6 reports whether an adapter other than Net Switch's own can reach
+// IPv6 on the internet: it is up, has an IPv6 default route and an address
+// that is neither link-local nor unique-local (fc00::/7).
+//
+// The TUN offers IPv6 to apps only then (SYSTEM-DESIGN 5.4 item 7 and 5.5,
+// as on Linux). While it holds an IPv6 address, Windows tells apps IPv6
+// works. With no line able to carry it, the engine refuses every IPv6
+// connection, but Windows retries a refused connect for about 2 s, so apps
+// that try IPv6 first (curl, browsers) waited about 200 ms on each new
+// connection before falling back to IPv4: about 270 ms per connect through
+// Net Switch against 90 ms direct on the owner's PC (2026-12-11). Without the
+// address, IPv6 fails at once and apps go straight to IPv4. While any other
+// adapter has public IPv6, the address stays, so the capture routes keep
+// apps' IPv6 inside Net Switch instead of leaving through that adapter.
+func publicIPv6(adapters []Adapter) bool {
+	for _, a := range adapters {
+		if a.ID == wintun.DefaultGUID || !a.Up || !a.Default6 {
+			continue
+		}
+		for _, addr := range a.Addresses {
+			if addr.Is6() && addr.IsGlobalUnicast() && !addr.IsPrivate() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// syncIPv6AddressLocked gives the TUN its IPv6 address while systemIPv6 holds,
+// and takes it away when it no longer does.
+func (r *Routes) syncIPv6AddressLocked(ctx context.Context) error {
+	if r.session == nil || r.address6 == nil || r.systemIPv6 == r.address6Live {
+		return nil
+	}
+	if r.systemIPv6 {
+		if err := r.session.Create(ctx, "address", r.address6); err != nil {
+			return err
+		}
+	} else if err := r.session.Remove(ctx, "address", r.address6); err != nil {
+		return err
+	}
+	r.address6Live = r.systemIPv6
+	return nil
 }
 
 func resolveBindings(lines []platform.Line, adapters []Adapter, previousLines []platform.Line, previous *bindingTable) bindingTable {
@@ -365,6 +415,9 @@ func (r *Routes) Capture(ctx context.Context) error {
 	capture := make([]journal.Creation, 0, len(r.capture))
 	for _, fp := range r.capture {
 		capture = append(capture, journal.Creation{Kind: "route", Fingerprint: fp})
+	}
+	if err := r.syncIPv6AddressLocked(ctx); err != nil {
+		return err
 	}
 	if err := r.session.CreateBatch(ctx, capture); err != nil {
 		return err
@@ -478,6 +531,9 @@ func (r *Routes) monitor(ctx context.Context, done chan struct{}) {
 			} else {
 				up = err == nil && row.OperStatus == windows.IfOperStatusUp
 			}
+		}
+		if err == nil && up {
+			err = r.syncIPv6AddressLocked(ctx)
 		}
 		if err == nil && up {
 			for _, permission := range r.permissions {
@@ -617,6 +673,7 @@ func (r *Routes) Cleanup(ctx context.Context) (err error) {
 	r.objects.recovering = false
 	if err == nil {
 		r.capture = nil
+		r.address6, r.address6Live = nil, false
 		r.vpnRoutes = map[string]journal.Fingerprint{}
 		r.permissions = nil
 		r.tun = nil
