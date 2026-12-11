@@ -1,12 +1,16 @@
-# Dot-sourced by test-windows-installer.ps1 after its four production-installer
-# cases. Reuses that suite's real TestISP rig, cleanup and diagnostic helpers.
+# Dot-sourced by test-windows-installer.ps1 after its production-installer
+# cases, or alone when its -Cases picks signed-update cases. Reuses that suite's
+# real TestISP rig, cleanup and diagnostic helpers.
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
   throw 'Signed update installation tests require disposable hosted Windows.'
 }
 
 $signedBase = '1.0.10'
 $signedTarget = '1.0.11'
-& (Join-Path $PSScriptRoot 'build-windows-installer.ps1') -Arch $Arch -Version $signedBase -UpdateTestFixture
+# A run of these cases alone built the base already, as the suite's own build.
+if (-not $signedOnly) {
+  & (Join-Path $PSScriptRoot 'build-windows-installer.ps1') -Arch $Arch -Version $signedBase -UpdateTestFixture
+}
 & (Join-Path $PSScriptRoot 'build-windows-installer.ps1') -Arch $Arch -Version $signedTarget -UpdateTestFixture
 $signedSetup = Join-Path $dist "NetSwitch-Setup-$signedBase-$Arch.exe"
 $signedTargetSetup = Join-Path $dist "NetSwitch-Setup-$signedTarget-$Arch.exe"
@@ -14,7 +18,10 @@ $fixtureExe = Join-Path $tempRoot 'update-fixture.exe'
 $fixtureState = Join-Path $tempRoot 'update-source.json'
 $ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $signedPassed = 0
-$signedExpected = 17
+# Ten outcomes (refusals, complete and rolled back with routing off and on, a
+# reboot) and seven updater deaths; pull requests run each set as its own job.
+$signedExpected = switch ($Cases) { 'signed-updates' { 10 } 'updater-deaths' { 7 } default { 17 } }
+$deathPoints = if ($Cases -eq 'signed-updates') { @() } else { @('preparing','stopped','snapshotted','applying','checking','rolling-back','complete') }
 
 $oldFixtureGoEnv = @{}
 $fixtureGoEnv = @{ GOROOT=$goRoot; GOTOOLCHAIN='local'; GOARCH=$goArch; CGO_ENABLED='0'; GOMAXPROCS='2'; GOFLAGS='-mod=vendor -p=2' }
@@ -179,44 +186,46 @@ try {
     return $null
   }
 
-  # Signed metadata refusals must not stop services or even enter an update.
-  $before = Start-SignedBase $false
-  foreach ($mode in @('bad-signature','expired','wrong-arch','downgrade')) {
-    Set-UpdateSourceMode $mode
-    $answer = Invoke-UpdateCtl -Arguments @('update','--request','--version',$signedTarget) -AllowFailure
-    if ($answer.Code -eq 0) { throw "Accepted refused metadata mode $mode" }
-    $after = Read-SignedStatus
-    if ($after.controlPID -ne $before.controlPID -or $after.desktopPID -ne $before.desktopPID -or $null -ne (Read-UpdateJournal)) { throw "Refused $mode changed the running installation." }
-    $signedPassed++; Write-Host "SIGNED UPDATE PASS: reject $mode before service changes"
-  }
-  Set-UpdateSourceMode 'tampered-installer'
-  Invoke-UpdateCtl -Arguments @('update','--request','--version',$signedTarget) | Out-Null
-  $null = Wait-UpdateTerminal 'signature-error'
-  if ((Read-SignedStatus).controlPID -ne $before.controlPID) { throw 'Installer tampering stopped Control.' }
-  $signedPassed++; Write-Host 'SIGNED UPDATE PASS: reject tampered installer before service changes'
-
-  foreach ($routingOn in @($false,$true)) {
-    foreach ($rollback in @($false,$true)) {
-      $before = Start-SignedBase $routingOn
-      if ($rollback) { Write-UpdateFixtureFile 'fault-update-health' 'fail' }
-      Invoke-UpdateCtl -Arguments @('update','--request','--version',$signedTarget) | Out-Null
-      $phase = if ($rollback) { 'rolled-back' } else { 'complete' }
-      $null = Wait-UpdateTerminal $phase
-      $expectedVersion = if ($rollback) { $signedBase } else { $signedTarget }
-      Assert-SignedResult $expectedVersion $routingOn $before.desktopPID
-      $signedPassed++; Write-Host "SIGNED UPDATE PASS: $phase routing=$routingOn with settings and desktop restart"
+  if ($Cases -ne 'updater-deaths') {
+    # Signed metadata refusals must not stop services or even enter an update.
+    $before = Start-SignedBase $false
+    foreach ($mode in @('bad-signature','expired','wrong-arch','downgrade')) {
+      Set-UpdateSourceMode $mode
+      $answer = Invoke-UpdateCtl -Arguments @('update','--request','--version',$signedTarget) -AllowFailure
+      if ($answer.Code -eq 0) { throw "Accepted refused metadata mode $mode" }
+      $after = Read-SignedStatus
+      if ($after.controlPID -ne $before.controlPID -or $after.desktopPID -ne $before.desktopPID -or $null -ne (Read-UpdateJournal)) { throw "Refused $mode changed the running installation." }
+      $signedPassed++; Write-Host "SIGNED UPDATE PASS: reject $mode before service changes"
     }
+    Set-UpdateSourceMode 'tampered-installer'
+    Invoke-UpdateCtl -Arguments @('update','--request','--version',$signedTarget) | Out-Null
+    $null = Wait-UpdateTerminal 'signature-error'
+    if ((Read-SignedStatus).controlPID -ne $before.controlPID) { throw 'Installer tampering stopped Control.' }
+    $signedPassed++; Write-Host 'SIGNED UPDATE PASS: reject tampered installer before service changes'
+
+    foreach ($routingOn in @($false,$true)) {
+      foreach ($rollback in @($false,$true)) {
+        $before = Start-SignedBase $routingOn
+        if ($rollback) { Write-UpdateFixtureFile 'fault-update-health' 'fail' }
+        Invoke-UpdateCtl -Arguments @('update','--request','--version',$signedTarget) | Out-Null
+        $phase = if ($rollback) { 'rolled-back' } else { 'complete' }
+        $null = Wait-UpdateTerminal $phase
+        $expectedVersion = if ($rollback) { $signedBase } else { $signedTarget }
+        Assert-SignedResult $expectedVersion $routingOn $before.desktopPID
+        $signedPassed++; Write-Host "SIGNED UPDATE PASS: $phase routing=$routingOn with settings and desktop restart"
+      }
+    }
+
+    $before = Start-SignedBase $false
+    Write-UpdateFixtureFile 'fault-update-reboot' '1'
+    Invoke-UpdateCtl -Arguments @('update','--request','--version',$signedTarget) | Out-Null
+    $journal = Wait-UpdateTerminal 'reboot-required'
+    if (-not $journal.status.rebootRequired) { throw 'Real Inno 3010 result was lost.' }
+    Assert-SignedResult $signedTarget $false $before.desktopPID
+    $signedPassed++; Write-Host 'SIGNED UPDATE PASS: real Inno reboot exit 3010'
   }
 
-  $before = Start-SignedBase $false
-  Write-UpdateFixtureFile 'fault-update-reboot' '1'
-  Invoke-UpdateCtl -Arguments @('update','--request','--version',$signedTarget) | Out-Null
-  $journal = Wait-UpdateTerminal 'reboot-required'
-  if (-not $journal.status.rebootRequired) { throw 'Real Inno 3010 result was lost.' }
-  Assert-SignedResult $signedTarget $false $before.desktopPID
-  $signedPassed++; Write-Host 'SIGNED UPDATE PASS: real Inno reboot exit 3010'
-
-  foreach ($point in @('preparing','stopped','snapshotted','applying','checking','rolling-back','complete')) {
+  foreach ($point in $deathPoints) {
     $before = Start-SignedBase $false
     if ($point -eq 'rolling-back') { Write-UpdateFixtureFile 'fault-update-health' 'fail' }
     Write-UpdateFixtureFile "fault-update-$point" 'crash'

@@ -1173,14 +1173,20 @@ jobs:
       - *windows-node-tray
       - *windows-node-tests
 
-  installer:
+  # Four migration cases, a fresh install and uninstall, and 17 signed-update
+  # transaction cases: 8.4 minutes in one job on #193. A pull request runs them
+  # as three jobs side by side (scripts/test-windows-installer.ps1 -Cases);
+  # other runs keep one job with every case.
+  installer-cases:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.installer != 'false') }}
-    name: Installer smoke test
-    runs-on: windows-latest
-    # Four migration cases, a fresh install and uninstall, and 17 signed-update
-    # transaction cases.
+    name: Installer smoke test / ${{ matrix.cases }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"runner":"windows-latest","cases":"migration"},{"runner":"windows-latest","cases":"signed-updates"},{"runner":"windows-latest","cases":"updater-deaths"}]' || '[{"runner":"windows-latest","cases":"all"}]') }}
     defaults:
       run:
         shell: pwsh
@@ -1205,14 +1211,29 @@ jobs:
         with:
           artifact: inno
       - name: Run Windows x64 installer, 0.3.x migration, rollback, and uninstall suite
-        run: ./scripts/test-windows-installer.ps1 -Arch x64
+        run: ./scripts/test-windows-installer.ps1 -Arch x64 -Cases ${{ matrix.cases }}
       # A job that hits its time limit is cancelled, not failed: keep its logs too.
       - name: Upload installer diagnostic logs on failure or timeout
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: installer-logs-x64
+          name: installer-logs-x64-${{ matrix.cases }}
           path: dist/installer-logs-x64
+
+  # Ruleset "Protect main" requires this name, which a matrix job can't keep:
+  # it passes when every installer job above passed, fails when one did not,
+  # and is skipped exactly when they were.
+  installer:
+    needs: [changes, installer-cases]
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regular_jobs) && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.installer != 'false') }}
+    name: Installer smoke test
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Every installer case passed
+        env:
+          CASES: ${{ needs.installer-cases.result }}
+        run: test "$CASES" = success
 
   # ARM64: on merges to main, the nightly and manual runs, never on a pull
   # request, so it waits for no changed-files check.

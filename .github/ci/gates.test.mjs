@@ -27,13 +27,17 @@ const expected = {
   ci: {
     'windows-acceptance': 'legacy_windows', testisp: 'testisp',
     'go1-windows': 'go_windows', 'go1-linux': 'go_linux', wintun: 'main', linux: 'node',
-    'linux-helper': 'helper', 'test-node-22': 'node', 'test-node-24': 'node', installer: 'installer', 'installer-arm64': 'main', arm64: 'main',
+    'linux-helper': 'helper', 'test-node-22': 'node', 'test-node-24': 'node', 'installer-cases': 'installer', installer: 'installer', 'installer-arm64': 'main', arm64: 'main',
     'control-security': 'investigation', 'testisp-reproduction': 'investigation', 'golist-oracle': 'oracle', 'drift-self-tests': 'oracle',
     'wintun-integrity': 'investigation', 'wintun-payload-pilot': 'investigation', 'wintun-boundaries': 'investigation',
   },
   control: { windows: 'control' },
   'linux-acceptance': { linux: 'acceptance', 'release-gate': 'manual', 'trace-analysis': 'manual' },
 };
+
+// A job that only reports another job's result under a name the ruleset
+// requires: it waits for that job too, and runs exactly when that job does.
+const reports = { ci: { installer: 'installer-cases' } };
 
 // A manual Acceptance run is a release-gate check, a saved-trace analysis, or
 // the regular engine run, chosen by these two inputs.
@@ -150,7 +154,9 @@ function checkGates(file, { jobs }) {
       assert.match(job.if ?? '', /github\.event_name == 'workflow_dispatch'/, id);
       assert.doesNotMatch(job.if, /needs\./, id);
     } else if (group !== 'investigation') {
-      assert.deepEqual(job.needs, ['changes'], id);
+      const reported = reports[file]?.[id];
+      assert.deepEqual(job.needs, reported ? ['changes', reported] : ['changes'], id);
+      if (reported) assert.equal(job.if, jobs.get(reported).if, id);
       // The job must read its own group's output and no other.
       assert.deepEqual([...job.if.matchAll(/needs\.changes\.outputs\.(\w+)/g)].map(match => match[1]), [group], id);
     }
@@ -205,6 +211,27 @@ test('required checks keep their exact names on plain jobs', () => {
   assert.deepEqual(steps('test-node-22'), steps('test-node-24'));
   assert.match(jobs.get('test-node-22').steps[1].text, /node-version: '22'/);
   assert.match(jobs.get('test-node-24').steps[1].text, /node-version: '24'/);
+});
+
+test('Installer smoke test passes only when every installer job passed', () => {
+  const report = workflow('ci').jobs.get('installer');
+  assert.equal(report.steps.length, 1);
+  assert.match(report.steps[0].text, /CASES: \$\{\{ needs\.installer-cases\.result \}\}/);
+  assert.match(report.steps[0].text, /run: test "\$CASES" = success$/m);
+});
+
+// A pull request's installer jobs share out the whole suite's cases; each job
+// counts its own cases and fails on a different number (5 migration cases, 10
+// signed-update outcomes, 7 updater deaths: 22, as in one whole run).
+test('the installer jobs of a pull request run every installer case', () => {
+  const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const cases = event => matrixFor('ci', 'installer-cases', event).map(entry => entry.cases);
+  assert.deepEqual(cases('push'), ['all']);
+  assert.deepEqual(cases('pull_request').sort(), ['migration', 'signed-updates', 'updater-deaths']);
+  assert.match(jobText('ci', 'installer-cases'), /test-windows-installer\.ps1 -Arch x64 -Cases \$\{\{ matrix\.cases \}\}$/m);
+  assert.match(read('scripts/test-windows-installer.ps1'), /\[ValidateSet\('all', 'migration', 'signed-updates', 'updater-deaths'\)\] \[string\] \$Cases = 'all'$/m);
+  assert.match(read('scripts/test-windows-installer.ps1'), /if \(\$passedCases -ne 5\) \{/);
+  assert.match(read('scripts/test-signed-updates.ps1'), /^\$signedExpected = switch \(\$Cases\) \{ 'signed-updates' \{ 10 \} 'updater-deaths' \{ 7 \} default \{ 17 \} \}$/m);
 });
 
 // Suites that pull requests run only when they change the suite itself still
@@ -364,7 +391,13 @@ test('a broken gate fails the gate check', () => {
     assert.notEqual(broken, gate, name);
     assert.throws(() => checkGates('ci', readWorkflow(text.replace(gate, broken))), assert.AssertionError, name);
   }
-  assert.throws(() => checkGates('ci', readWorkflow(text.replace('  installer:\n    needs: changes\n', '  installer:\n'))), assert.AssertionError, 'no needs');
+  assert.throws(() => checkGates('ci', readWorkflow(text.replace('  installer-cases:\n    needs: changes\n', '  installer-cases:\n'))), assert.AssertionError, 'no needs');
+  assert.throws(() => checkGates('ci', readWorkflow(text.replace('needs: [changes, installer-cases]', 'needs: changes'))), assert.AssertionError, 'reports before the installer jobs end');
+  // The report's condition differs from the installer jobs' in one place.
+  const last = text.lastIndexOf(gate);
+  assert.ok(last > text.indexOf(gate), 'the report carries the same condition');
+  const report = text.slice(0, last) + gate.replace('!cancelled() && ', '') + text.slice(last + gate.length);
+  assert.throws(() => checkGates('ci', readWorkflow(report)), assert.AssertionError, 'report skipped when an installer job failed');
 });
 
 test('a broken Acceptance gate fails the gate check', () => {

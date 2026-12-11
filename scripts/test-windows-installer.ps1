@@ -4,7 +4,11 @@
 [CmdletBinding()]
 param(
   [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64',
-  [ValidateSet('installer', 'compare', 'soak', 'scoreboard')] [string] $Qualification = 'installer'
+  [ValidateSet('installer', 'compare', 'soak', 'scoreboard')] [string] $Qualification = 'installer',
+  # Pull requests run the installer cases as three jobs side by side: the five
+  # migration cases, the ten signed-update outcomes, and the seven updater
+  # deaths. Every other run takes all of them in one job.
+  [ValidateSet('all', 'migration', 'signed-updates', 'updater-deaths')] [string] $Cases = 'all'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +20,10 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
   throw 'This destructive installer and migration suite runs only on disposable GitHub-hosted Windows runners.'
 }
+if ($Cases -ne 'all' -and $Qualification -ne 'installer') {
+  throw "-Cases picks installer cases; a $Qualification run takes the whole suite."
+}
+$signedOnly = $Cases -in 'signed-updates', 'updater-deaths'
 if ($Qualification -ne 'installer') {
   # Hosted Windows runners launch workflow shells at BelowNormal (priority 6),
   # while Windows SCM starts the installed 1.0 service at Normal (priority 8).
@@ -241,9 +249,16 @@ if ($Qualification -eq 'scoreboard') {
   # which builds the other installers itself.
   $candidateVersion = if ($env:SCOREBOARD_ORDER -eq 'candidate-first') { '0.99.50' } else { '0.99.60' }
 }
-& (Join-Path $PSScriptRoot 'build-windows-installer.ps1') -Arch $Arch -Version $candidateVersion
+if ($signedOnly) {
+  # The signed-update cases install only test-signed-updates.ps1's two test
+  # builds: build its base here instead, and the rig takes wintun.dll from it.
+  $candidateVersion = '1.0.10'
+  & (Join-Path $PSScriptRoot 'build-windows-installer.ps1') -Arch $Arch -Version $candidateVersion -UpdateTestFixture
+} else {
+  & (Join-Path $PSScriptRoot 'build-windows-installer.ps1') -Arch $Arch -Version $candidateVersion
+}
 $setup100 = Join-Path $dist "NetSwitch-Setup-$candidateVersion-$Arch.exe"
-if ($Qualification -eq 'installer') {
+if ($Qualification -eq 'installer' -and -not $signedOnly) {
   & (Join-Path $PSScriptRoot 'build-windows-installer.ps1') -Arch $Arch -Version '1.0.1'
 }
 $setup101 = Join-Path $dist "NetSwitch-Setup-1.0.1-$Arch.exe"
@@ -266,11 +281,13 @@ $legacyPins = @{
   }
 }
 
-if ($Qualification -eq 'installer') {
+if ($Qualification -eq 'installer' -and -not $signedOnly) {
   $setup030 = Get-Artifact $legacyPins['0.3.0'] $cache
   $setup031 = Get-Artifact $legacyPins['0.3.1'] $cache
 }
-$setup032 = Get-Artifact $legacyPins['0.3.2'] $cache
+if (-not $signedOnly) {
+  $setup032 = Get-Artifact $legacyPins['0.3.2'] $cache
+}
 
 $goRoot = Join-Path (Join-Path $cache "go-$($pins.go.version)") $pins.go.archiveRoot
 $goExe = Join-Path $goRoot 'bin\go.exe'
@@ -417,6 +434,10 @@ setInterval(() => {}, 60000);
   }
   if ($Qualification -ne 'installer') {
     . (Join-Path $repoRoot 'tests/m6/installed.ps1')
+    return
+  }
+  if ($signedOnly) {
+    . (Join-Path $PSScriptRoot 'test-signed-updates.ps1')
     return
   }
   $passedCases = 0
@@ -838,7 +859,9 @@ setInterval(() => {}, 60000);
     throw "Expected 5 passed installer cases, got $passedCases"
   }
   Write-Host "INSTALLER SUITE SUMMARY ($Arch): $passedCases/5 cases passed"
-  . (Join-Path $PSScriptRoot 'test-signed-updates.ps1')
+  if ($Cases -eq 'all') {
+    . (Join-Path $PSScriptRoot 'test-signed-updates.ps1')
+  }
 } catch {
   Save-SuiteDiagnostics 'failure'
   throw
