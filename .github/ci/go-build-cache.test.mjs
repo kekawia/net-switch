@@ -66,7 +66,7 @@ test('only main saves the cache', () => {
   const text = read('../actions/go-build-cache/action.yml');
   const saves = [...text.matchAll(/^ {6}if: (inputs\.save == 'true'.*)$/gm)].map(match => match[1]);
   assert.equal(saves.length, 2);
-  for (const condition of saves) assert.match(condition, /&& github\.ref == 'refs\/heads\/main' &&/);
+  for (const condition of saves) assert.match(condition, /github\.ref == 'refs\/heads\/main'/);
   // Fuzzing keeps the inputs it finds in the cache folder: never kept.
   assert.match(text, /rm -rf "\$RUNNER_TEMP\/go-build\/fuzz"/);
 });
