@@ -258,7 +258,7 @@
     }
   },
   "initramfs": {
-    "goVersion": "1.27.4",
+    "goVersion": "1.27.5",
     "pid1Package": "./tests/linux/ownerproof/cmd/nsownerinit",
     "proofTestPackage": "./internal/engine/linux/ownerbpf",
     "proofTestTag": "ownerbpfproof",

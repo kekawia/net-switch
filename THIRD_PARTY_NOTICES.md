@@ -30,7 +30,7 @@ in its `licenses` folder.
 ### Go runtime and Go modules
 
 Net Switch's programs are written in Go, so the Go runtime and standard
-library (Go 1.27.4) are compiled into them, unmodified, together with these
+library (Go 1.27.5) are compiled into them, unmodified, together with these
 modules:
 
 - [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys),
@@ -99,7 +99,7 @@ The list below is generated from the compiled Linux production binary by
 license review before it can be added.
 
 <!-- engine-modules:start -->
-Go 1.27.4 runtime and standard library: BSD-3-Clause (the toolchain's LICENSE and PATENTS).
+Go 1.27.5 runtime and standard library: BSD-3-Clause (the toolchain's LICENSE and PATENTS).
 
 - github.com/cilium/ebpf `v0.22.0`, MIT; license: `vendor/github.com/cilium/ebpf/LICENSE`.
 - github.com/godbus/dbus/v5 `v5.2.4`, BSD-2-Clause; license: `vendor/github.com/godbus/dbus/v5/LICENSE`.
