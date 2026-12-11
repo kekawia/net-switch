@@ -16,9 +16,9 @@
     }
   },
   "go": {
-    "version": "1.27.4",
-    "url": "https://go.dev/dl/go1.27.4.windows-amd64.zip",
-    "sha256": "178ab98950ac69ab25069307dc6ade79f3816e414cce95b4da166a115cde1e7e",
+    "version": "1.27.5",
+    "url": "https://go.dev/dl/go1.27.5.windows-amd64.zip",
+    "sha256": "d32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847",
     "checksumsUrl": "https://go.dev/dl/?mode=json&include=all",
     "archiveRoot": "go"
   },
