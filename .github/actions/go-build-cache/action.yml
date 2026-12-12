@@ -1,0 +1,82 @@
+name: Keep the Go compile cache
+description: >-
+  Restores the Go compile cache that main last saved for this job, and at the
+  end of a run on main saves what that run compiled, once a day. Pull requests
+  only read it. A job that uses it sets -count=1 in GOFLAGS, so no test result
+  is ever taken from the cache: tests always run, only compiling is skipped.
+inputs:
+  save:
+    description: "'true' for the job's last step, which saves the cache on main."
+    default: 'false'
+  key:
+    description: >-
+      Tells apart two jobs with one id on the same kind of runner, such as
+      the parts of a split job: parts that shared one key would save only the
+      first finisher's share, and the others would start cold.
+    default: ''
+  path:
+    description: Another folder to keep, such as a build script's own Go cache.
+    default: ''
+runs:
+  using: composite
+  steps:
+    # Measured 12-11 on a cold runner, every test program of the 1.0 trees:
+    # Windows x64 race 134 s cold, 38 s warm; Linux x64 race 53 s, 7 s.
+    # Restoring 175 MB took 5 s on Windows and 2 s on Linux.
+    - name: Point Go at the kept compile cache
+      if: inputs.save != 'true'
+      shell: bash
+      run: |
+        echo "GOCACHE=$RUNNER_TEMP/go-build" >> "$GITHUB_ENV"
+        echo "GO_BUILD_CACHE_DAY=$(date -u +%F)" >> "$GITHUB_ENV"
+        # Whatever this run neither compiles nor uses stays older than this.
+        touch "$RUNNER_TEMP/go-build-cache-start"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: restore
+      if: inputs.save != 'true'
+      with:
+        path: |
+          ${{ runner.temp }}/go-build
+          ${{ inputs.path }}
+        key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}${{ inputs.key }}-${{ env.GO_BUILD_CACHE_DAY }}
+        restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}${{ inputs.key }}-
+    - name: Note whether today's cache was already there
+      if: inputs.save != 'true'
+      shell: bash
+      env:
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: echo "GO_BUILD_CACHE_HIT=$HIT" >> "$GITHUB_ENV"
+    # Go marks an entry as used only when its mark is over an hour old. A run
+    # that will save backdates what it restored by three hours, so every
+    # entry it uses gets marked, however recently the last save was made.
+    # Go itself drops entries unused for five days, so three hours is safe.
+    - name: Backdate the restored cache so this run marks what it uses
+      if: inputs.save != 'true' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        EXTRA: ${{ inputs.path }}
+      run: |
+        for dir in "$RUNNER_TEMP/go-build" ${EXTRA:+"$EXTRA"}; do
+          if [ -d "$dir" ]; then find "$dir" -type f -exec touch -m -d '3 hours ago' {} +; fi
+        done
+    # Go marks an entry it uses (at most once an hour), so this keeps exactly
+    # what the run needed and the saved cache doesn't grow day after day. The
+    # fuzzer keeps the inputs it found in the same folder: leave them out, so
+    # each run fuzzes from the committed seeds alone, as before.
+    - name: Drop what this run did not use
+      if: inputs.save == 'true' && github.ref == 'refs/heads/main' && env.GO_BUILD_CACHE_HIT != 'true'
+      shell: bash
+      env:
+        EXTRA: ${{ inputs.path }}
+      run: |
+        rm -rf "$RUNNER_TEMP/go-build/fuzz"
+        for dir in "$RUNNER_TEMP/go-build" ${EXTRA:+"$EXTRA"}; do
+          if [ -d "$dir" ]; then find "$dir" -type f ! -newer "$RUNNER_TEMP/go-build-cache-start" -delete; fi
+        done
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.save == 'true' && github.ref == 'refs/heads/main' && env.GO_BUILD_CACHE_HIT != 'true'
+      with:
+        path: |
+          ${{ runner.temp }}/go-build
+          ${{ inputs.path }}
+        key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}${{ inputs.key }}-${{ env.GO_BUILD_CACHE_DAY }}

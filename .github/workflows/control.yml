@@ -6,21 +6,27 @@ on:
   # The ci:full label is read on the PR's next push. Label changes don't start
   # a run: they would share the PR's concurrency group and cancel its run.
   pull_request:
+  # Every night too, with the other nightly suites: it tests arm64, which pull
+  # requests leave out.
+  schedule:
+    - cron: '41 22 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A new commit replaces the same PR's older run. Every main run keeps its own
-# group, so each main commit is tested in full.
+# A new commit replaces the same PR's older run. Pushes to a branch queue one
+# behind another, so each commit gets its own run without two runs taking
+# the shared runners at once.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('control-pr-{0}', github.event.pull_request.number) || format('control-run-{0}', github.run_id) }}
+  group: ${{ github.event_name == 'pull_request' && format('control-pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('control-push-{0}', github.ref) || format('control-run-{0}', github.run_id) }}
+  queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Picks the jobs a pull request needs from its changed files
-  # (.github/ci/changes.mjs); pushes, manual runs, stacked PRs and the ci:full
-  # label get every group. A gated job runs unless this job succeeded and
+  # Picks the jobs a pull request or a merge to main needs from its changed
+  # files (.github/ci/changes.mjs); the nightly, manual runs, other pushes,
+  # stacked PRs and the ci:full label get every group. A gated job runs unless this job succeeded and
   # answered false for its group, so a failure here costs runner time, never
   # coverage. .github/ci/gates.test.mjs checks every gate below.
   changes:
@@ -34,7 +40,6 @@ jobs:
       installer: ${{ steps.filter.outputs.installer }}
       legacy_windows: ${{ steps.filter.outputs.legacy_windows }}
       testisp: ${{ steps.filter.outputs.testisp }}
-      wintun: ${{ steps.filter.outputs.wintun }}
       go_windows: ${{ steps.filter.outputs.go_windows }}
       go_linux: ${{ steps.filter.outputs.go_linux }}
       acceptance: ${{ steps.filter.outputs.acceptance }}
@@ -57,7 +62,7 @@ jobs:
 
   windows:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.control != 'false') }}
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'push') || needs.changes.result != 'success' || needs.changes.outputs.control != 'false') }}
     name: Control / Windows ${{ matrix.arch }} / ${{ matrix.control }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -65,17 +70,16 @@ jobs:
       fail-fast: false
       max-parallel: 10
       matrix:
-        runner: [windows-latest, windows-11-arm]
-        control: [go]
-        include:
-          - runner: windows-latest
-            arch: x64
-          - runner: windows-11-arm
-            arch: arm64
+        # Pull requests run x64; merges to main, the nightly and manual runs
+        # add arm64, which never failed in 131 pull request runs (2026-11-11
+        # to 12-11). One list: an include entry for a runner the axis lacks
+        # would add that runner back as a job of its own.
+        include: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'push') && '[{"runner":"windows-latest","arch":"x64","control":"go"}]' || '[{"runner":"windows-latest","arch":"x64","control":"go"},{"runner":"windows-11-arm","arch":"arm64","control":"go"}]') }}
     env:
       GOTOOLCHAIN: local
       GOMAXPROCS: '2'
-      GOFLAGS: -mod=vendor -p=2
+      # -count=1: the kept compile cache never answers for a test.
+      GOFLAGS: -mod=vendor -p=2 -count=1
     defaults:
       run:
         shell: pwsh
@@ -85,6 +89,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - uses: ./.github/actions/go-build-cache
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '24'
@@ -176,3 +181,6 @@ jobs:
           name: control-${{ matrix.arch }}-${{ matrix.control }}
           path: dist/tun-test/
           retention-days: 7
+      - uses: ./.github/actions/go-build-cache
+        with:
+          save: 'true'

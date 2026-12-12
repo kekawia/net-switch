@@ -29,6 +29,15 @@ test('manual and nightly investigations share a noncancelling queue; PR runs kee
   ctx.github.event_name='workflow_dispatch';ctx.inputs.wintun_integrity=false;
   assert.equal(evaluate(expr('group'),ctx),'ci-run-123');
   assert.equal(evaluate(expr('queue'),ctx),'single');
+  // Merges to main wait for each other instead of running side by side; none
+  // is replaced or cancelled, so every main commit is tested.
+  ctx.github.event_name='push';ctx.inputs={};
+  assert.equal(evaluate(expr('group'),ctx),'ci-main');
+  assert.equal(evaluate(expr('queue'),ctx),'max');
+  assert.equal(evaluate(expr('cancel-in-progress'),ctx),false);
+  ctx.github.event_name='schedule';
+  assert.equal(evaluate(expr('group'),ctx),'ci-run-123');
+  assert.equal(evaluate(expr('queue'),ctx),'single');
   assert.match(nightly,/if: github\.repository_id == '1418987447'/);
   assert.doesNotMatch(nightly,/github\.repository ==/);
 });

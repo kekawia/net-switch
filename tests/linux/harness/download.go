@@ -17,6 +17,11 @@ type Pin struct {
 	Size   int64  `json:"size"`
 }
 
+// retryStep is the wait before the second attempt; each later attempt waits
+// one step longer (5, 10, 15 seconds). Tests shorten it: what they check is
+// which attempts happen, not how long the waits are.
+var retryStep = 5 * time.Second
+
 // Download fetches a pinned resource with bounded retries and verifies its
 // size and SHA-256 before returning the bytes.
 func Download(ctx context.Context, pin Pin) ([]byte, error) {
@@ -25,7 +30,7 @@ func Download(ctx context.Context, pin Pin) ([]byte, error) {
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
 			select {
-			case <-time.After(time.Duration(attempt*5) * time.Second):
+			case <-time.After(time.Duration(attempt) * retryStep):
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}

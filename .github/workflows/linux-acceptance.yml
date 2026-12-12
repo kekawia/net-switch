@@ -34,7 +34,7 @@ on:
         options: [all, release, faults]
         default: all
       runner:
-        description: 'A single runner for focused diagnostics; PR checks use 26.04 x64 and 24.04 ARM64, main and the nightly run all four'
+        description: 'A single runner for focused diagnostics; PR checks use 26.04 x64, main and the nightly run all four'
         type: choice
         options: [all, ubuntu-24.04, ubuntu-26.04, ubuntu-24.04-arm, ubuntu-26.04-arm]
         default: all
@@ -52,15 +52,17 @@ permissions:
   contents: read
 
 concurrency:
-  # A new commit replaces the same PR's older run. Every main run keeps its own
-  # group, so each main commit is tested in full.
-  group: ${{ github.event_name == 'pull_request' && format('linux-acceptance-pr-{0}', github.event.pull_request.number) || format('linux-acceptance-run-{0}', github.run_id) }}
+  # A new commit replaces the same PR's older run. Merges to main queue one
+  # behind another, so each main commit gets its own run (and its own changed
+  # files decide its jobs) without two runs taking the shared runners at once.
+  group: ${{ github.event_name == 'pull_request' && format('linux-acceptance-pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && 'linux-acceptance-main' || format('linux-acceptance-run-{0}', github.run_id) }}
+  queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Picks the jobs a pull request needs from its changed files
-  # (.github/ci/changes.mjs); pushes, manual runs, stacked PRs and the ci:full
-  # label get every group. A gated job runs unless this job succeeded and
+  # Picks the jobs a pull request or a merge to main needs from its changed
+  # files (.github/ci/changes.mjs); the nightly, manual runs, other pushes,
+  # stacked PRs and the ci:full label get every group. A gated job runs unless this job succeeded and
   # answered false for its group, so a failure here costs runner time, never
   # coverage. .github/ci/gates.test.mjs checks every gate below.
   changes:
@@ -74,7 +76,6 @@ jobs:
       installer: ${{ steps.filter.outputs.installer }}
       legacy_windows: ${{ steps.filter.outputs.legacy_windows }}
       testisp: ${{ steps.filter.outputs.testisp }}
-      wintun: ${{ steps.filter.outputs.wintun }}
       go_windows: ${{ steps.filter.outputs.go_windows }}
       go_linux: ${{ steps.filter.outputs.go_linux }}
       acceptance: ${{ steps.filter.outputs.acceptance }}
@@ -148,8 +149,8 @@ jobs:
           gh api "repos/${{ github.repository }}/actions/artifacts/$ARTIFACT/zip" | node scripts/ci-trace-summary.mjs
   linux:
     needs: changes
-    if: ${{ !cancelled() && !inputs.release_gate && !inputs.trace_artifact && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.acceptance != 'false') }}
-    name: Linux acceptance / ${{ matrix.runner }}
+    if: ${{ !cancelled() && !inputs.release_gate && !inputs.trace_artifact && ((github.event_name != 'pull_request' && github.event_name != 'push') || needs.changes.result != 'success' || needs.changes.outputs.acceptance != 'false') }}
+    name: Linux acceptance / ${{ matrix.runner }}${{ matrix.part != 'all' && format(' / part {0}', matrix.part) || '' }}
     # Pinned labels: ubuntu-latest moves between releases.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -157,29 +158,64 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        # A pull request runs one x64 and one ARM64 runner across both Ubuntu
-        # versions; main and the nightly run cover all four.
-        runner: ${{ fromJSON(inputs.runner && inputs.runner != 'all' && format('["{0}"]', inputs.runner) || github.event_name == 'pull_request' && '["ubuntu-26.04","ubuntu-24.04-arm"]' || '["ubuntu-24.04","ubuntu-26.04","ubuntu-24.04-arm","ubuntu-26.04-arm"]') }}
+        # A pull request or merge to main runs Ubuntu 26.04 x64; the nightly
+        # and manual runs cover all four, ARM64 included.
+        runner: ${{ fromJSON(inputs.runner && inputs.runner != 'all' && format('["{0}"]', inputs.runner) || (github.event_name == 'pull_request' || github.event_name == 'push') && '["ubuntu-26.04"]' || '["ubuntu-24.04","ubuntu-26.04","ubuntu-24.04-arm","ubuntu-26.04-arm"]') }}
+        # A pull request or merge splits the cases into four jobs of equal
+        # measured time (nsaccept run --part; each case runs in exactly one):
+        # about 3.5 minutes of cases each instead of 14 in one job. Other runs
+        # keep one job per runner, so the nightly's four don't become sixteen.
+        part: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'push') && '["1/4","2/4","3/4","4/4"]' || '["all"]') }}
     env:
       GOTOOLCHAIN: local
       CGO_ENABLED: '0'
     steps:
       - name: Record the job's start for failure evidence
-        run: echo "NSACCEPT_JOB_START=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$GITHUB_ENV"
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          echo "NSACCEPT_JOB_START=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$GITHUB_ENV"
+          # Artifact names allow no slash: part 1/4 uploads as -part-1-of-4.
+          if [[ "$PART" != all ]]; then echo "NSACCEPT_ARTIFACT_PART=-part-${PART%/*}-of-${PART#*/}" >> "$GITHUB_ENV"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A pull request installs the package files main downloaded, instead of
+      # fetching them from the Ubuntu mirror, which took 4 to 10 minutes in 3
+      # of 85 runs (12-11). apt checks each file against the signed package
+      # index before using it and downloads whatever is missing or newer.
+      # Main downloads afresh and saves once a day, so nothing stale piles up.
+      - name: Name today's package files
+        id: debs-day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: debs
+        with:
+          path: ${{ runner.temp }}/apt-debs
+          key: apt-debs-v1-${{ matrix.runner }}-${{ steps.debs-day.outputs.day }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('apt-debs-v1-{0}-', matrix.runner) || '' }}
       # squashfs-tools: `snap pack` builds the test snap with it.
       # policy-rc.d keeps postinst scripts (danted, squid) from starting host daemons.
       - name: Install test tools
         run: |
           sudo apt-get update -q
+          if compgen -G "$RUNNER_TEMP/apt-debs/*.deb" > /dev/null; then
+            sudo cp "$RUNNER_TEMP"/apt-debs/*.deb /var/cache/apt/archives/
+          fi
           printf '#!/bin/sh\nexit 101\n' | sudo install -m 0755 /dev/stdin /usr/sbin/policy-rc.d
           trap 'sudo rm -f /usr/sbin/policy-rc.d' EXIT
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
             jq nftables iproute2 flatpak fuse3 squashfs-tools \
             dante-server microsocks squid-openssl wireguard-tools gcc make libc6-dev
           sudo rm -f /usr/sbin/policy-rc.d
+          # compgen finds nothing with exit 1, which pipefail would turn into a failure.
+          kept=$(compgen -G '/var/cache/apt/archives/*.deb' | wc -l || true)
+          restored=$(compgen -G "$RUNNER_TEMP/apt-debs/*.deb" | wc -l || true)
+          echo "apt holds $kept package files; main's cache brought $restored"
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]] && [[ "$GITHUB_REF" == refs/heads/main ]] && [[ "$kept" -gt 0 ]]; then
+            mkdir -p "$RUNNER_TEMP/apt-debs"
+            cp /var/cache/apt/archives/*.deb "$RUNNER_TEMP/apt-debs/"
+          fi
           # Ubuntu 26.04 ships default AppArmor profiles for wg and wg-quick
           # that omit capability dac_read_search on wg and capability net_admin
           # plus read access on src_valid_mark in wg-quick//sysctl, breaking
@@ -194,6 +230,11 @@ jobs:
               fi
             fi
           done
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.debs.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/apt-debs
+          key: apt-debs-v1-${{ matrix.runner }}-${{ steps.debs-day.outputs.day }}
       - name: Read the pinned snap revisions
         id: snaps
         run: |
@@ -246,17 +287,29 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # Main tests two x64 Ubuntu versions: one kept cache each. Every go test
+      # below names its -count, so none takes a result from the cache.
+      - uses: ./.github/actions/go-build-cache
+        with:
+          key: -${{ matrix.runner }}-${{ matrix.part }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ steps.pins.outputs.node_version }}
           package-manager-cache: false
-      - name: Build the harness
-        id: harness
+      # The first part runs the harness's own tests and the kernel interface
+      # tests; every part builds what its cases run.
+      - name: Test the harness
+        if: ${{ matrix.part == 'all' || matrix.part == '1/4' }}
         env:
           GOFLAGS: -mod=vendor
         run: |
           go test -count=1 -v ./tests/linux/harness ./tests/linux/suite
           go test -count=1 -v ./internal/journal
+      - name: Build the harness
+        id: harness
+        env:
+          GOFLAGS: -mod=vendor
+        run: |
           go build -trimpath -o "$RUNNER_TEMP/nsaccept" ./tests/linux/cmd/nsaccept
           "$RUNNER_TEMP/nsaccept" release-gate
           go build -trimpath -o "$RUNNER_TEMP/netswitch-engine" ./cmd/netswitch-engine
@@ -264,6 +317,7 @@ jobs:
           node scripts/engine-notices.mjs "$RUNNER_TEMP/netswitch-engine" --check
           go test -c -o "$RUNNER_TEMP/linux-platform.test" ./internal/engine/linux
       - name: Test Linux kernel interfaces and crash recovery in a private namespace
+        if: ${{ matrix.part == 'all' || matrix.part == '1/4' }}
         env:
           COLD_REPEATS: ${{ github.event_name == 'workflow_dispatch' && inputs.shared_tests && '100' || '20' }}
         run: |
@@ -314,6 +368,7 @@ jobs:
         env:
           RUN_FILTER: ${{ inputs.run }}
           PROFILE: ${{ inputs.profile }}
+          PART: ${{ matrix.part != 'all' && matrix.part || '' }}
         run: >-
           sudo systemd-run --scope --quiet -p Delegate=yes --unit "nsaccept-${{ github.run_id }}-${{ strategy.job-index }}" --
           env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY"
@@ -324,12 +379,13 @@ jobs:
           --build-mode release
           --out "$RUNNER_TEMP/acceptance/release"
           --quic "$RUNNER_TEMP/nsquic"
-          --app-uid "$(id -u)" --app-gid "$(id -g)" --run "$RUN_FILTER"
+          --app-uid "$(id -u)" --app-gid "$(id -g)" --run "$RUN_FILTER" --part "$PART"
       - name: Run fault-injection acceptance against the tagged binary
         if: ${{ !cancelled() && inputs.engine_build != 'release' && steps.harness.outcome == 'success' && steps.quic.outcome == 'success' }}
         env:
           RUN_FILTER: ${{ inputs.run }}
           PROFILE: ${{ inputs.profile }}
+          PART: ${{ matrix.part != 'all' && matrix.part || '' }}
         run: >-
           sudo systemd-run --scope --quiet -p Delegate=yes --unit "nsaccept-faults-${{ github.run_id }}-${{ strategy.job-index }}" --
           env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY"
@@ -340,7 +396,7 @@ jobs:
           --build-mode faults
           --out "$RUNNER_TEMP/acceptance/faults"
           --quic "$RUNNER_TEMP/nsquic"
-          --app-uid "$(id -u)" --app-gid "$(id -g)" --run "$RUN_FILTER"
+          --app-uid "$(id -u)" --app-gid "$(id -g)" --run "$RUN_FILTER" --part "$PART"
       - name: Summarize capacity heap and goroutine profiles
         if: ${{ always() }}
         run: |
@@ -399,7 +455,11 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-acceptance-${{ matrix.runner }}
+          name: linux-acceptance-${{ matrix.runner }}${{ env.NSACCEPT_ARTIFACT_PART }}
           path: ${{ runner.temp }}/acceptance
           retention-days: 14
           if-no-files-found: error
+      - uses: ./.github/actions/go-build-cache
+        with:
+          key: -${{ matrix.runner }}-${{ matrix.part }}
+          save: 'true'

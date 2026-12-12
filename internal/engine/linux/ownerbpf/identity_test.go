@@ -514,7 +514,8 @@ func TestProvenanceRuntimeAdvanceBridgeEpochAndCookieSweep(t *testing.T) {
 		t.Fatalf("epoch 2 ValidateForwarding without re-enriching failed: status=%s owner=%+v", status, owner)
 	}
 
-	// Streaming cookie sweep marks live cookies and collects only unmarked older cookies.
+	// Streaming cookie sweeps mark live cookies and collect only older cookies
+	// two complete sweeps in a row left unmarked.
 	keyDead := key
 	keyDead.Cookie = 202
 	rt.SyncActors(func(_ *IdentityLedger, track func(ActorKey, time.Time) bool) {
@@ -522,6 +523,11 @@ func TestProvenanceRuntimeAdvanceBridgeEpochAndCookieSweep(t *testing.T) {
 	})
 	sweep := rt.BeginCookieLiveSweep()
 	rt.MarkCookiesLive([]uint64{key.Cookie, 999999}, sweep)
+	if dead := rt.CollectDeadCookies(time.Now(), sweep); len(dead) != 0 {
+		t.Fatalf("one missed sweep collected %v, want nothing until a second sweep misses it too", dead)
+	}
+	sweep = rt.BeginCookieLiveSweep()
+	rt.MarkCookiesLive([]uint64{key.Cookie}, sweep)
 	dead := rt.CollectDeadCookies(time.Now(), sweep)
 	if len(dead) != 1 || dead[0] != keyDead.Cookie {
 		t.Fatalf("CollectDeadCookies = %v, want [%d]", dead, keyDead.Cookie)
@@ -540,5 +546,57 @@ func TestProvenanceRuntimeAdvanceBridgeEpochAndCookieSweep(t *testing.T) {
 	rt.AdvanceBridgeEpoch(3)
 	if !rt.IsEpochPoisoned() {
 		t.Fatal("AdvanceBridgeEpoch cleared epochPoisoned")
+	}
+}
+
+// A sock_diag dump can leave a live socket out when another socket of its
+// hash slot closes between two dump parts, so one missed sweep must not
+// retire a cookie: retiring drops the socket's identity, and the engine then
+// closed a held UDP session in Linux acceptance (2026-12-11).
+func TestCollectDeadCookiesNeedsTwoMissedSweepsInARow(t *testing.T) {
+	rt := NewProvenanceRuntime(1, NewIdentityLedger(16, 4096), NewSocketSlotTable(16))
+	defer rt.Close()
+	live, _, _ := validProcessFixture()
+	skipped := live
+	skipped.Cookie = 303
+	obsAt := time.Now().Add(-time.Second)
+	rt.SyncActors(func(_ *IdentityLedger, track func(ActorKey, time.Time) bool) {
+		_ = track(live, obsAt)
+		_ = track(skipped, obsAt)
+	})
+	sweep := func(seen []uint64, complete bool) []uint64 {
+		t.Helper()
+		s := rt.BeginCookieLiveSweep()
+		rt.MarkCookiesLive(seen, s)
+		if !complete {
+			return nil
+		}
+		return rt.CollectDeadCookies(time.Now(), s)
+	}
+	both := []uint64{live.Cookie, skipped.Cookie}
+	only := []uint64{live.Cookie}
+
+	if dead := sweep(only, true); len(dead) != 0 {
+		t.Fatalf("first missed sweep collected %v", dead)
+	}
+	if dead := sweep(both, true); len(dead) != 0 {
+		t.Fatalf("sweep that listed the cookie again collected %v", dead)
+	}
+	if n := rt.MissedCookiesSeenAgain(); n != 1 {
+		t.Fatalf("MissedCookiesSeenAgain = %d, want 1", n)
+	}
+	// A sighting in an incomplete sweep also clears the earlier miss.
+	if dead := sweep(only, true); len(dead) != 0 {
+		t.Fatalf("new first miss collected %v", dead)
+	}
+	sweep(both, false)
+	if dead := sweep(only, true); len(dead) != 0 {
+		t.Fatalf("miss after an incomplete sweep that listed it collected %v", dead)
+	}
+	if dead := sweep(only, true); len(dead) != 1 || dead[0] != skipped.Cookie {
+		t.Fatalf("second complete miss in a row collected %v, want [%d]", dead, skipped.Cookie)
+	}
+	if n := rt.MissedCookiesSeenAgain(); n != 2 {
+		t.Fatalf("MissedCookiesSeenAgain = %d, want 2", n)
 	}
 }

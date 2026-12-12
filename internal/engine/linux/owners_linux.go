@@ -97,6 +97,7 @@ type Owners struct {
 	udpIdentityExpiredGeneration            atomic.Uint64
 	udpGenerationQueryAfterIdentityDeadline atomic.Uint64
 	udpLateIdentityDiscarded                atomic.Uint64
+	udpDumpGaps, udpDumpGapsRecovered       atomic.Uint64
 	// Fault callbacks are assigned only by the acceptance build.
 	fault        func(context.Context) error
 	destroyFault func(context.Context, socketRow, func())
@@ -111,6 +112,9 @@ type lookupStats struct {
 	UDPIdentityExpiredGeneration            uint64
 	UDPGenerationQueryAfterIdentityDeadline uint64
 	UDPLateIdentityDiscarded                uint64
+	// Sessions a reconcile dump found no socket for, and how many of those a
+	// confirming dump then listed (a live socket the first dump skipped).
+	UDPDumpGaps, UDPDumpGapsRecovered uint64
 	// This remains explicit while the eBPF initiator/sender backend is pending.
 	Backend                                                                              string
 	DegradedFallback                                                                     bool   `json:",omitempty"`
@@ -165,6 +169,7 @@ func (o *Owners) Stats() any {
 	s.UDPIdentityExpiredGeneration = o.udpIdentityExpiredGeneration.Load()
 	s.UDPGenerationQueryAfterIdentityDeadline = o.udpGenerationQueryAfterIdentityDeadline.Load()
 	s.UDPLateIdentityDiscarded = o.udpLateIdentityDiscarded.Load()
+	s.UDPDumpGaps, s.UDPDumpGapsRecovered = o.udpDumpGaps.Load(), o.udpDumpGapsRecovered.Load()
 	if size, err := descriptorTableSize(); err == nil {
 		s.FDTableSize = size
 	} else {
@@ -1680,6 +1685,15 @@ func descriptorTail(f *procDescriptors, pid uint32, expired func() bool) (int64,
 	return last, nil
 }
 
+// listUDP lists the UDP sockets that may back keys, confirming any key the
+// first dump found no socket for with a second one (udpRowsByPort).
+func (o *Owners) listUDP(ctx context.Context, keys []netip.AddrPort) (map[uint16][]socketRow, error) {
+	byPort, gaps, recovered, err := udpRowsByPort(ctx, keys, diagDump)
+	o.udpDumpGaps.Add(uint64(gaps))
+	o.udpDumpGapsRecovered.Add(uint64(recovered))
+	return byPort, err
+}
+
 func (o *Owners) Snapshot(ctx context.Context, keys []netip.AddrPort) (map[netip.AddrPort]platform.Owner, error) {
 	return o.SnapshotAt(ctx, keys, time.Now())
 }
@@ -1688,30 +1702,10 @@ func (o *Owners) SnapshotAt(ctx context.Context, keys []netip.AddrPort, started 
 	if o.isEBPFBackend() {
 		return o.snapshotEBPFAt(ctx, keys, started)
 	}
-	rows := map[int][]socketRow{}
-	for _, fam := range []int{unix.AF_INET, unix.AF_INET6} {
-		need := false
-		for _, k := range keys {
-			if familyOf(k.Addr()) == fam || fam == unix.AF_INET6 {
-				need = true
-				break
-			}
-		}
-		if !need {
-			continue
-		}
-		v, err := diagDump(ctx, fam, unix.IPPROTO_UDP, netip.AddrPort{})
-		if err != nil {
-			return nil, err
-		}
-		rows[fam] = v
-	}
 	// Index the dump by port once. Reconciliation is linear in socket count.
-	byPort := map[uint16][]socketRow{}
-	for _, familyRows := range rows {
-		for _, r := range familyRows {
-			byPort[r.local.Port()] = append(byPort[r.local.Port()], r)
-		}
+	byPort, err := o.listUDP(ctx, keys)
+	if err != nil {
+		return nil, err
 	}
 	// Keep only cookies referenced by engine sessions (including pending
 	// ones). A capped app can keep its refused kernel sockets open forever;

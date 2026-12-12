@@ -103,6 +103,7 @@ type options struct {
 	quic                    string
 	uid, gid                int
 	run, labels             string
+	part                    string
 	buildMode               string
 	github                  bool
 }
@@ -119,6 +120,7 @@ func runMain(args []string) int {
 	fs.StringVar(&o.run, "run", "", "only cases whose id matches this regular expression")
 	fs.StringVar(&o.buildMode, "build-mode", "all", "all, release (ordinary cases), or faults (cases needing injection)")
 	fs.StringVar(&o.labels, "labels", "", "only cases with these labels (comma-separated)")
+	fs.StringVar(&o.part, "part", "", "k/n: only the k-th of n parts of equal measured time; the parts split the filtered cases of both build modes together, so each case runs in exactly one part")
 	fs.BoolVar(&o.github, "github", os.Getenv("GITHUB_ACTIONS") == "true", "GitHub annotations and step summary")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -247,6 +249,17 @@ func run(o options, report *harness.Report) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	if len(selected) == 0 {
+		return 1, errors.New("no case matches the filters")
+	}
+	part, err := harness.ParsePart(o.part)
+	if err != nil {
+		return 1, err
+	}
+	// Split before choosing the build mode: the release and fault steps of
+	// one job then run the same part, and each case one part's job.
+	selected = part.Pick(selected, suite.CaseSeconds)
+	report.System["part"] = part.String()
 	if o.buildMode != "all" && o.buildMode != "release" && o.buildMode != "faults" {
 		return 1, errors.New("invalid build-mode")
 	}
@@ -261,7 +274,10 @@ func run(o options, report *harness.Report) (int, error) {
 	}
 	report.System["engine-build-mode"] = o.buildMode
 	if len(selected) == 0 {
-		return 1, errors.New("no case matches the filters")
+		// The filters matched cases, but none of this build mode fell in
+		// this part: the other parts run them.
+		fmt.Printf("part %s has no %s cases\n", part, o.buildMode)
+		return 0, nil
 	}
 	var ids []string
 	for _, c := range selected {

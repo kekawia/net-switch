@@ -88,6 +88,7 @@ type ebpfOwnerStats struct {
 	UDPDatagramInvalidations      uint64                     `json:"udpDatagramInvalidations"`
 	RetiredCookies                uint64                     `json:"retiredCookies"`
 	ReconciledDeadCookies         uint64                     `json:"reconciledDeadCookies"`
+	MissedCookiesSeenAgain        uint64                     `json:"missedCookiesSeenAgain"`
 	ActorDrainErrors              uint64                     `json:"actorDrainErrors"`
 }
 
@@ -216,6 +217,7 @@ func (o *Owners) ebpfStats() *ebpfOwnerStats {
 		out.Epoch = rt.Epoch()
 		out.EpochPoisoned = rt.IsEpochPoisoned()
 		out.Ledger, out.SocketSlots, out.Classifier = rt.Metrics()
+		out.MissedCookiesSeenAgain = rt.MissedCookiesSeenAgain()
 	}
 	if probe != nil {
 		out.ProbePoisoned = probe.IsPoisoned()
@@ -1045,30 +1047,9 @@ func (o *Owners) snapshotEBPFAt(ctx context.Context, keys []netip.AddrPort, star
 	o.sweepPendingCookieRetires(started)
 	rt, _, _, _ := o.ebpfCurrent()
 
-	rows := map[int][]socketRow{}
-	for _, fam := range []int{unix.AF_INET, unix.AF_INET6} {
-		need := false
-		for _, k := range keys {
-			if familyOf(k.Addr()) == fam || fam == unix.AF_INET6 {
-				need = true
-				break
-			}
-		}
-		if !need {
-			continue
-		}
-		v, err := diagDump(ctx, fam, unix.IPPROTO_UDP, netip.AddrPort{})
-		if err != nil {
-			return nil, err
-		}
-		rows[fam] = v
-	}
-
-	byPort := map[uint16][]socketRow{}
-	for _, familyRows := range rows {
-		for _, r := range familyRows {
-			byPort[r.local.Port()] = append(byPort[r.local.Port()], r)
-		}
+	byPort, err := o.listUDP(ctx, keys)
+	if err != nil {
+		return nil, err
 	}
 
 	live := make(map[uint64]bool, len(keys))

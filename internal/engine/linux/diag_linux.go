@@ -479,6 +479,69 @@ func diagStreamCookies(ctx context.Context, family, protocol int, onCookie func(
 	}
 	return errDiagInterrupted
 }
+
+type udpDump func(ctx context.Context, family, protocol int, local netip.AddrPort) ([]socketRow, error)
+
+// udpRowsByPort lists the UDP sockets that may back keys, by local port. A
+// sock_diag dump is not a snapshot: the kernel sends it in parts and resumes
+// each part by position within a hash slot (udp_diag_dump in
+// net/ipv4/udp_diag.c), so a socket that closes between two parts hides the
+// next live socket of its slot, and nothing marks the dump as interrupted.
+// When a key finds no socket at all, a second dump is merged in, so a socket
+// counts as gone only when both dumps left it out. gaps counts the keys the
+// first dump found nothing for, recovered those the second dump found.
+func udpRowsByPort(ctx context.Context, keys []netip.AddrPort, dump udpDump) (byPort map[uint16][]socketRow, gaps, recovered int, err error) {
+	if len(keys) == 0 {
+		return map[uint16][]socketRow{}, 0, 0, nil
+	}
+	// IPv6 sockets can carry IPv4 keys too, so IPv6 is always listed.
+	families := []int{unix.AF_INET6}
+	for _, k := range keys {
+		if familyOf(k.Addr()) == unix.AF_INET {
+			families = []int{unix.AF_INET, unix.AF_INET6}
+			break
+		}
+	}
+	byPort = map[uint16][]socketRow{}
+	listed := map[uint64]bool{}
+	list := func() error {
+		for _, family := range families {
+			rows, err := dump(ctx, family, unix.IPPROTO_UDP, netip.AddrPort{})
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				if !listed[r.cookie] {
+					listed[r.cookie] = true
+					byPort[r.local.Port()] = append(byPort[r.local.Port()], r)
+				}
+			}
+		}
+		return nil
+	}
+	if err := list(); err != nil {
+		return nil, 0, 0, err
+	}
+	var missing []netip.AddrPort
+	for _, k := range keys {
+		if len(udpCandidates(byPort[k.Port()], k)) == 0 {
+			missing = append(missing, k)
+		}
+	}
+	if len(missing) == 0 {
+		return byPort, 0, 0, nil
+	}
+	if err := list(); err != nil {
+		return nil, 0, 0, err
+	}
+	for _, k := range missing {
+		if len(udpCandidates(byPort[k.Port()], k)) != 0 {
+			recovered++
+		}
+	}
+	return byPort, len(missing), recovered, nil
+}
+
 func familyOf(a netip.Addr) int {
 	if a.Is6() {
 		return unix.AF_INET6
