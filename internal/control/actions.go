@@ -682,9 +682,6 @@ func (c *Core) reconnect(ctx context.Context, key string) (map[string]any, error
 	return out, nil
 }
 func (c *Core) changeSettings(ctx context.Context, b map[string]any) error {
-	if raw, ok := b["destination"]; ok {
-		return c.setDestination(ctx, raw)
-	}
 	for _, key := range []string{"checkForUpdates", "autostart"} {
 		if v, exists := b[key]; exists {
 			if _, ok := v.(bool); !ok {
