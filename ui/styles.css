@@ -1473,6 +1473,31 @@ h1 {
   font-weight: 500;
 }
 
+/* The name opens the app's panel; a row under the pointer shows it can. */
+.app-open {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.app-open:disabled {
+  cursor: default;
+}
+
+.strip:hover .app-open:enabled .app-name,
+.app-open:focus-visible .app-name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .app-sub {
   min-width: 0;
   overflow: hidden;
@@ -1480,6 +1505,17 @@ h1 {
   text-overflow: ellipsis;
   font-size: 11.5px;
   color: var(--ink-3);
+}
+
+/* One dot per line the app's places use. */
+.place-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--lane);
+  vertical-align: 1px;
 }
 
 /* Apps with no traffic step back so the busy ones stand out. */
@@ -1706,6 +1742,19 @@ h1 {
 
 .pick[data-look='local'] {
   --lane: var(--ink-2);
+}
+
+/* A smaller list, for a line inside a panel's rows. */
+.pick-small::before {
+  left: 10px;
+}
+
+.pick-small::after {
+  right: 8px;
+}
+
+.pick-small select {
+  padding: 4px 28px 4px 22px;
 }
 
 .strip-note {
@@ -2025,11 +2074,119 @@ label.setting-name {
   gap: 10px;
 }
 
-.proxy-col {
+.proxy-col,
+.place-col {
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+}
+
+/* An app's places: where, its line, remove. */
+.places {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+
+.place {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 6px 12px;
+}
+
+.place + .place {
+  border-top: 1px solid var(--rule);
+}
+
+.place-where {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.place-site,
+.place-port {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.place-site {
+  font: 12px var(--mono);
+}
+
+/* No site, only ports: said in words, apart from the site names. */
+.place-any {
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.place-port {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.place .pick {
+  flex: 0 0 128px;
+}
+
+.place .icon-button {
+  width: 26px;
+  height: 26px;
+}
+
+.place .icon-button::before {
+  width: 14px;
+  height: 14px;
+}
+
+.place-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.place-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 86px;
+  gap: 8px;
+}
+
+.place-label {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+/* With a scrollbar the help runs one word too long: no word left alone. */
+.place-form .field-help,
+.place-form .field-error {
+  text-wrap: pretty;
+}
+
+.place-form .input-mono {
+  padding: 6px 10px;
+}
+
+.place-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.place-line {
+  flex: 0 0 150px;
+}
+
+.place-actions .button {
+  padding: 4px 13px;
 }
 
 .proxy-auth-row {
