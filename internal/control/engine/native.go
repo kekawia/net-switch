@@ -29,6 +29,52 @@ func pinIdentity(value string, rules apppath.Rules) (string, bool) {
 	return apppath.Normalize(value, rules), true
 }
 
+// nativePlaces keys places by the engine identity a pin to the same path
+// would get. Control checks places as they are added; what reaches here is
+// filtered again so a damaged settings file costs its bad places, never the
+// whole revision: places on lines that are gone, invalid or repeated places,
+// and any past the engine's limits are left out. When two paths name one app,
+// the later path's places win, as a later pin does.
+func nativePlaces(list []AppPlaces, known map[string]bool, rules apppath.Rules) map[string][]policy.Place {
+	byID := map[string][]policy.Place{}
+	var order []string
+	for _, a := range list {
+		id, ok := pinIdentity(a.Path, rules)
+		if !ok || id == "" || len(id) > 512 {
+			continue
+		}
+		var kept []policy.Place
+		seen := map[policy.Place]bool{}
+		for _, place := range a.Places {
+			where := place
+			where.Line = ""
+			if len(kept) == policy.MaxPlacesPerApp || seen[where] || policy.CheckPlace(place, known) != nil {
+				continue
+			}
+			seen[where] = true
+			kept = append(kept, place)
+		}
+		if _, again := byID[id]; !again {
+			order = append(order, id)
+		}
+		byID[id] = kept
+	}
+	var out map[string][]policy.Place
+	total := 0
+	for _, id := range order {
+		kept := byID[id]
+		if len(kept) == 0 || total+len(kept) > policy.MaxPlaces {
+			continue
+		}
+		if out == nil {
+			out = map[string][]policy.Place{}
+		}
+		out[id] = kept
+		total += len(kept)
+	}
+	return out
+}
+
 // NativeRevision compiles a durable Control revision using explicit OS identity rules.
 // It performs no I/O and is shared by the IPC client and policy decision evidence.
 func NativeRevision(r Revision, rules apppath.Rules) (policy.Revision, error) {
@@ -95,13 +141,7 @@ func NativeRevision(r Revision, rules apppath.Rules) (policy.Revision, error) {
 			config.AppLines[id] = pin.LineID
 		}
 	}
-	if rule := p.Destination; rule != nil && known[rule.Line] {
-		if id, ok := pinIdentity(rule.App, rules); ok {
-			copy := *rule
-			copy.App = id
-			config.Destination = &copy
-		}
-	}
+	config.Places = nativePlaces(p.Places, known, rules)
 	blocked := map[string]bool{}
 	for _, id := range p.Blocked {
 		if known[id] && !blocked[id] {

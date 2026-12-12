@@ -10,22 +10,30 @@ import (
 	"github.com/kekawia/net-switch/internal/apps"
 	"github.com/kekawia/net-switch/internal/engine/flows"
 	"github.com/kekawia/net-switch/internal/engine/platform"
+	"github.com/kekawia/net-switch/internal/engine/policy"
 	"github.com/kekawia/net-switch/internal/engine/proxy"
 	"github.com/kekawia/net-switch/internal/lines"
 )
 
-type DestinationRule = platform.DestinationRule
-
 type Policy struct {
-	Lines       []lines.Line              `json:"lines"`
-	Destination *platform.DestinationRule `json:"destination,omitempty"`
-	AppLines    apps.Pins                 `json:"appLines"`
-	Combine     bool                      `json:"combine"`
-	AutoBalance bool                      `json:"autoBalance,omitempty"`
-	Shares      lines.Shares              `json:"shares"`
-	Blocked     []string                  `json:"blocked"`
-	Lanes       map[string]string         `json:"lanes"`
-	IPv6        bool                      `json:"ipv6"`
+	Lines    []lines.Line `json:"lines"`
+	AppLines apps.Pins    `json:"appLines"`
+	// Places are left out when there are none, so policies without them are
+	// unchanged on the wire.
+	Places      []AppPlaces       `json:"places,omitempty"`
+	Combine     bool              `json:"combine"`
+	AutoBalance bool              `json:"autoBalance,omitempty"`
+	Shares      lines.Shares      `json:"shares"`
+	Blocked     []string          `json:"blocked"`
+	Lanes       map[string]string `json:"lanes"`
+	IPv6        bool              `json:"ipv6"`
+}
+
+// AppPlaces are one app's places on other lines, the app named by the same
+// path a pin uses.
+type AppPlaces struct {
+	Path   string         `json:"path"`
+	Places []policy.Place `json:"places"`
 }
 
 type Snapshot struct {

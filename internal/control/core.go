@@ -116,7 +116,7 @@ type meter struct {
 	sampled int64 // when it was taken, from the reading; 0 if not given
 }
 type Core struct {
-	mu                                        sync.Mutex
+	mu                                           sync.Mutex
 	op                                           Options
 	ctx                                          context.Context
 	cancel                                       context.CancelFunc
