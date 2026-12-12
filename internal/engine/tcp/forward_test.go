@@ -52,6 +52,11 @@ func harness(t *testing.T, c flowapi.Controller, d testfake.Dialer) (*Forwarder,
 
 func harnessPackets(t *testing.T, c flowapi.Controller, d testfake.Dialer, observe func(*Forwarder, []byte)) (*Forwarder, func() (*gonet.TCPConn, error)) {
 	t.Helper()
+	return harnessOwners(t, c, d, &testfake.Owners{}, observe)
+}
+
+func harnessOwners(t *testing.T, c flowapi.Controller, d testfake.Dialer, owners platform.OwnerLookup, observe func(*Forwarder, []byte)) (*Forwarder, func() (*gonet.TCPConn, error)) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	links := [2]*orderedChannel{{Endpoint: channel.New(1024, ns.MTU, "")}, {Endpoint: channel.New(1024, ns.MTU, "")}}
 	var stacks [2]*gv.Stack
@@ -66,7 +71,7 @@ func harnessPackets(t *testing.T, c flowapi.Controller, d testfake.Dialer, obser
 	if err := stacks[0].AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: appIP.WithPrefix()}, gv.AddressProperties{}); err != nil {
 		t.Fatal(err)
 	}
-	f := New(ctx, stacks[1], 2, c, &testfake.Owners{}, d, channelOut{links[1]})
+	f := New(ctx, stacks[1], 2, c, owners, d, channelOut{links[1]})
 	var wg sync.WaitGroup
 	for i := range 2 {
 		wg.Go(func() {
