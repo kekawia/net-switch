@@ -274,7 +274,12 @@ func (c *Core) State() map[string]any {
 			})
 		}
 	}
-	for _, a := range apps.MergeRowsWith(c.tracker.Snapshot(c.pinsLocked()), c.outside, c.pinsLocked(), c.pathRules()) {
+	var placePaths []string
+	for _, a := range c.placesLocked() {
+		placePaths = append(placePaths, a.Path)
+	}
+	rows := apps.MergeRowsWith(c.tracker.Snapshot(c.pinsLocked()), c.outside, c.pinsLocked(), c.pathRules())
+	for _, a := range apps.KeepRows(rows, placePaths, c.pathRules()) {
 		row := c.describeLocked(a.Path, a.Identity)
 		row["key"] = a.Key
 		row["path"] = a.Path
@@ -289,6 +294,10 @@ func (c *Core) State() map[string]any {
 		// routed by guess. Windows rows and 0.3.x shapes are unchanged.
 		if a.Identity != "" {
 			row["identity"] = a.Identity
+		}
+		// Left out for apps without places, so their rows are as before.
+		if places := c.appPlacesLocked(a.Key, a.Identity); len(places) > 0 {
+			row["places"] = places
 		}
 		if len(c.unsupportedUDP.Apps) > 0 {
 			drop := c.unsupportedUDP.Apps[a.Identity]
