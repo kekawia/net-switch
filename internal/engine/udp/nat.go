@@ -440,7 +440,7 @@ func (s *session) run() {
 		s.refuseSetup(owner.AppID, "generation")
 		return
 	}
-	decision, err := s.ticket.Resolve(owner)
+	decision, err := s.resolve(ctx, owner)
 	if err != nil {
 		n.Rejected.Add(1)
 		s.rejectPending(owner.AppID, "policy-or-owner-budget")

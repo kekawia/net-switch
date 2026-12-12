@@ -5,6 +5,8 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"math/rand/v2"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -17,13 +19,13 @@ import (
 )
 
 // placesTable is a real flow table: "game" is pinned to line A and sends
-// callofduty.com and every site under it to line B.
+// callofduty.com and every site under it to line B; "chrome" is pinned to A.
 func placesTable(t *testing.T, blockB bool) *flows.Table {
 	t.Helper()
 	ctrl := flows.New(flows.Defaults(), nil)
 	cfg := policy.Config{
 		Lines:    []platform.Line{{ID: "A"}, {ID: "B"}},
-		AppLines: map[string]string{"game": "A"},
+		AppLines: map[string]string{"game": "A", "chrome": "A"},
 		Places:   map[string][]policy.Place{"game": {{Name: "callofduty.com", Line: "B"}}},
 	}
 	if blockB {
@@ -37,18 +39,19 @@ func placesTable(t *testing.T, blockB bool) *flows.Table {
 
 type dialed struct {
 	line   string
+	to     netip.AddrPort
 	remote *testfake.Conn
 	at     time.Time
 }
 
 func recordingDialer(dials chan<- dialed, err error) testfake.Dialer {
-	return testfake.Dialer{TCPFunc: func(_ context.Context, line string, _ netip.AddrPort) (platform.TCPConn, error) {
+	return testfake.Dialer{TCPFunc: func(_ context.Context, line string, to netip.AddrPort) (platform.TCPConn, error) {
 		if err != nil {
-			dials <- dialed{line: line, at: time.Now()}
+			dials <- dialed{line: line, to: to, at: time.Now()}
 			return nil, err
 		}
 		a, b := testfake.Pair()
-		dials <- dialed{line, b, time.Now()}
+		dials <- dialed{line, to, b, time.Now()}
 		return a, nil
 	}}
 }
@@ -66,6 +69,17 @@ func nextDial(t *testing.T, dials <-chan dialed) dialed {
 
 func owner(app string) *testfake.Owners { return &testfake.Owners{Value: platform.Owner{AppID: app}} }
 
+// ownersByAddress names the app that owns a connection from where it goes.
+type ownersByAddress func(netip.AddrPort) string
+
+func (f ownersByAddress) TCP(_ context.Context, t platform.Tuple) (platform.Owner, error) {
+	return platform.Owner{AppID: f(t.Destination)}, nil
+}
+
+func (ownersByAddress) UDP(context.Context, netip.AddrPort) (platform.Owner, error) {
+	return platform.Owner{}, errors.New("no UDP here")
+}
+
 func waitNoFlows(t *testing.T, ctrl *flows.Table) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -77,10 +91,30 @@ func waitNoFlows(t *testing.T, ctrl *flows.Table) {
 	}
 }
 
+// clientHello returns the first TLS record Go's client sends for a name.
+func clientHello(t *testing.T, name string) []byte {
+	t.Helper()
+	app, server := net.Pipe()
+	defer server.Close()
+	go func() {
+		defer app.Close()
+		_ = tls.Client(app, &tls.Config{ServerName: name, InsecureSkipVerify: true}).Handshake()
+	}()
+	head := make([]byte, 5)
+	if _, err := io.ReadFull(server, head); err != nil {
+		t.Fatal(err)
+	}
+	body := make([]byte, int(head[3])<<8|int(head[4]))
+	if _, err := io.ReadFull(server, body); err != nil {
+		t.Fatal(err)
+	}
+	return append(head, body...)
+}
+
 func TestSitePlaceChoosesTheLineFromTheHostLine(t *testing.T) {
 	ctrl := placesTable(t, false)
 	dials := make(chan dialed, 4)
-	_, dial := harnessOwners(t, ctrl, recordingDialer(dials, nil), owner("game"), nil)
+	dial := harnessOwners(t, ctrl, recordingDialer(dials, nil), owner("game"))
 	up := map[string]uint64{}
 	for _, c := range []struct{ host, line string }{{"dl.callofduty.com", "B"}, {"store.example", "A"}, {"callofduty.com", "B"}} {
 		app, err := dial()
@@ -121,7 +155,7 @@ func TestSitePlaceChoosesTheLineFromTheHostLine(t *testing.T) {
 func TestSitePlaceReadsATLSClientHello(t *testing.T) {
 	ctrl := placesTable(t, false)
 	dials := make(chan dialed, 1)
-	_, dial := harnessOwners(t, ctrl, recordingDialer(dials, nil), owner("game"), nil)
+	dial := harnessOwners(t, ctrl, recordingDialer(dials, nil), owner("game"))
 	app, err := dial()
 	if err != nil {
 		t.Fatal(err)
@@ -150,10 +184,68 @@ func TestSitePlaceReadsATLSClientHello(t *testing.T) {
 	}
 }
 
+// Download networks answer every lookup with other addresses, so a rule for
+// a site can only hold if the name alone decides. 1,000 connections go to
+// rotating addresses; every one the game opens to the ruled site takes line
+// B, and nothing else does, even when another app names the same site.
+func TestSitePlaceHoldsAcrossRotatingAddresses(t *testing.T) {
+	ctrl := placesTable(t, false)
+	dials := make(chan dialed, 1)
+	apps := map[netip.Addr]string{}
+	_, dialTo := harnessTo(t, ctrl, recordingDialer(dials, nil), ownersByAddress(func(to netip.AddrPort) string { return apps[to.Addr()] }), nil)
+	hellos := map[string][]byte{"dl.callofduty.com": clientHello(t, "dl.callofduty.com"), "cdn.example.net": clientHello(t, "cdn.example.net")}
+	random := rand.New(rand.NewPCG(12, 12))
+	const connections = 1000
+	right := 0
+	for i := range connections {
+		to := netip.AddrPortFrom(netip.AddrFrom4([4]byte{100, byte(64 + random.IntN(64)), byte(random.IntN(256)), byte(1 + random.IntN(254))}), 443)
+		app, site := "game", "cdn.example.net"
+		if i%4 == 3 {
+			app = "chrome"
+		}
+		if i%2 == 0 {
+			site = "dl.callofduty.com"
+		}
+		apps[to.Addr()] = app
+		want := "A"
+		if app == "game" && site == "dl.callofduty.com" {
+			want = "B"
+		}
+		first := []byte("GET / HTTP/1.1\r\nHost: " + site + "\r\n\r\n")
+		if i%3 == 0 {
+			first = hellos[site]
+		}
+		conn, err := dialTo(to)
+		if err != nil {
+			t.Fatalf("connection %d: %v", i, err)
+		}
+		if _, err := conn.Write(first); err != nil {
+			t.Fatal(err)
+		}
+		d := nextDial(t, dials)
+		got := make([]byte, len(first))
+		if _, err := io.ReadFull(d.remote, got); err != nil || string(got) != string(first) {
+			t.Fatalf("connection %d: the far end got %d bytes, %v", i, len(got), err)
+		}
+		if d.line == want && d.to == to {
+			right++
+		} else {
+			t.Errorf("connection %d: %s to %s for %s went on %s to %s", i, app, site, to, d.line, d.to)
+		}
+		conn.Close()
+		d.remote.Close()
+		delete(apps, to.Addr())
+	}
+	if right != connections {
+		t.Fatalf("%d of %d connections took their line", right, connections)
+	}
+	waitNoFlows(t, ctrl)
+}
+
 func TestSitePlaceWaitsBrieflyWhenTheServerSpeaksFirst(t *testing.T) {
 	ctrl := placesTable(t, false)
 	dials := make(chan dialed, 1)
-	_, dial := harnessOwners(t, ctrl, recordingDialer(dials, nil), owner("game"), nil)
+	dial := harnessOwners(t, ctrl, recordingDialer(dials, nil), owner("game"))
 	start := time.Now()
 	app, err := dial()
 	if err != nil {
@@ -162,7 +254,7 @@ func TestSitePlaceWaitsBrieflyWhenTheServerSpeaksFirst(t *testing.T) {
 	defer app.Close()
 	d := nextDial(t, dials)
 	defer d.remote.Close()
-	if waited := d.at.Sub(start); d.line != "A" || waited < FirstMessageWait-20*time.Millisecond || waited > FirstMessageWait+time.Second {
+	if waited := d.at.Sub(start); d.line != "A" || waited < sniff.FirstMessageWait-20*time.Millisecond || waited > sniff.FirstMessageWait+time.Second {
 		t.Fatalf("dialed on %s after %v", d.line, waited)
 	}
 	banner := "SSH-2.0-OpenSSH_9.6\r\n"
@@ -190,7 +282,7 @@ func TestOtherAppsStillDialBeforeTheHandshake(t *testing.T) {
 			return nil, ctx.Err()
 		}
 	}}
-	_, dial := harnessOwners(t, ctrl, d, owner("chrome"), nil)
+	dial := harnessOwners(t, ctrl, d, owner("chrome"))
 	done := make(chan error, 1)
 	go func() {
 		app, err := dial()
@@ -233,7 +325,7 @@ func TestRefusedSitePlaceConnectionIsReset(t *testing.T) {
 		t.Run(c.label, func(t *testing.T) {
 			ctrl := placesTable(t, c.blockB)
 			dials := make(chan dialed, 1)
-			_, dial := harnessOwners(t, ctrl, recordingDialer(dials, c.dialErr), owner("game"), nil)
+			dial := harnessOwners(t, ctrl, recordingDialer(dials, c.dialErr), owner("game"))
 			app, err := dial()
 			if err != nil {
 				t.Fatal(err)
@@ -261,7 +353,7 @@ func TestRefusedSitePlaceConnectionIsReset(t *testing.T) {
 func TestSitePlaceAppLeavingBeforeItsFirstMessage(t *testing.T) {
 	ctrl := placesTable(t, false)
 	dials := make(chan dialed, 1)
-	_, dial := harnessOwners(t, ctrl, recordingDialer(dials, nil), owner("game"), nil)
+	dial := harnessOwners(t, ctrl, recordingDialer(dials, nil), owner("game"))
 	app, err := dial()
 	if err != nil {
 		t.Fatal(err)

@@ -12,12 +12,6 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-// FirstMessageWait bounds how long an app with places matched by site name
-// may take to send its first bytes before its line is chosen without a name.
-// Apps that wait for the server to speak first (SSH, mail) pay it once per
-// connection. sing-box waits the same 300 ms by default.
-const FirstMessageWait = 300 * time.Millisecond
-
 // appSide is the app's end of a connection once its handshake is accepted:
 // the endpoint and the hooks that close or abort it while setup owns it.
 type appSide struct {
@@ -81,11 +75,11 @@ func (a *appSide) release(handedOff *bool) {
 }
 
 // readFirst reads the app's first message, up to sniff.MaxFirstMessage bytes
-// or FirstMessageWait, and the site name in it. The bytes go to the far end
-// once it is connected; an abort or the app closing ends the read early.
+// or sniff.FirstMessageWait, and the site name in it. The bytes go to the far
+// end once it is connected; an abort or the app closing ends the read early.
 func readFirst(a *appSide) ([]byte, string) {
 	conn := gonet.NewTCPConn(&a.relay.queue, a.ep)
-	_ = conn.SetReadDeadline(time.Now().Add(FirstMessageWait))
+	_ = conn.SetReadDeadline(time.Now().Add(sniff.FirstMessageWait))
 	defer conn.SetReadDeadline(time.Time{})
 	buf := make([]byte, 0, sniff.MaxFirstMessage)
 	for len(buf) < cap(buf) {

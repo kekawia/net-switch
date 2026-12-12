@@ -52,10 +52,19 @@ func harness(t *testing.T, c flowapi.Controller, d testfake.Dialer) (*Forwarder,
 
 func harnessPackets(t *testing.T, c flowapi.Controller, d testfake.Dialer, observe func(*Forwarder, []byte)) (*Forwarder, func() (*gonet.TCPConn, error)) {
 	t.Helper()
-	return harnessOwners(t, c, d, &testfake.Owners{}, observe)
+	f, dialTo := harnessTo(t, c, d, &testfake.Owners{}, observe)
+	return f, func() (*gonet.TCPConn, error) { return dialTo(netip.MustParseAddrPort("203.0.113.7:443")) }
 }
 
-func harnessOwners(t *testing.T, c flowapi.Controller, d testfake.Dialer, owners platform.OwnerLookup, observe func(*Forwarder, []byte)) (*Forwarder, func() (*gonet.TCPConn, error)) {
+func harnessOwners(t *testing.T, c flowapi.Controller, d testfake.Dialer, owners platform.OwnerLookup) func() (*gonet.TCPConn, error) {
+	t.Helper()
+	_, dialTo := harnessTo(t, c, d, owners, nil)
+	return func() (*gonet.TCPConn, error) { return dialTo(netip.MustParseAddrPort("203.0.113.7:443")) }
+}
+
+// harnessTo returns a forwarder and a dial from the app's stack to any IPv4
+// address and port.
+func harnessTo(t *testing.T, c flowapi.Controller, d testfake.Dialer, owners platform.OwnerLookup, observe func(*Forwarder, []byte)) (*Forwarder, func(netip.AddrPort) (*gonet.TCPConn, error)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	links := [2]*orderedChannel{{Endpoint: channel.New(1024, ns.MTU, "")}, {Endpoint: channel.New(1024, ns.MTU, "")}}
@@ -107,10 +116,10 @@ func harnessOwners(t *testing.T, c flowapi.Controller, d testfake.Dialer, owners
 		}
 		wg.Wait()
 	})
-	dial := func() (*gonet.TCPConn, error) {
+	dial := func(to netip.AddrPort) (*gonet.TCPConn, error) {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		return gonet.DialTCPWithBind(ctx, stacks[0], tcpip.FullAddress{NIC: 1, Addr: appIP}, tcpip.FullAddress{Addr: tcpip.AddrFrom4([4]byte{203, 0, 113, 7}), Port: 443}, ipv4.ProtocolNumber)
+		return gonet.DialTCPWithBind(ctx, stacks[0], tcpip.FullAddress{NIC: 1, Addr: appIP}, tcpip.FullAddress{Addr: tcpip.AddrFrom4(to.Addr().As4()), Port: to.Port()}, ipv4.ProtocolNumber)
 	}
 	return f, dial
 }

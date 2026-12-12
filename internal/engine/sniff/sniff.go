@@ -12,7 +12,13 @@ import (
 	"bytes"
 	"net/netip"
 	"strings"
+	"time"
 )
+
+// FirstMessageWait bounds how long an app's first message may take before its
+// line is chosen without a name. Apps that wait for the server to speak first
+// (SSH, mail) pay it once per connection. sing-box waits 300 ms by default.
+const FirstMessageWait = 300 * time.Millisecond
 
 // Status says how far a first message has been read.
 type Status uint8
