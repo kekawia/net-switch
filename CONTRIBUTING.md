@@ -83,7 +83,9 @@ Windows and Linux runners run them. A pull request, and its merge to `main`,
 run a lighter set chosen from the files they change. The full set runs every
 night on `main`, and by hand from each workflow's Run workflow button (for CI,
 tick "Run every regular CI job"): tag a release only on a commit the full set
-passed. A
+passed. Before a tag, also run "Installed performance and soak" by hand on
+that commit with comparison only, on both architectures; the release runs
+its soaks. A
 pull request tests on x64 only and checks that every Go tree still vets and
 builds for ARM64. The Wintun session suite and the OS port limit case of
 Windows acceptance run only in the full set; the service lifecycle, native

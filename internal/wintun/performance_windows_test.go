@@ -54,6 +54,9 @@ func tcpEcho(t *testing.T, f *fixture) func() {
 		}
 	}
 	link := ns.NewLink()
+	if f.linkMTU != 0 {
+		link.SetMTU(f.linkMTU)
+	}
 	stack, err := ns.New(link, ns.DefaultOptions())
 	must(t, err)
 	address := tcpip.AddrFrom4([4]byte{198, 19, 240, 2})

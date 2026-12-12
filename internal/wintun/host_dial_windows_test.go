@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -54,11 +55,18 @@ func retryHostOpen[T any](now func() time.Duration, attempt func() (T, error)) (
 
 func dialHostTCP4(t *testing.T) (net.Conn, error) {
 	t.Helper()
+	return dialHostTCP4Control(t, nil)
+}
+
+// dialHostTCP4Control runs control on the socket before it connects, where
+// options that shape the handshake, such as the receive buffer, must be set.
+func dialHostTCP4Control(t *testing.T, control func(network, address string, c syscall.RawConn) error) (net.Conn, error) {
+	t.Helper()
 	const (
 		localIP = "198.19.240.1"
 		remote  = "198.19.240.2:9002"
 	)
-	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(localIP)}, Timeout: 5 * time.Second}
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(localIP)}, Timeout: 5 * time.Second, Control: control}
 	c, attempts, firstErr, err := retryHostOpen(winclock.Now, func() (net.Conn, error) {
 		return d.Dial("tcp4", remote)
 	})
