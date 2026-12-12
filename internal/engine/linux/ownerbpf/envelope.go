@@ -83,14 +83,16 @@ type cookieActorRef struct {
 }
 
 // trackedCookie is a 40-byte pointer-free (noscan) map value holding the
-// cookie's earliest observation timestamp, current netlink sweep mark, and
-// inline first actor incarnation so single-actor sockets allocate zero slices.
+// cookie's earliest observation timestamp, current netlink sweep mark, whether
+// the last complete sweep missed it, and inline first actor incarnation so
+// single-actor sockets allocate zero slices.
 type trackedCookie struct {
 	observedMono int64
 	first        cookieActorRef
 	liveSweep    uint32
 	hasFirst     bool
-	_            [3]byte
+	missedOnce   bool
+	_            [2]byte
 }
 
 var (
@@ -114,6 +116,8 @@ type ProvenanceRuntime struct {
 	multiCookieActors map[uint64][]cookieActorRef
 	actorRefCookies   map[ActorIdentityKey]int
 	liveSweepSeq      uint32
+	// missedCookiesSeenAgain is guarded by mu.
+	missedCookiesSeenAgain uint64
 }
 
 func NewProvenanceRuntime(epoch uint64, ledger *IdentityLedger, slots *SocketSlotTable) *ProvenanceRuntime {
@@ -565,15 +569,25 @@ func (rt *ProvenanceRuntime) MarkCookiesLive(cookies []uint64, sweep uint32) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	for _, cookie := range cookies {
-		if tc, ok := rt.cookies[cookie]; ok && tc.liveSweep != sweep {
+		if tc, ok := rt.cookies[cookie]; ok && (tc.liveSweep != sweep || tc.missedOnce) {
+			if tc.missedOnce {
+				rt.missedCookiesSeenAgain++
+			}
 			tc.liveSweep = sweep
+			tc.missedOnce = false
 			rt.cookies[cookie] = tc
 		}
 	}
 }
 
 // CollectDeadCookies returns tracked cookies observed strictly before started
-// that were not marked during sweep.
+// that this complete sweep and the complete sweep before it both missed, with
+// no sweep marking them in between. One missed sweep is not proof: the kernel
+// sends a sock_diag dump in parts and resumes each part by position within a
+// hash slot, so a socket that closes between two parts hides the next live
+// socket of its slot, and nothing marks the dump as interrupted
+// (net/ipv4/udp_diag.c, net/ipv4/inet_diag.c). Retiring a live cookie drops
+// its socket's identity, and the engine then closes the flow it carries.
 func (rt *ProvenanceRuntime) CollectDeadCookies(started time.Time, sweep uint32) []uint64 {
 	if rt == nil || sweep == 0 {
 		return nil
@@ -583,36 +597,28 @@ func (rt *ProvenanceRuntime) CollectDeadCookies(started time.Time, sweep uint32)
 	defer rt.mu.Unlock()
 	var dead []uint64
 	for cookie, tc := range rt.cookies {
-		if tc.observedMono >= cutoff {
+		if tc.observedMono >= cutoff || tc.liveSweep == sweep {
 			continue
 		}
-		if tc.liveSweep != sweep {
+		if tc.missedOnce {
 			dead = append(dead, cookie)
+			continue
 		}
+		tc.missedOnce = true
+		rt.cookies[cookie] = tc
 	}
 	return dead
 }
 
-// ReconcileLiveCookies returns tracked cookies observed strictly before started
-// that are absent from live, ensuring missed netlink destroy notifications
-// never leak socket slots, BPF actor rows, or retained snapshots.
-func (rt *ProvenanceRuntime) ReconcileLiveCookies(started time.Time, live map[uint64]struct{}) []uint64 {
+// MissedCookiesSeenAgain counts tracked cookies one complete sweep missed and
+// a later sweep listed: sockets a single sweep would have retired while live.
+func (rt *ProvenanceRuntime) MissedCookiesSeenAgain() uint64 {
 	if rt == nil {
-		return nil
+		return 0
 	}
-	cutoff := monoSinceOrigin(started)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	var dead []uint64
-	for cookie, tc := range rt.cookies {
-		if tc.observedMono >= cutoff {
-			continue
-		}
-		if _, ok := live[cookie]; !ok {
-			dead = append(dead, cookie)
-		}
-	}
-	return dead
+	return rt.missedCookiesSeenAgain
 }
 
 // SyncActors runs fn under rt.mu with access to the ledger and the compact
