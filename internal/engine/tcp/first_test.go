@@ -152,6 +152,87 @@ func TestSitePlaceChoosesTheLineFromTheHostLine(t *testing.T) {
 	}
 }
 
+// relayOnlyPeer is Windows' outgoing socket once dialed: bytes reach it only
+// through the relay's nonblocking calls, and every plain call is refused.
+type relayOnlyPeer struct{ *readyPeer }
+
+var errRelayOnly = errors.New("relay only")
+
+func (relayOnlyPeer) Read([]byte) (int, error)         { return 0, errRelayOnly }
+func (relayOnlyPeer) Write([]byte) (int, error)        { return 0, errRelayOnly }
+func (relayOnlyPeer) SetDeadline(time.Time) error      { return errRelayOnly }
+func (relayOnlyPeer) SetReadDeadline(time.Time) error  { return errRelayOnly }
+func (relayOnlyPeer) SetWriteDeadline(time.Time) error { return errRelayOnly }
+
+// The first message reaches the far end the way all later bytes do, through
+// the relay: a site with a place and a site without one, from the same app,
+// both get their request out on their line and their answer back.
+func TestSitePlaceFirstMessageGoesThroughTheRelay(t *testing.T) {
+	ctrl := placesTable(t, false)
+	type peerOn struct {
+		line string
+		peer *readyPeer
+	}
+	peers := make(chan peerOn, 1)
+	d := testfake.Dialer{TCPFunc: func(_ context.Context, line string, _ netip.AddrPort) (platform.TCPConn, error) {
+		p := newReadyPeer()
+		peers <- peerOn{line, p}
+		return relayOnlyPeer{p}, nil
+	}}
+	dial := harnessOwners(t, ctrl, d, owner("game"))
+	for _, c := range []struct{ host, line string }{{"dl.callofduty.com", "B"}, {"store.example", "A"}} {
+		app, err := dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := "GET /file.bin HTTP/1.1\r\nHost: " + c.host + "\r\n\r\n"
+		if _, err := app.Write([]byte(request)); err != nil {
+			t.Fatal(err)
+		}
+		var got peerOn
+		select {
+		case got = <-peers:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s: no dial", c.host)
+		}
+		if got.line != c.line {
+			t.Fatalf("%s: dialed on %s, want %s", c.host, got.line, c.line)
+		}
+		peer := got.peer
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			peer.mu.Lock()
+			sent := peer.upload.String()
+			peer.mu.Unlock()
+			if sent == request {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: the far end got %q", c.host, sent)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		answer := "HTTP/1.1 204 No Content\r\n\r\n"
+		peer.mu.Lock()
+		peer.download.WriteString(answer)
+		peer.eof = true
+		wake := peer.wake
+		peer.mu.Unlock()
+		wake()
+		_ = app.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if back, err := io.ReadAll(app); err != nil || string(back) != answer {
+			t.Fatalf("%s: answer %q %v", c.host, back, err)
+		}
+		app.Close()
+		select {
+		case <-peer.closed:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s: relay did not close", c.host)
+		}
+	}
+	waitNoFlows(t, ctrl)
+}
+
 func TestSitePlaceReadsATLSClientHello(t *testing.T) {
 	ctrl := placesTable(t, false)
 	dials := make(chan dialed, 1)

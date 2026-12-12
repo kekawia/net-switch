@@ -7,7 +7,6 @@ import (
 	"github.com/kekawia/net-switch/internal/engine/flowapi"
 	"github.com/kekawia/net-switch/internal/engine/sniff"
 	"gvisor.dev/gvisor/pkg/tcpip"
-	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	gtcp "gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
@@ -74,25 +73,43 @@ func (a *appSide) release(handedOff *bool) {
 	a.relay.queue.EventUnregister(&a.closed)
 }
 
-// readFirst reads the app's first message, up to sniff.MaxFirstMessage bytes
-// or sniff.FirstMessageWait, and the site name in it. The bytes go to the far
-// end once it is connected; an abort or the app closing ends the read early.
-func readFirst(a *appSide) ([]byte, string) {
-	conn := gonet.NewTCPConn(&a.relay.queue, a.ep)
-	_ = conn.SetReadDeadline(time.Now().Add(sniff.FirstMessageWait))
-	defer conn.SetReadDeadline(time.Time{})
-	buf := make([]byte, 0, sniff.MaxFirstMessage)
-	for len(buf) < cap(buf) {
-		n, err := conn.Read(buf[len(buf):cap(buf)])
-		buf = buf[:len(buf)+n]
+// readFirst peeks at the app's first message, up to sniff.MaxFirstMessage
+// bytes or sniff.FirstMessageWait, and returns the site name in it. The bytes
+// stay queued in the app's endpoint and reach the far end through the relay
+// like every later byte: Windows' relay sockets refuse a plain write. An
+// abort, or the app closing or resetting, ends the wait early.
+func readFirst(a *appSide) string {
+	arrived := make(chan struct{}, 1)
+	entry := waiter.NewFunctionEntry(waiter.ReadableEvents|waiter.EventHUp|waiter.EventErr, func(waiter.EventMask) {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+	})
+	// Registered before the first peek, so bytes arriving between a peek and
+	// the wait still wake it.
+	a.relay.queue.EventRegister(&entry)
+	defer a.relay.queue.EventUnregister(&entry)
+	timer := time.NewTimer(sniff.FirstMessageWait)
+	defer timer.Stop()
+	buf := make([]byte, sniff.MaxFirstMessage)
+	for {
+		w := tcpip.SliceWriter(buf)
+		result, err := a.ep.Read(&w, tcpip.ReadOptions{Peek: true})
+		n := result.Count
 		if n > 0 {
-			if name, status := sniff.Stream(buf); status != sniff.More {
-				return buf, name
+			if name, status := sniff.Stream(buf[:n]); status != sniff.More {
+				return name
 			}
 		}
-		if err != nil {
-			break
+		// A full peek, the app's FIN or reset, or an abort: no more is coming.
+		if _, empty := err.(*tcpip.ErrWouldBlock); n == len(buf) || (err != nil && !empty) || gtcp.EndpointState(a.ep.State()) != gtcp.StateEstablished {
+			return ""
+		}
+		select {
+		case <-arrived:
+		case <-timer.C:
+			return ""
 		}
 	}
-	return buf, ""
 }

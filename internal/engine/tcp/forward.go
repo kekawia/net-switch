@@ -331,10 +331,10 @@ func (f *Forwarder) open(r *gtcp.ForwarderRequest) {
 	cancelLookup()
 	// An app with places matched by site name names the site in its first
 	// message, which it sends only once its handshake is done. For it the
-	// app's side is accepted first and the line chosen from that message;
-	// every other connection keeps the order below: dial, then accept.
+	// app's side is accepted first and the line chosen from that message,
+	// which stays queued for the relay; every other connection keeps the
+	// order below: dial, then accept.
 	var side *appSide
-	var first []byte
 	var decision flowapi.Decision
 	var err error
 	if named, ok := ticket.(flowapi.NamedTicket); ok && named.WantsName(owner) {
@@ -350,9 +350,7 @@ func (f *Forwarder) open(r *gtcp.ForwarderRequest) {
 				side.abort()
 			}
 		}()
-		var name string
-		first, name = readFirst(side)
-		decision, err = named.ResolveNamed(owner, name)
+		decision, err = named.ResolveNamed(owner, readFirst(side))
 	} else {
 		decision, err = ticket.Resolve(owner)
 	}
@@ -401,15 +399,6 @@ func (f *Forwarder) open(r *gtcp.ForwarderRequest) {
 		}
 		defer side.release(&handedOff)
 	}
-	if len(first) > 0 {
-		// The far end gets the app's first message before anything else.
-		_ = remote.SetWriteDeadline(time.Now().Add(DialTimeout))
-		_, err := remote.Write(first)
-		_ = remote.SetWriteDeadline(time.Time{})
-		if err != nil {
-			return
-		}
-	}
 	relay, ep, abort := side.relay, side.ep, side.abort
 	wq := &relay.queue
 	rx, tx := ticket.Buffers()
@@ -447,9 +436,6 @@ func (f *Forwarder) open(r *gtcp.ForwarderRequest) {
 		ticket.Established(a.AddrPort().Addr())
 	} else {
 		ticket.Established(netip.Addr{})
-	}
-	if len(first) > 0 {
-		c.countTransfer(true, uint64(len(first)))
 	}
 	if ready, ok := remote.(platform.ReadyTCP); ok {
 		stopRemote()
