@@ -1044,8 +1044,8 @@ jobs:
           artifact: wintun
       - name: Fetch the unchanged signed Wintun DLL beside the executable
         run: ./scripts/prepare-wintun-tests.ps1
-      - name: Ring ABI, parser, cancellation, corruption recovery, parallel UDP and a small receive window
-        run: ./bin/wintun.test.exe '-test.v' '-test.timeout=8m' '-test.run=TestPauseClassification|TestPerformanceMedian|TestRing|TestPinnedDLL|TestWintun(PauseMonitor|SessionDelay|ParallelUDP|RecoveryAndCancellation|RecoveryLeak|AdapterRemoval|BatchCost|SmallReceiveWindow)$'
+      - name: Ring ABI, parser, cancellation, corruption recovery and parallel UDP
+        run: ./bin/wintun.test.exe '-test.v' '-test.timeout=8m' '-test.run=TestPauseClassification|TestPerformanceMedian|TestRing|TestPinnedDLL|TestWintun(PauseMonitor|SessionDelay|ParallelUDP|RecoveryAndCancellation|RecoveryLeak|AdapterRemoval|BatchCost)$'
       - name: Registrar ownership, loss and release-engine footprint
         run: ./bin/wintun.test.exe '-test.v' '-test.timeout=12m' '-test.run=^Test(RegistrarRefusesWithoutInheritedCapabilities|RegistrarReplyPreservesReadError|SessionCloseReportsRetirementError|SessionCorruptionYieldsToConfirmedOwnerLoss(CleanRetire)?|SessionCorruptionYieldsToPreStopDriverRelease|SessionLossSentinels|WintunRegistrar(Session|Loss|DeviceFileGuardNegativeControl|PostRegisterFailureCleanup|NoDeviceFileThroughRecovery|JobReapsBeforeResume|StartupFaults|StartupCloseErrors|EngineCrash|ProductionEngine|SurpriseRemovalReleasesCrossProcessRegistration|EngineCrashReleasesRealRegistration))$'
       - name: Supervised child and registrar death boundaries

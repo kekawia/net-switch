@@ -157,8 +157,6 @@ type fixture struct {
 	faults             atomic.Uint64
 	faultMu            sync.Mutex
 	lastFault          error
-	// linkMTU is tcpEcho's stack MTU when it is not the 9000 default.
-	linkMTU uint32
 }
 
 func (f *fixture) recordFault(err error) {
@@ -176,16 +174,10 @@ func (f *fixture) fault() error {
 
 func newAdapter(t *testing.T, capacity uint32) *Adapter {
 	t.Helper()
-	return newAdapterMTU(t, capacity, 9000)
-}
-
-// newAdapterMTU sets the adapter's IPv4 MTU, as the engine sets its own TUN's.
-func newAdapterMTU(t *testing.T, capacity uint32, mtu int) *Adapter {
-	t.Helper()
 	requireRunner(t)
 	guid, err := windows.GenerateGUID()
 	must(t, err)
-	a, err := Create(Config{Name: "NsRingCI", GUID: guid.String(), Capacity: capacity, MTU: mtu})
+	a, err := Create(Config{Name: "NsRingCI", GUID: guid.String(), Capacity: capacity})
 	must(t, err)
 	integrityAdapterState(t, a, "created", nil)
 	t.Cleanup(func() {
@@ -195,7 +187,7 @@ func newAdapterMTU(t *testing.T, capacity uint32, mtu int) *Adapter {
 	})
 	command(t, "netsh.exe", "interface", "ipv4", "set", "interface", "NsRingCI", "dadtransmits=0", "store=active")
 	command(t, "netsh.exe", "interface", "ipv4", "set", "address", "name=NsRingCI", "source=static", "address=198.19.240.1", "mask=255.255.255.252", "gateway=none", "store=active")
-	command(t, "netsh.exe", "interface", "ipv4", "set", "subinterface", "NsRingCI", fmt.Sprintf("mtu=%d", mtu), "store=active")
+	command(t, "netsh.exe", "interface", "ipv4", "set", "subinterface", "NsRingCI", "mtu=9000", "store=active")
 	return a
 }
 

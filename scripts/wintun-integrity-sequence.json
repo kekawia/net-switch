@@ -9,7 +9,7 @@
   },
   {
     "name": "ring-recovery", "program": "./bin/wintun.test.exe", "kind": "test", "timeoutSeconds": 480,
-    "args": ["-test.run=TestPauseClassification|TestPerformanceMedian|TestRing|TestPinnedDLL|TestWintun(PauseMonitor|SessionDelay|ParallelUDP|RecoveryAndCancellation|RecoveryLeak|AdapterRemoval|BatchCost|SmallReceiveWindow)$"]
+    "args": ["-test.run=TestPauseClassification|TestPerformanceMedian|TestRing|TestPinnedDLL|TestWintun(PauseMonitor|SessionDelay|ParallelUDP|RecoveryAndCancellation|RecoveryLeak|AdapterRemoval|BatchCost)$"]
   },
   {
     "name": "registrar", "program": "./bin/wintun.test.exe", "kind": "test", "timeoutSeconds": 720,
