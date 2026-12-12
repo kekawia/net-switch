@@ -20,7 +20,12 @@ import (
 )
 
 const (
-	MaxPacketSize      = 65535
+	MaxPacketSize = 65535
+	// MaxWritePacket is the largest packet WriteBatch can always deliver. The
+	// receive guard sometimes adds shiftBytes to an entry, and the entry must
+	// still fit MaxPacketSize; a larger packet is dropped each time that
+	// happens. The TUN's MTU must not exceed it.
+	MaxWritePacket     = MaxPacketSize - shiftBytes
 	MinCapacity        = 128 << 10
 	MaxCapacity        = 64 << 20
 	ringHeader         = 12

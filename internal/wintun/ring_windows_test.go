@@ -151,6 +151,55 @@ func TestRingBatchWakeAndFullDrop(t *testing.T) {
 	}
 }
 
+// An entry that would end where an entry of the lap before ended gets
+// shiftBytes more (receiveGuard.shift). A MaxPacketSize packet has no room for
+// them and is dropped, and while every packet in flight is that large (a bulk
+// download at the TUN's MTU) each retry meets the same collision: all of them
+// were dropped until a smaller packet changed the spacing. On 2026-12-11 this
+// stalled a v1.0.1 qualification download on ARM64 for 30 s. A packet of
+// MaxWritePacket bytes always takes the shift.
+func TestRingShiftKeepsLargestWritablePacket(t *testing.T) {
+	for _, tc := range []struct {
+		size    int
+		written bool
+	}{{MaxWritePacket, true}, {MaxPacketSize, false}} {
+		t.Run(fmt.Sprint(tc.size), func(t *testing.T) {
+			event, err := windows.CreateEvent(nil, 0, 0, nil)
+			must(t, err)
+			defer windows.CloseHandle(event)
+			r := &rings{receive: ring{make([]byte, MinCapacity+ringHeader+ringSlack), MinCapacity}, writeEvent: event}
+			big := make([]byte, tc.size)
+			entrySize := aligned(uint32(tc.size) + 4)
+			// One full-size entry, released; then a filler whose entry makes the
+			// next full-size entry end exactly one lap after the first.
+			if n, dropped, err := r.write([][]byte{big}); err != nil || n != 1 || dropped != 0 {
+				t.Fatalf("first: %d %d %v", n, dropped, err)
+			}
+			r.receive.store(0, entrySize)
+			filler := make([]byte, MinCapacity-entrySize-4)
+			if n, dropped, err := r.write([][]byte{filler}); err != nil || n != 1 || dropped != 0 || r.guard.counts.shiftedEntries != 0 {
+				t.Fatalf("filler: %d %d %v %+v", n, dropped, err, r.guard.counts)
+			}
+			r.receive.store(0, r.tail)
+			for attempt := range 2 {
+				n, dropped, err := r.write([][]byte{big})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.written {
+					if n != 1 || dropped != 0 || r.guard.counts.shiftedEntries != 1 {
+						t.Fatalf("largest writable packet dropped at the shift: %d %d %+v", n, dropped, r.guard.counts)
+					}
+					return
+				}
+				if n != 0 || dropped != 1 {
+					t.Fatalf("attempt %d: %d written, %d dropped; MaxPacketSize cannot carry the shift", attempt, n, dropped)
+				}
+			}
+		})
+	}
+}
+
 func TestRingReadRejectsDamagedPacket(t *testing.T) {
 	r := &rings{send: ring{make([]byte, MinCapacity+ringHeader+ringSlack), MinCapacity}}
 	p := testPacket()
