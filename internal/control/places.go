@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -85,7 +86,7 @@ func parsePlace(site, port string) (policy.Place, error) {
 	if strings.Contains(site, "://") {
 		u, err := url.Parse(site)
 		if err != nil || u.Hostname() == "" {
-			return p, bad(placeWhereError)
+			return p, badField("site", placeWhereError)
 		}
 		site = u.Host
 	}
@@ -93,7 +94,7 @@ func parsePlace(site, port string) (policy.Place, error) {
 	host, after, hasPort := splitPort(site)
 	if hasPort {
 		if after == "" || port != "" && port != after {
-			return p, bad(placePortError)
+			return p, badField("port", placePortError)
 		}
 		port = after
 	}
@@ -101,23 +102,23 @@ func parsePlace(site, port string) (policy.Place, error) {
 	if port != "" {
 		from, to, ok := parsePorts(port)
 		if !ok {
-			return p, bad(placePortError)
+			return p, badField("port", placePortError)
 		}
 		p.PortFrom, p.PortTo = from, to
 	}
 	switch {
 	case site == "":
 		if port == "" {
-			return p, bad(placeWhereError)
+			return p, badField("site", placeWhereError)
 		}
 	case strings.Contains(site, "/"):
 		prefix, err := netip.ParsePrefix(site)
 		if err != nil || prefix.Addr().Zone() != "" {
-			return p, bad(placeWhereError)
+			return p, badField("site", placeWhereError)
 		}
 		if prefix.Addr().Is4In6() {
 			if prefix.Bits() < 96 {
-				return p, bad(placeWhereError)
+				return p, badField("site", placeWhereError)
 			}
 			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
 		}
@@ -125,7 +126,7 @@ func parsePlace(site, port string) (policy.Place, error) {
 	default:
 		if addr, err := netip.ParseAddr(site); err == nil {
 			if addr.Zone() != "" {
-				return p, bad(placeWhereError)
+				return p, badField("site", placeWhereError)
 			}
 			addr = addr.Unmap()
 			p.Prefix = netip.PrefixFrom(addr, addr.BitLen())
@@ -134,7 +135,7 @@ func parsePlace(site, port string) (policy.Place, error) {
 		name, ok := sniff.CleanName(strings.TrimPrefix(site, "*."))
 		// A site name has a dot: "callofduty" alone is a typing slip.
 		if !ok || !strings.Contains(name, ".") {
-			return p, bad(placeWhereError)
+			return p, badField("site", placeWhereError)
 		}
 		p.Name = name
 	}
@@ -280,16 +281,46 @@ func (c *Core) changePlaces(ctx context.Context, b map[string]any) error {
 	return c.ApplyPolicy(ctx)
 }
 
+// placesOfLocked returns the places saved for one app, by its key or its
+// sandbox identity.
+func (c *Core) placesOfLocked(key, identity string) []policy.Place {
+	var out []policy.Place
+	for _, a := range c.placesLocked() {
+		if k := c.appKey(a.Path); k == key || identity != "" && k == c.appKey(identity) {
+			out = append(out, a.Places...)
+		}
+	}
+	return out
+}
+
 // appPlacesLocked returns the places saved for an app row, for the window.
 func (c *Core) appPlacesLocked(key, identity string) []map[string]any {
 	var out []map[string]any
-	for _, a := range c.placesLocked() {
-		if k := c.appKey(a.Path); k != key && (identity == "" || k != c.appKey(identity)) {
-			continue
+	for _, p := range c.placesOfLocked(key, identity) {
+		site, port := placeText(p)
+		out = append(out, map[string]any{"site": site, "port": port, "line": p.Line})
+	}
+	return out
+}
+
+// placeTargetsLocked returns the lines an app's places send connections to
+// right now, after failover.
+func (c *Core) placeTargetsLocked(key, identity string, s engine.Snapshot) []string {
+	var out []string
+	for _, p := range c.placesOfLocked(key, identity) {
+		if t := c.targetLocked(p.Line, s); t != "" && !slices.Contains(out, t) {
+			out = append(out, t)
 		}
-		for _, p := range a.Places {
-			site, port := placeText(p)
-			out = append(out, map[string]any{"site": site, "port": port, "line": p.Line})
+	}
+	return out
+}
+
+// keepCommon keeps the IDs of a that are also in b, in a's order.
+func keepCommon(a, b []string) []string {
+	out := []string{}
+	for _, id := range a {
+		if slices.Contains(b, id) {
+			out = append(out, id)
 		}
 	}
 	return out

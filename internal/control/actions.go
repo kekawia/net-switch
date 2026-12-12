@@ -619,6 +619,12 @@ func (c *Core) reconnect(ctx context.Context, key string) (map[string]any, error
 	if !shared {
 		routed = c.tracker.ConnectionIDsOffLine(key, target)
 		outside = c.outside.IDsOffLine(key, target)
+		// Connections on a line the app's places use may be to those places,
+		// where they belong.
+		for _, line := range c.placeTargetsLocked(key, identity, s) {
+			routed = keepCommon(routed, c.tracker.ConnectionIDsOffLine(key, line))
+			outside = keepCommon(outside, c.outside.IDsOffLine(key, line))
+		}
 	}
 	tuples := []platform.TCPSelector{}
 	for _, id := range outside {

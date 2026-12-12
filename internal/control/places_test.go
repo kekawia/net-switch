@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -55,9 +57,14 @@ func TestParsePlaceReadsWhatPeopleType(t *testing.T) {
 	} {
 		got, err := parsePlace(c.site, c.port)
 		if c.err != "" {
+			// The window marks the box the mistake is in.
+			field := "site"
+			if c.err == placePortError {
+				field = "port"
+			}
 			var client *ClientError
-			if !errors.As(err, &client) || client.Error() != c.err {
-				t.Errorf("%q %q: %v, want %q", c.site, c.port, err, c.err)
+			if !errors.As(err, &client) || client.Error() != c.err || client.Field != field {
+				t.Errorf("%q %q: %#v, want %q under %s", c.site, c.port, err, c.err, field)
 			}
 			continue
 		}
@@ -264,6 +271,73 @@ func TestAppPlacesSurviveAServiceRestart(t *testing.T) {
 	}
 	if restarted.pendingRevision == nil || fmt.Sprint(restarted.pendingRevision.Policy.Places) != want {
 		t.Fatalf("desired revision after the restart: %+v", restarted.pendingRevision)
+	}
+}
+
+// The window learns which box a mistake is in, so that box turns red.
+func TestPlaceMistakeNamesItsBox(t *testing.T) {
+	c, _, _, _ := testCore(t, map[string]any{"lines": testLines()})
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h := &HTTP{Core: c, Port: 47821, Token: "test"}
+	for body, want := range map[string]string{
+		`{"path":"C:\\Games\\cod.exe","site":"callofduty","line":"b2"}`:               `{"error":"` + placeWhereError + `","field":"site"}`,
+		`{"path":"C:\\Games\\cod.exe","port":"99999","line":"b2"}`:                    `{"error":"` + placePortError + `","field":"port"}`,
+		`{"path":"C:\\Games\\cod.exe","site":"callofduty.com","line":"zz"}`:           `{"error":"That line isn’t there any more."}`,
+		`{"path":"C:\\Games\\cod.exe","site":"callofduty.com","port":"","line":"b2"}`: ``,
+	} {
+		r := httptest.NewRequest("POST", "http://127.0.0.1:47821/api/app-places", strings.NewReader(body))
+		r.Header.Set("X-Token", "test")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if want == "" {
+			if w.Code != 200 {
+				t.Fatalf("%s: %d %s", body, w.Code, w.Body)
+			}
+			continue
+		}
+		if got := strings.TrimSpace(w.Body.String()); w.Code != 400 || got != want {
+			t.Errorf("%s: %d %s, want %s", body, w.Code, got, want)
+		}
+	}
+}
+
+// Reconnect closes an app's connections that aren't where it belongs; those
+// on its places' line are, so they stay open.
+func TestReconnectLeavesConnectionsToPlacesOpen(t *testing.T) {
+	path := `C:\Games\cod.exe`
+	c, e, clock, _ := testCore(t, map[string]any{"lines": testLines(), "appLines": apps.Pins{{Path: path, LineID: "a1"}}})
+	ctx := context.Background()
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := placesAction(t, c, map[string]any{"path": path, "site": "callofduty.com", "line": "b2"}); err != nil {
+		t.Fatal(err)
+	}
+	connection := func(id, line string) engine.Connection {
+		x := engine.Connection{Connection: apps.Connection{ID: id, Start: clock.Now().Add(-time.Minute).Format(time.RFC3339Nano), Chains: []string{"line-" + line}, Download: 100}}
+		x.Metadata.ProcessPath = path
+		return x
+	}
+	e.connections = []engine.Connection{connection("game", "a1"), connection("download", "b2")}
+	if err := c.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var closing []string
+	e.beforeClose = func(r engine.CloseRequest) error {
+		closing = append(closing, r.ConnectionIDs...)
+		return nil
+	}
+	if _, err := c.reconnect(ctx, apps.AppKey(path)); err != nil || closing != nil {
+		t.Fatalf("reconnect closed %v (%v)", closing, err)
+	}
+	// Without the place, the same connection is off the app's line.
+	if err := placesAction(t, c, map[string]any{"path": path, "site": "callofduty.com", "remove": true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.reconnect(ctx, apps.AppKey(path)); err != nil || !reflect.DeepEqual(closing, []string{"download"}) {
+		t.Fatalf("reconnect closed %v (%v)", closing, err)
 	}
 }
 
