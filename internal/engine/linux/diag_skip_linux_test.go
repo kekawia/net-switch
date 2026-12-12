@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net/netip"
+	"os"
 	"syscall"
 	"testing"
 	"time"
@@ -26,6 +27,9 @@ import (
 // This test makes the kernel skip a live socket on purpose, then checks that
 // the engine's listing, which confirms a gap with a second dump, finds it.
 func TestUDPDumpSkipIsCaughtByASecondDump(t *testing.T) {
+	if os.Getenv("NETSWITCH_ISOLATED_NETNS") == "1" {
+		kernelLoopback(t) // a fresh network namespace starts with loopback down
+	}
 	const ports = 300
 	type socket struct {
 		fd   int
