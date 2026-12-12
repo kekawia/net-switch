@@ -6,6 +6,27 @@ change behavior.
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-12
+
+To update, use **Update now** in Net Switch, or download the installer below
+and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
+
+- **Places on another line.** An app can now send some of the sites it uses
+  to another line while everything else stays on its own line: keep a game on
+  the cable and let its downloads use the Wi-Fi, for example. Click the app's
+  name, type a site, an address or a port, and pick a line. A site also
+  covers the names under it, so `callofduty.com` covers `dl.callofduty.com`.
+  Net Switch reads the site from each new connection itself, so a place keeps
+  working when a download service hands out new addresses. Thanks to
+  AmirHsnii, who started this feature.
+- **Linux: games and calls keep their connection** when many other
+  connections close at the same moment. Net Switch could, rarely, take a live
+  one for a closed one and end it.
+
+The installers still aren't code-signed (see the
+[code signing policy](README.md#code-signing-policy)), so Windows SmartScreen
+may warn you: choose **More info**, then **Run anyway**.
+
 ## [1.0.1] - 2026-12-11
 
 To update, use **Update now** in Net Switch, or download the installer below

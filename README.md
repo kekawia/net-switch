@@ -19,6 +19,9 @@ two, or as many as you have.
 - **Pick a line per app.** Put the game download on one line and keep your
   browser and calls on another. You can choose a line for an app before it has
   even started, and the choice stays when the app updates itself.
+- **Send some sites on another line.** Keep a game on the cable and let its
+  downloads use the Wi-Fi: give the app a site, an address or a port, and
+  pick the line those connections take.
 - **Combine your lines.** New connections from the apps you haven't placed are
   spread across your lines. Downloads that open several connections at once
   (Steam, browsers, speed tests, download managers) can use all of them. **Auto**

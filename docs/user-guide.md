@@ -111,6 +111,32 @@ a small download first.
 Downloads that were already running when routing started also show up, with a
 note to pause and resume them.
 
+### Places on another line
+
+An app can send some of the places it connects to on another line while the
+rest stays on its own: a game on the cable with its downloads on the Wi-Fi,
+for example. Click the app's name to open its panel. Under **Places on another
+line**, type a site (`callofduty.com`), an address (`203.0.113.7`) or a range
+(`203.0.113.0/24`), and a port or port range if you want only those. Pick a
+line and press **Add**. A port with no site covers every site on that port. A
+link copied from your browser works too: Net Switch keeps the site and the
+port.
+
+A site also covers the names under it: `callofduty.com` covers
+`dl.callofduty.com`. When two places fit a connection, the more specific one
+wins, so their order doesn't matter. The app's row shows how many places it
+has and on which lines.
+
+Net Switch reads the site from each new connection itself, so a place keeps
+working when a download service hands out new addresses. To read it, Net
+Switch waits for the app's first message before it picks the line. Most apps
+send it at once; on the rare connection where the server speaks first (mail,
+SSH), the wait is a third of a second. Apps without places never wait.
+
+Like an app's line, a place moves new connections only, and it moves to your
+next line when its line drops. An app can have up to 50 places, and up to 200
+for all apps together.
+
 ## Combining your lines
 
 **Combine** spreads new connections from every app you haven't given a line
