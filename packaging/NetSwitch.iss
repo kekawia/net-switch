@@ -22,6 +22,8 @@
 AppId={{3ECce0AD-AE44-4768-8219-2C15C098976C}
 AppName=Net Switch
 AppVersion={#AppVersion}
+; The file version Explorer shows, and SignPath checks, on the installer.
+VersionInfoVersion={#AppVersion}
 AppPublisher=Net Switch
 DefaultDirName={autopf}\Net Switch
 DefaultGroupName=Net Switch
@@ -45,6 +47,13 @@ SolidCompression=yes
 CloseApplications=no
 RestartApplications=no
 UninstallLogging=yes
+#ifdef SignedUninstallerDir
+; Signed releases only (scripts/build-windows-installer.ps1 -ForSigning and
+; -SignedFrom): the uninstaller, which is also Setup's temporary copy of
+; itself, carries the signature SignPath put on the file in this folder.
+SignedUninstaller=yes
+SignedUninstallerDir={#SignedUninstallerDir}
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked

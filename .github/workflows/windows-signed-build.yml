@@ -1,0 +1,260 @@
+name: Signed Windows build
+
+# Both Windows installers, with every program of ours signed through SignPath
+# (https://signpath.org, project net-switch). Two signing requests, each
+# covering both architectures, so a release waits for two approvals in
+# SignPath:
+#   1. programs (.signpath/programs.xml): the five Go programs and Inno's
+#      uninstaller, from the first build;
+#   2. installers (.signpath/installers.xml): the installers built around them.
+# Every signed file must be exactly our build plus a signature
+# (scripts/build-common.ps1 Assert-SignedCopy), and each signed installer is
+# installed and uninstalled before it is handed on as release-windows-<arch>.
+# release.yml calls this with release-signing; signing-check.yml with
+# SignPath's test certificate (test-signing).
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Release version, three plain numbers
+        required: true
+        type: string
+      signing-policy:
+        description: SignPath signing policy, release-signing or test-signing
+        required: true
+        type: string
+    secrets:
+      SIGNPATH_API_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  SIGNPATH_ORGANIZATION_ID: dab67f2c-4c99-43aa-b5c2-ddf50d9587ed
+  SIGNPATH_PROJECT: net-switch
+
+jobs:
+  programs:
+    name: Build Windows ${{ matrix.arch }} programs for signing
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    env:
+      NODE_OPTIONS: --max-old-space-size=2048
+    steps:
+      - name: Refuse an unknown signing policy
+        if: inputs.signing-policy != 'release-signing' && inputs.signing-policy != 'test-signing'
+        shell: pwsh
+        run: throw 'signing-policy must be release-signing or test-signing.'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cache-pinned-archive
+        with:
+          artifact: go
+      - uses: ./.github/actions/cache-pinned-archive
+        with:
+          artifact: wintun
+      - uses: ./.github/actions/cache-pinned-archive
+        with:
+          artifact: webview2
+      - uses: ./.github/actions/cache-pinned-archive
+        with:
+          artifact: inno
+      - name: Build the programs and write Inno's uninstaller for signing
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_ARCH: ${{ matrix.arch }}
+        run: ./scripts/build-windows-installer.ps1 -Arch $env:RELEASE_ARCH -Version $env:RELEASE_VERSION -ForSigning "$env:GITHUB_WORKSPACE/dist/for-signing/$env:RELEASE_ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: for-signing-${{ matrix.arch }}
+          path: dist/for-signing/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 7
+
+  sign-programs:
+    name: Sign the programs (SignPath ${{ inputs.signing-policy }})
+    needs: programs
+    runs-on: ubuntu-24.04
+    # release-signing waits until the approver approves in SignPath.
+    timeout-minutes: 190
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: for-signing-x64
+          path: for-signing/x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: for-signing-arm64
+          path: for-signing/arm64
+      # SignPath fetches what it signs from this run's artifacts.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: unsigned
+        with:
+          name: programs-unsigned
+          path: for-signing
+          if-no-files-found: error
+          retention-days: 7
+      - uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ inputs.signing-policy }}
+          artifact-configuration-slug: programs
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(inputs.version) }}
+          wait-for-completion-timeout-in-seconds: 10800
+          output-artifact-directory: signed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs-signed
+          path: signed
+          if-no-files-found: error
+          retention-days: 7
+
+  installers:
+    name: Build Windows ${{ matrix.arch }} installer around the signed programs
+    needs: sign-programs
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    env:
+      NODE_OPTIONS: --max-old-space-size=2048
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cache-pinned-archive
+        with:
+          artifact: go
+      - uses: ./.github/actions/cache-pinned-archive
+        with:
+          artifact: wintun
+      - uses: ./.github/actions/cache-pinned-archive
+        with:
+          artifact: webview2
+      - uses: ./.github/actions/cache-pinned-archive
+        with:
+          artifact: inno
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: programs-signed
+          path: dist/signed
+      # Rebuilds the programs from this commit and uses SignPath's copies only
+      # where they are those very files plus a signature.
+      - name: Build the installer from the signed programs and uninstaller
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_ARCH: ${{ matrix.arch }}
+          TEST_CERTIFICATE: ${{ inputs.signing-policy == 'test-signing' }}
+        run: ./scripts/build-windows-installer.ps1 -Arch $env:RELEASE_ARCH -Version $env:RELEASE_VERSION -SignedFrom "$env:GITHUB_WORKSPACE/dist/signed/$env:RELEASE_ARCH" -TestCertificate:($env:TEST_CERTIFICATE -eq 'true')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-unsigned-${{ matrix.arch }}
+          path: dist/NetSwitch-Setup-${{ inputs.version }}-${{ matrix.arch }}.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  sign-installers:
+    name: Sign the installers (SignPath ${{ inputs.signing-policy }})
+    needs: installers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 190
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: installer-unsigned-*
+          path: for-signing
+          merge-multiple: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: unsigned
+        with:
+          name: installers-unsigned
+          path: for-signing
+          if-no-files-found: error
+          retention-days: 7
+      - uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ inputs.signing-policy }}
+          artifact-configuration-slug: installers
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(inputs.version) }}
+          wait-for-completion-timeout-in-seconds: 10800
+          output-artifact-directory: signed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-signed
+          path: signed
+          if-no-files-found: error
+          retention-days: 7
+
+  check:
+    name: Check, install and uninstall the signed Windows ${{ matrix.arch }} installer
+    needs: sign-installers
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: installers-signed
+          path: dist/signed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: installer-unsigned-${{ matrix.arch }}
+          path: dist/unsigned
+      - name: Check every signature, then install and uninstall
+        shell: pwsh
+        env:
+          INSTALLER_NAME: NetSwitch-Setup-${{ inputs.version }}-${{ matrix.arch }}.exe
+          TEST_CERTIFICATE: ${{ inputs.signing-policy == 'test-signing' }}
+        run: ./scripts/check-signed-installer.ps1 -Installer "dist/signed/$env:INSTALLER_NAME" -Unsigned "dist/unsigned/$env:INSTALLER_NAME" -TestCertificate:($env:TEST_CERTIFICATE -eq 'true')
+      - name: Upload the install logs on failure
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-installer-logs-${{ matrix.arch }}
+          path: dist/signed-installer-logs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-${{ matrix.arch }}
+          path: dist/signed/NetSwitch-Setup-${{ inputs.version }}-${{ matrix.arch }}.exe
+          if-no-files-found: error

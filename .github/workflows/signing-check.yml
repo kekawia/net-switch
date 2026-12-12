@@ -1,0 +1,42 @@
+name: Signing check
+
+# The release's signed Windows build (windows-signed-build.yml) end to end,
+# with SignPath's self-signed test certificate: both signing requests, the
+# checks on every signed file, and an install and uninstall of each signed
+# installer. It runs when a pull request changes what a signed release is
+# built from (an Inno Setup upgrade in versions.json changes the uninstaller),
+# and by hand. Test signing needs no approval in SignPath.
+
+on:
+  pull_request:
+    paths:
+      - .signpath/**
+      - .github/workflows/signing-check.yml
+      - .github/workflows/windows-signed-build.yml
+      - packaging/NetSwitch.iss
+      - packaging/versions.json
+      - scripts/build-common.ps1
+      - scripts/build-windows-installer.ps1
+      - scripts/check-signed-installer.ps1
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signing-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  signed-build:
+    # A pull request from a fork gets no secrets, so it can't sign.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/windows-signed-build.yml
+    with:
+      version: 0.0.${{ github.run_number }}
+      signing-policy: test-signing
+    secrets:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
