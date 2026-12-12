@@ -27,6 +27,9 @@ type Diagnostic struct {
 	// gVisor's WriteClosed counter includes ErrWouldBlock: these rejected
 	// attempts are normal backpressure too, not evidence of dropped bytes.
 	WriteAttemptsRejected, WriteInvalidState, WriteInvalidArgs uint64
+	// Probe branch only: the peer's advertised window and what is in flight.
+	PeerWindow, MSS, Inflight, Outstanding int
+	PeerScale                              uint8
 }
 
 // Diagnostics takes a bounded snapshot without holding the admission lock
@@ -76,6 +79,11 @@ func (f *Forwarder) Diagnostics(limit int) ([]Diagnostic, int) {
 		if err := c.ep.GetSockOpt(&info); err == nil {
 			d.RTT, d.RTO = int64(info.RTT), int64(info.RTO)
 			d.CongestionState, d.CongestionWindow = uint32(info.CcState), info.SndCwnd
+		}
+		if ep, ok := c.ep.(interface {
+			ProbeSend() (int, int, int, int, uint8)
+		}); ok {
+			d.PeerWindow, d.MSS, d.Inflight, d.Outstanding, d.PeerScale = ep.ProbeSend()
 		}
 		if relay := c.ready.Load(); relay != nil {
 			d.NativeLocal = relay.remote.LocalAddr().String()

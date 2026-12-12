@@ -43,7 +43,9 @@ func m6Probe(ctx context.Context, r *Runtime) {
 				live = append(live, map[string]any{"src": f.Source, "dst": f.Destination, "st": f.State, "down": f.Down, "up": f.Up,
 					"rttUs": f.RTT / 1e3, "rtoMs": f.RTO / 1e6, "retx": f.Retransmits, "fast": f.FastRetransmits, "rtos": f.RTOs,
 					"cc": f.CongestionState, "cwnd": f.CongestionWindow, "sndBuf": f.SendBytes, "rcvBuf": f.ReceiveBytes,
-					"sndGrant": f.SendGrant, "zeroWnd": f.ZeroReceiveWindow, "sendFail": f.SendFailures, "relayClosed": f.RelayClosed})
+					"sndGrant": f.SendGrant, "zeroWnd": f.ZeroReceiveWindow, "sendFail": f.SendFailures, "relayClosed": f.RelayClosed,
+					"segIn": f.SegmentsReceived, "segOut": f.SegmentsSent, "wnd": f.PeerWindow, "mss": f.MSS, "inflight": f.Inflight,
+					"outst": f.Outstanding, "wscale": f.PeerScale})
 			}
 			out["flows"] = live
 		}
