@@ -258,6 +258,7 @@ func ServeHosted(parent context.Context, dir string, standalone bool, options ho
 	loss := newAdapterLoss()
 	e.OnTunError = loss.handle
 	runtime := &Runtime{Engine: e, routes: routes, owners: owners, dialer: dialer, state: serviceState}
+	go m6Probe(ctx, runtime)
 	server := protocol.New(runtime, e.Table, e.WrapProber(dialer))
 	options.Stage("protocol-created")
 	// The ownership records and command fence identify this same engine.

@@ -51,13 +51,14 @@ async function transfer(host, port, kind) {
   const hash = createHash('sha256');
   const start = performance.now();
   const socket = createConnection({host,port});
-  const timer = setTimeout(() => socket.destroy(Error('traffic deadline exceeded')), 30000);
+  let seen = 0, bytes = 0, last = start;
+  const timer = setTimeout(() => socket.destroy(Error(`traffic deadline exceeded kind=${kind} bytes=${bytes} local=${socket.localAddress}:${socket.localPort} startUtc=${new Date(Date.now()-(performance.now()-start)).toISOString()} lastDataUtc=${new Date(Date.now()-(performance.now()-last)).toISOString()}`)), 30000);
   try {
     await once(socket, 'connect');
     const connectMs = performance.now() - start;
     socket.write(kind + ' ' + marker);
-    let seen = 0, bytes = 0;
     for await (let chunk of socket) {
+      last = performance.now();
       if (seen < marker.length) {
         const count = Math.min(chunk.length, marker.length - seen);
         assert.equal(chunk.subarray(0,count).toString('ascii'), marker.slice(seen,seen+count));
