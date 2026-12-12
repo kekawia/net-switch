@@ -110,6 +110,7 @@ export function readWorkflow(text) {
       runsOn: fields['runs-on']?.inline,
       matrix: matrixEntries(fields['runs-on']?.inline, strategy),
       hasStrategy: Boolean(fields.strategy),
+      strategy,
       outputs: fields.outputs ? Object.fromEntries(blocks(fields.outputs.lines, 6).map(entry => [entry.key, entry.inline])) : {},
       env: fields.env ? Object.fromEntries(blocks(fields.env.lines, 6).map(entry => [entry.key, entry.inline])) : {},
       workingDirectory: runKeys['working-directory'],
@@ -147,16 +148,65 @@ function matrixEntries(runsOn, strategy) {
       runners = runners.concat(parsed);
     }
   }
+  // An include list chosen by an expression, like fromJSON(github.event_name
+  // == 'pull_request' && '[{...}]' || '[{...},{...}]'): every entry of every
+  // literal list, so the guard sees each runner the job may use.
+  const computedInclude = /^\s+include: \$\{\{\s*fromJSON\((.*)\)\s*\}\}$/m.exec(strategy);
+  if (computedInclude) {
+    const seen = new Set();
+    for (const [, array] of computedInclude[1].matchAll(/'(\[[^']*\])'/g)) {
+      const parsed = JSON.parse(array);
+      if (!Array.isArray(parsed) || !parsed.every(entry => entry && typeof entry === 'object' && typeof entry.runner === 'string')) throw new Error(`Unsupported include list: ${array}`);
+      for (const entry of parsed) {
+        const key = JSON.stringify(entry);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        include.push(Object.fromEntries(Object.entries(entry).map(([name, value]) => [name, String(value)])));
+      }
+    }
+  }
   const entries = include.filter(entry => entry.runner && !runners.includes(entry.runner));
   for (const runner of runners) entries.push({ ...include.find(entry => entry.runner === runner), runner });
   if (!entries.length) throw new Error(`No runners found for matrix job: ${strategy}`);
-  const axes = [...strategy.matchAll(/^ {8}([\w-]+): (\[.*\])$/gm)]
-    .filter(([, name]) => name !== 'runner')
+  // Other axes, literal or chosen by an expression like fromJSON(github.
+  // event_name == 'pull_request' && '["1/4","2/4"]' || '["all"]'): every
+  // value either list may give.
+  const literalAxes = [...strategy.matchAll(/^ {8}([\w-]+): (\[.*\])$/gm)]
     .map(([, name, values]) => [name, flowList(values)]);
+  const computedAxes = [...strategy.matchAll(/^ {8}([\w-]+): \$\{\{\s*fromJSON\((.*)\)\s*\}\}$/gm)]
+    .map(([, name, expression]) => [name, [...new Set([...expression.matchAll(/'(\[[^']*\])'/g)]
+      .filter(([, array]) => !array.includes('{'))
+      .flatMap(([, array]) => {
+        const parsed = JSON.parse(array);
+        if (!Array.isArray(parsed) || !parsed.every(value => ['string', 'number'].includes(typeof value))) throw new Error(`Unsupported ${name} list: ${array}`);
+        return parsed.map(String);
+      }))]]);
+  const axes = [...literalAxes, ...computedAxes].filter(([name]) => name !== 'runner' && name !== 'include');
   return axes.reduce((rows, [name, values]) => rows.flatMap(row => values.map(value => ({ ...row, [name]: value }))), entries);
 }
 
-export const runnerOS = runner => /^windows/.test(runner) ? 'Windows' : /^ubuntu/.test(runner) ? 'Linux' : null;
+// GitHub's matrix expansion: the Cartesian product of the axes, then each
+// include entry merges into every original combination whose own values it
+// does not change, overwriting what an earlier entry added there; an entry
+// that fits none becomes a combination of its own. So an axis beside an
+// include list of two runners gives one job, on the second runner.
+// https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations#expanding-or-adding-matrix-configurations
+export function expandMatrix(axes, include = []) {
+  const combinations = axes.length
+    ? axes.reduce((rows, [name, values]) => rows.flatMap(row => values.map(value => ({ ...row, [name]: value }))), [{}])
+      .map(original => ({ original, values: { ...original } }))
+    : [];
+  const added = [];
+  for (const entry of include) {
+    const fits = combinations.filter(({ original }) => Object.entries(entry)
+      .every(([key, value]) => !(key in original) || String(original[key]) === String(value)));
+    for (const { values } of fits) Object.assign(values, entry);
+    if (!fits.length) added.push({ ...entry });
+  }
+  return [...combinations.map(({ values }) => values), ...added];
+}
+
+export const runnerOS = runner =>/^windows/.test(runner) ? 'Windows' : /^ubuntu/.test(runner) ? 'Linux' : null;
 
 // GitHub Actions expressions, for the operators these workflows use. Same
 // rules as GitHub: && and || return an operand, == compares strings without

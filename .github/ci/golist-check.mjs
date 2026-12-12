@@ -82,7 +82,8 @@ const unquote = value => value?.replace(/^'(.*)'$/, '$1');
 const groups = new Map();
 for (const command of driftProblems().go) {
   const goos = { Windows: 'windows', Linux: 'linux' }[command.os];
-  const goarch = /-arm$/.test(command.runner) || /^windows-11-arm/.test(command.runner) ? 'arm64' : 'amd64';
+  // A step's own GOARCH (an x64 runner compiling for arm64) wins.
+  const goarch = unquote(command.env.GOARCH) || (/-arm$/.test(command.runner) || /^windows-11-arm/.test(command.runner) ? 'arm64' : 'amd64');
   const tags = [...new Set([...command.tags, ...(command.race ? ['race'] : [])])].sort();
   const goflags = unquote(command.env.GOFLAGS);
   const key = JSON.stringify([command.dir, goos, goarch, tags, command.tests, goflags]);
