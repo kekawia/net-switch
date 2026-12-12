@@ -58,6 +58,17 @@ type Ticket interface {
 	Close()
 }
 
+// NamedTicket is a Ticket whose policy can send some of an app's connections
+// to another line by the site name the app sends first (package sniff).
+type NamedTicket interface {
+	// WantsName reports whether the owner's app has places matched by site
+	// name. Only then does the forwarder read the first message before
+	// ResolveNamed; every other flow resolves exactly as before.
+	WantsName(platform.Owner) bool
+	// ResolveNamed is Resolve given that name, "" when none was read.
+	ResolveNamed(platform.Owner, string) (Decision, error)
+}
+
 type Output interface{ Send([]byte) bool }
 
 // DatagramOutput takes ownership of a complete datagram's packets. The batch

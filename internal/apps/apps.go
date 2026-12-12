@@ -681,6 +681,34 @@ func MergeRowsWith(routed []Row, outside *OutsideTracker, pins Pins, rules apppa
 	return result
 }
 
+// KeepRows adds an idle row for each app in paths that rows don't show yet, so
+// an app with settings of its own stays in the list while it isn't running, as
+// a pinned app does. A path is matched by key, or by the sandbox identity a
+// running app was reported under.
+func KeepRows(rows []Row, paths []string, rules apppath.Rules) []Row {
+	rules = defaultRules(rules)
+	shown := map[string]bool{}
+	for _, r := range rows {
+		shown[r.Key] = true
+		if r.Identity != "" {
+			shown[AppKeyWith(r.Identity, rules)] = true
+		}
+	}
+	for _, path := range paths {
+		key := AppKeyWith(path, rules)
+		if path == "" || shown[key] {
+			continue
+		}
+		shown[key] = true
+		idle := &app{Path: path}
+		if rules.Separator == "/" && SandboxIdentity(path) {
+			idle.Identity = path
+		}
+		rows = append(rows, row(key, idle, nil))
+	}
+	return rows
+}
+
 type Tuple struct {
 	Local   string  `json:"local"`
 	LPort   float64 `json:"lport"`

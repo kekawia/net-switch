@@ -317,6 +317,12 @@ function state() {
     if (pinned) parts = { [targetOf(pinned)]: 1 };
     else if (combineActive()) parts = split;
     else parts = { [targetOf(main)]: 1 };
+    // Most of a game's bytes come from its download sites.
+    const placeLines = lines.filter((line) => (app.places ?? []).some((place) => place.line === line.id)).map(targetOf);
+    if (placeLines.length) {
+      parts = Object.fromEntries(Object.entries(parts).map(([id, part]) => [id, part * 0.4]));
+      for (const id of placeLines) parts[id] = (parts[id] ?? 0) + 0.6 / placeLines.length;
+    }
     const lineDown = {};
     const connections = {};
     for (const line of lines) {
@@ -339,6 +345,7 @@ function state() {
       sortScore: down,
       connections,
       outside: null,
+      ...(app.places?.length ? { places: app.places } : {}),
     };
   });
 
@@ -393,8 +400,33 @@ function state() {
   };
 }
 
-function clientError(message) {
-  return Object.assign(new Error(message), { status: 400 });
+// field: the window's box the mistake is in, as the real server says it.
+function clientError(message, field = null) {
+  return Object.assign(new Error(message), { status: 400, field });
+}
+
+// A place as typed, read roughly the way the real server reads it (enough to
+// try the window: names, IPv4 addresses and ranges, ports and port ranges).
+const PLACE_WHERE = 'Enter a site like callofduty.com, an address like 1.1.1.1, or a port.';
+const PLACE_PORT = 'Enter a port like 443, or a range like 27015-27030.';
+function readPlace(siteText, portText) {
+  let site = String(siteText ?? '').trim().toLowerCase();
+  let port = String(portText ?? '').replace(/\s+/g, '');
+  if (site.includes('://')) site = site.split('://')[1].split(/[/?#]/)[0];
+  const written = site.match(/^([^:]+):(\d*)$/);
+  if (written) {
+    if (!written[2] || (port && port !== written[2])) throw clientError(PLACE_PORT, 'port');
+    [, site, port] = written;
+  }
+  site = site.replace(/^\*\./, '').replace(/\.$/, '');
+  if (!site && !port) throw clientError(PLACE_WHERE, 'site');
+  if (site && !/^(\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?|[a-z0-9-]+(\.[a-z0-9-]+)+)$/.test(site)) throw clientError(PLACE_WHERE, 'site');
+  if (port) {
+    const [from, to = from] = port.split('-').map(Number);
+    if (!/^\d+(-\d+)?$/.test(port) || from < 1 || to > 65535 || from > to) throw clientError(PLACE_PORT, 'port');
+    port = from === to ? String(from) : `${from}-${to}`;
+  }
+  return { site, port };
 }
 
 function lineFor(id) {
@@ -447,6 +479,24 @@ const actions = {
     app.line = line;
     return state();
   },
+  'POST /api/app-places': async ({ path: appPath, site, port, line, remove }) => {
+    await sleep(QUICK_MS);
+    const app = apps.find((item) => appPath?.includes(`\\${item.name}.exe`));
+    if (!app) throw clientError('Choose an app and a line, then try again.');
+    const place = readPlace(site, port);
+    const places = app.places ?? [];
+    const at = places.findIndex((item) => item.site === place.site && item.port === place.port);
+    if (remove) {
+      if (at >= 0) places.splice(at, 1);
+    } else {
+      lineFor(line);
+      if (at >= 0) places[at] = { ...place, line };
+      else if (places.length >= 50) throw clientError('An app can have up to 50 places.');
+      else places.push({ ...place, line });
+    }
+    app.places = places;
+    return state();
+  },
   'POST /api/reconnect': async ({ key }) => {
     await sleep(QUICK_MS);
     const app = apps.find((item) => item.name.toLowerCase() === key);
@@ -469,7 +519,10 @@ const actions = {
     if (lines.length === 1) throw clientError('Net Switch needs at least one line.');
     await sleep(RESTART_MS);
     lines = lines.filter((item) => item !== line);
-    for (const app of apps) if (app.line === id) app.line = null;
+    for (const app of apps) {
+      if (app.line === id) app.line = null;
+      app.places = (app.places ?? []).filter((place) => place.line !== id);
+    }
     const adapter = ADAPTERS.find((item) => item.alias === line.alias);
     candidates.push(asCandidate(adapter));
     if (lines.length < 2) combine.on = false;
@@ -617,7 +670,7 @@ createServer(async (request, response) => {
       response.end(JSON.stringify(result));
     } catch (error) {
       response.writeHead(error.status ?? 500, { 'Content-Type': 'application/json; charset=utf-8' });
-      response.end(JSON.stringify({ error: error.status ? error.message : 'Something went wrong. Try again.' }));
+      response.end(JSON.stringify({ error: error.status ? error.message : 'Something went wrong. Try again.', ...(error.field ? { field: error.field } : {}) }));
       if (!error.status) console.error(error);
     }
     return;

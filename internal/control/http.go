@@ -14,10 +14,16 @@ import (
 	js "github.com/kekawia/net-switch/internal/jsvalue"
 )
 
-type ClientError struct{ Message string }
+// ClientError is a mistake the person can fix; Field names the window's field
+// it belongs under, when it is about one.
+type ClientError struct{ Message, Field string }
 
 func (e *ClientError) Error() string { return e.Message }
-func bad(message string) error       { return &ClientError{message} }
+func bad(message string) error       { return &ClientError{Message: message} }
+
+func badField(field, message string) error {
+	return &ClientError{Message: message, Field: field}
+}
 
 type HTTP struct {
 	Core        *Core
@@ -158,14 +164,17 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		v, err := h.Core.Action(r.Context(), r.Method, path, body)
 		if err != nil {
 			status := 500
-			message := "Something went wrong. Try again."
+			reply := map[string]any{"error": "Something went wrong. Try again."}
 			if e, ok := err.(*ClientError); ok {
 				status = 400
-				message = e.Message
+				reply["error"] = e.Message
+				if e.Field != "" {
+					reply["field"] = e.Field
+				}
 			} else {
 				h.Core.log("request failed (%s %s): %v", r.Method, path, err)
 			}
-			sendJSON(w, status, map[string]any{"error": message})
+			sendJSON(w, status, reply)
 			return
 		}
 		sendJSON(w, 200, v)
@@ -206,7 +215,7 @@ func knownRoute(method, path string) bool {
 		return false
 	}
 	switch path {
-	case "/api/routing", "/api/app-line", "/api/lines/add", "/api/lines/remove", "/api/lines/update", "/api/lines/order", "/api/reconnect", "/api/update/check", "/api/update/dismiss", "/api/combine", "/api/settings", "/api/setup/cable-default", "/api/setup/keep-both", "/api/setup/undo", "/api/quit":
+	case "/api/routing", "/api/app-line", "/api/app-places", "/api/lines/add", "/api/lines/remove", "/api/lines/update", "/api/lines/order", "/api/reconnect", "/api/update/check", "/api/update/dismiss", "/api/combine", "/api/settings", "/api/setup/cable-default", "/api/setup/keep-both", "/api/setup/undo", "/api/quit":
 		return true
 	}
 	return false

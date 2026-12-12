@@ -62,8 +62,11 @@ let confirmingReconnect = null;
 // After Quit only the closed screen is left: nothing polls or redraws any more.
 let closed = false;
 
-// The side panel: { kind: 'line', id }, { kind: 'proxy-form', id }, { kind: 'settings' } or { kind: 'apps' }, or null.
+// The side panel: { kind: 'line', id }, { kind: 'proxy-form', id }, { kind: 'settings' }, { kind: 'apps' }
+// or { kind: 'app', key }, or null.
 let panel = null;
+// The place being typed in an app's panel: { site, port, line }.
+let placeDraft = null;
 // The apps in the Start menu, for choosing a line before an app has run:
 // null until asked for, then [{ name, path, key?, hasIcon? }].
 let installed = null;
@@ -131,7 +134,8 @@ async function api(path, body) {
   }
   const data = await response.json().catch(() => ({}));
   if (response.status === 401) throw Object.assign(new Error(data.error), { outdated: true });
-  if (!response.ok) throw new Error(data.error || 'Something went wrong. Try again.');
+  // field: the box the mistake is in, when Net Switch says.
+  if (!response.ok) throw Object.assign(new Error(data.error || 'Something went wrong. Try again.'), { field: data.field ?? null });
   return data;
 }
 
@@ -364,6 +368,12 @@ function sharing() {
 
 // ------------------------------------------------------------ app choices
 
+// How Net Switch knows the app: a sandboxed Linux app by its own name, since
+// several can share one program path; any other app by its program path.
+function pinTarget(app) {
+  return app.identity ?? app.path;
+}
+
 // The line the app is put on, or null for the default.
 function pinnedLine(app) {
   return lineById(app.line);
@@ -463,7 +473,7 @@ async function run(name, task) {
     ok = true;
   } catch (error) {
     actionError = error.message;
-    failedAction = name;
+    failedAction = error.field ? `${name}:${error.field}` : name;
   } finally {
     busyAction = null;
     render();
@@ -494,7 +504,7 @@ async function chooseLine(app, value) {
   // Without combining the main line is the default, so choosing it clears the app's choice.
   const line = !combining() && value === mainLine()?.id ? null : value;
   try {
-    state = await api('/api/app-line', { path: app.path, line });
+    state = await api('/api/app-line', { path: pinTarget(app), line });
   } catch (error) {
     actionError = error.message;
   } finally {
@@ -1499,7 +1509,13 @@ function createRow(app) {
     route: h('div', { class: 'route' }),
     note: h('p', { class: 'strip-note', hidden: true }),
   };
-  const meta = h('div', { class: 'app-meta' }, h('div', { class: 'app-title' }, parts.name, parts.badge), parts.sub);
+  // The name opens the app's panel.
+  parts.open = h(
+    'button',
+    { class: 'app-open', type: 'button', 'aria-haspopup': 'dialog', 'data-focus': `open:${app.key}`, onclick: () => openAppPanel(app.key) },
+    parts.name,
+  );
+  const meta = h('div', { class: 'app-meta' }, h('div', { class: 'app-title' }, parts.open, parts.badge), parts.sub);
   const node = h(
     'li',
     { class: 'strip' },
@@ -1585,11 +1601,24 @@ function rowNote(app) {
   return note;
 }
 
-// An app's connections on lines other than the one it belongs on: [[line, count], ...].
+// The lines an app's places send connections to now: each place's line, or
+// the line standing in for it.
+function placeLineIds(app) {
+  const ids = new Set();
+  for (const place of app.places ?? []) {
+    const line = lineById(place.line);
+    if (line) ids.add((standIn(line) ?? line).id);
+  }
+  return ids;
+}
+
+// An app's connections on lines other than the ones it belongs on (its own,
+// and those its places use, as Reconnect sees it): [[line, count], ...].
 function strayConnections(app, withOutside = false) {
   const home = homeLine(app);
+  const placed = placeLineIds(app);
   return allLines()
-    .filter((line) => line.id !== home?.id)
+    .filter((line) => line.id !== home?.id && !placed.has(line.id))
     .map((line) => [line, (app.connections?.[line.id] ?? 0) + (withOutside ? (app.outside?.byLine?.[line.id] ?? 0) : 0)])
     .filter(([, count]) => count > 0);
 }
@@ -1717,6 +1746,50 @@ function reconnectConfirmation(app) {
   ];
 }
 
+// The app's own line is a VPN or proxy line that is blocked right now.
+function routeBlockedFor(app) {
+  const home = !sharesLines(app) ? homeLine(app) : null;
+  return Boolean(routingOn() && home && isVirtualLine(home) && home.blocked && !home.exhausted);
+}
+
+// The app's line choice: keys, or a list when more choices than keys fit.
+function lineControl(app, options, useList, routeBlocked) {
+  if (!app.switchable) return h('div', { class: 'keys' }, h('span', { class: 'key-placeholder', text: 'Can’t be moved' }));
+  if (useList || routeBlocked) return linePicker(app, options, routeBlocked);
+  return h(
+    'div',
+    { class: 'keys', role: 'group', 'aria-label': `Line for ${app.name}` },
+    options.map((option) => lineKey(app, option, routeBlocked)),
+  );
+}
+
+// An app Net Switch can tell apart has a panel for its line and places.
+function hasPanel(app) {
+  return Boolean(app.switchable && pinTarget(app));
+}
+
+// "2 places on Wi-Fi stick", with a dot per line they use; null without places.
+function placesSummary(app) {
+  const places = app.places ?? [];
+  if (!places.length) return null;
+  const used = allLines().filter((line) => places.some((place) => place.line === line.id));
+  const count = places.length === 1 ? '1 place' : `${places.length} places`;
+  const where = used.length === 1 ? used[0].label : `${used.length} lines`;
+  return { text: `${count} on ${where}`, colors: used.map((line) => colorOf(line.id)) };
+}
+
+// "port 443" or "ports 27015-27030"; empty for any port.
+function portText(place) {
+  if (!place.port) return '';
+  return `${place.port.includes('-') ? 'ports' : 'port'} ${place.port}`;
+}
+
+// A place in one line, for its controls' names: "callofduty.com",
+// "1.1.1.1 · port 53", "Any site · ports 27015-27030".
+function placeLabel(place) {
+  return [place.site || 'Any site', portText(place)].filter(Boolean).join(' · ');
+}
+
 function updateRow(row, app, options, useList) {
   const { parts } = row;
   const iconSignature = `${app.hasIcon}|${app.name}`;
@@ -1726,17 +1799,25 @@ function updateRow(row, app, options, useList) {
   }
   if (parts.name.textContent !== app.name) parts.name.textContent = app.name;
   parts.name.title = app.path || 'This app could not be identified';
+  parts.open.disabled = !hasPanel(app);
 
   const main = mainLine();
   const pinned = pinnedLine(app);
   const skipsVpn = Boolean(main?.vpn && main.onlyChosen === false && pinned && !pinned.vpn);
   parts.badge.hidden = !skipsVpn;
 
+  // Under the name: where its places go, and UDP a proxy line refused.
+  const places = placesSummary(app);
   const udpDrop = Number(app.unsupportedUdp) || 0;
-  parts.sub.hidden = udpDrop <= 0;
-  if (udpDrop > 0) {
-    const subText = `${udpDrop} UDP refused · TCP-only proxy`;
-    if (parts.sub.textContent !== subText) parts.sub.textContent = subText;
+  const udpText = udpDrop > 0 ? `${udpDrop} UDP refused · TCP-only proxy` : '';
+  const subSignature = JSON.stringify([places, udpText]);
+  if (row.signature.sub !== subSignature) {
+    parts.sub.hidden = !places && !udpText;
+    parts.sub.replaceChildren(
+      ...(places?.colors ?? []).map((color) => h('span', { class: 'place-dot', 'data-color': String(color), 'aria-hidden': 'true' })),
+      [places?.text, udpText].filter(Boolean).join(' · '),
+    );
+    row.signature.sub = subSignature;
   }
 
   // Without current measurements show nothing rather than a false zero.
@@ -1751,8 +1832,7 @@ function updateRow(row, app, options, useList) {
   if (app.rate.up < 1) parts.up.dataset.idle = '';
   else delete parts.up.dataset.idle;
 
-  const home = !sharesLines(app) ? homeLine(app) : null;
-  const routeBlocked = Boolean(routingOn() && home && isVirtualLine(home) && home.blocked && !home.exhausted);
+  const routeBlocked = routeBlockedFor(app);
 
   const keysSignature = JSON.stringify([
     app.switchable,
@@ -1766,18 +1846,7 @@ function updateRow(row, app, options, useList) {
     combining() ? sharingLines().map((line) => line.id) : null,
   ]);
   if (row.signature.keys !== keysSignature) {
-    let control;
-    if (!app.switchable) {
-      control = h('div', { class: 'keys' }, h('span', { class: 'key-placeholder', text: 'Can’t be moved' }));
-    } else if (useList || routeBlocked) {
-      control = linePicker(app, options, routeBlocked);
-    } else {
-      control = h(
-        'div',
-        { class: 'keys', role: 'group', 'aria-label': `Line for ${app.name}` },
-        options.map((option) => lineKey(app, option, routeBlocked)),
-      );
-    }
+    const control = lineControl(app, options, useList, routeBlocked);
     rebuildKeepingFocus(parts.route, () => [control], `route:${app.key}`);
     row.signature.keys = keysSignature;
   }
@@ -1907,6 +1976,14 @@ function rebuildKeepingFocus(container, build, fallbackKey = null) {
 function openSettingsPanel() {
   panel = { kind: 'settings' };
   drafts.probeTargets = null;
+  actionError = null;
+  failedAction = null;
+  render();
+}
+
+function openAppPanel(key) {
+  panel = { kind: 'app', key };
+  placeDraft = null;
   actionError = null;
   failedAction = null;
   render();
@@ -2049,6 +2126,194 @@ function buildAppsPanel() {
   ];
 }
 
+// A new place goes to the first line the app isn't on.
+function newPlaceDraft(app) {
+  const home = homeLine(app);
+  const line = allLines().find((item) => item.id !== home?.id) ?? allLines()[0];
+  return { site: '', port: '', line: line?.id ?? null };
+}
+
+function changePlace(app, place, index, changes) {
+  return run(`app-place:${index}`, () =>
+    api('/api/app-places', { path: pinTarget(app), site: place.site, port: place.port, ...changes }),
+  );
+}
+
+async function addPlace(app) {
+  if (busyAction) return;
+  const ok = await run('app-place', async () => {
+    const result = await api('/api/app-places', {
+      path: pinTarget(app),
+      site: placeDraft.site.trim(),
+      port: placeDraft.port.trim(),
+      line: placeDraft.line,
+    });
+    // Emptied before the panel is drawn again, so the boxes are ready for the next one.
+    placeDraft.site = '';
+    placeDraft.port = '';
+    return result;
+  });
+  if (!ok) focusField('place');
+}
+
+// One place: where, its line, and a way to remove it.
+function placeRow(app, place, index) {
+  const busy = Boolean(busyAction);
+  const label = placeLabel(place);
+  const pick = h(
+    'div',
+    { class: 'pick pick-small', 'data-color': String(colorOf(place.line)) },
+    h(
+      'select',
+      {
+        'aria-label': `Line for ${label}`,
+        'data-focus': `place-line:${index}`,
+        'aria-busy': busyAction === `app-place:${index}` ? 'true' : null,
+        'aria-disabled': busy ? 'true' : null,
+        onchange: (event) => {
+          if (busyAction) {
+            event.target.value = place.line;
+            return;
+          }
+          changePlace(app, place, index, { line: event.target.value });
+        },
+      },
+      allLines().map((line) => h('option', { value: line.id, text: line.label, selected: line.id === place.line })),
+    ),
+  );
+  const remove = h('button', {
+    class: 'icon-button icon-close',
+    type: 'button',
+    'aria-label': `Remove ${label}`,
+    title: 'Remove',
+    'data-focus': `place-remove:${index}`,
+    'aria-disabled': busy ? 'true' : null,
+    onclick: async () => {
+      if (busyAction) return;
+      await changePlace(app, place, index, { remove: true });
+      // The last place is gone: the keyboard goes on to the box for a new one.
+      if (document.activeElement === els.panel.querySelector('[data-focus="close"]')) focusField('place');
+    },
+  });
+  // The site, and its ports under it, so a long name never hides them.
+  const where = h(
+    'span',
+    { class: 'place-where', title: label },
+    h('span', { class: place.site ? 'place-site' : 'place-site place-any', translate: place.site ? 'no' : null, text: place.site || 'Any site' }),
+    place.port ? h('span', { class: 'place-port', text: portText(place) }) : null,
+  );
+  return h('li', { class: 'place' }, where, pick, remove);
+}
+
+function buildAppPanel(app) {
+  const busy = Boolean(busyAction);
+  const options = lineOptions();
+  const lineSection = h(
+    'section',
+    { class: 'panel-section' },
+    h('span', { class: 'field-label', text: 'Line' }),
+    lineControl(app, options, options.length > MAX_KEYS, routeBlockedFor(app)),
+  );
+
+  const places = app.places ?? [];
+  const draft = placeDraft;
+  const chosen = lineById(draft.line);
+  const clearError = () => {
+    if (fieldFailed('place')) {
+      actionError = null;
+      failedAction = null;
+    }
+  };
+  const site = h('input', {
+    id: 'place-site',
+    class: 'input input-mono',
+    type: 'text',
+    name: 'site',
+    autocomplete: 'off',
+    spellcheck: 'false',
+    'data-focus': 'place-site',
+    'aria-invalid': failedAction === 'app-place:site' ? 'true' : null,
+    'aria-describedby': fieldFailed('place') ? 'place-error' : 'place-help',
+    value: draft.site,
+    oninput: (event) => {
+      draft.site = event.target.value;
+      clearError();
+    },
+  });
+  const port = h('input', {
+    id: 'place-port',
+    class: 'input input-mono',
+    type: 'text',
+    inputmode: 'numeric',
+    name: 'port',
+    placeholder: 'Any',
+    autocomplete: 'off',
+    spellcheck: 'false',
+    'data-focus': 'place-port',
+    'aria-invalid': failedAction === 'app-place:port' ? 'true' : null,
+    'aria-describedby': fieldFailed('place') ? 'place-error' : null,
+    value: draft.port,
+    oninput: (event) => {
+      draft.port = event.target.value;
+      clearError();
+    },
+  });
+  const linePick = h(
+    'div',
+    { class: 'pick pick-small place-line', 'data-color': String(colorOf(chosen?.id)) },
+    h(
+      'select',
+      {
+        'aria-label': 'Line for the new place',
+        'data-focus': 'place-line',
+        onchange: (event) => {
+          draft.line = event.target.value;
+          render();
+        },
+      },
+      allLines().map((line) => h('option', { value: line.id, text: line.label, selected: line.id === chosen?.id })),
+    ),
+  );
+  const form = h(
+    'form',
+    {
+      class: 'place-form',
+      onsubmit: (event) => {
+        event.preventDefault();
+        addPlace(app);
+      },
+    },
+    h(
+      'div',
+      { class: 'place-fields' },
+      h('div', { class: 'place-col' }, h('label', { class: 'place-label', for: 'place-site', text: 'Site or address' }), site),
+      h('div', { class: 'place-col' }, h('label', { class: 'place-label', for: 'place-port', text: 'Port' }), port),
+    ),
+    fieldError('place') ?? h('p', { class: 'field-help', id: 'place-help', text: 'A site also covers the names under it, like www.callofduty.com.' }),
+    h(
+      'div',
+      { class: 'place-actions' },
+      linePick,
+      h('button', {
+        class: 'button button-primary',
+        type: 'submit',
+        'data-focus': 'place-add',
+        text: busyAction === 'app-place' ? 'Adding…' : 'Add',
+        'aria-disabled': busy ? 'true' : null,
+      }),
+    ),
+  );
+  const placesSection = h(
+    'section',
+    { class: 'panel-section' },
+    h('span', { class: 'field-label', id: 'places-title', text: 'Places on another line' }),
+    places.length ? h('ul', { class: 'places', 'aria-labelledby': 'places-title' }, places.map((place, index) => placeRow(app, place, index))) : null,
+    form,
+  );
+
+  return [panelHead(app.name, null, appIcon(app)), h('div', { class: 'panel-body' }, panelError(), lineSection, placesSection)];
+}
+
 function closePanel() {
   if (els.panel.open) els.panel.close();
 }
@@ -2114,6 +2379,10 @@ const FIELD_OF = {
   'proxy-port': 'proxy-port',
   'proxy-sni': 'proxy-sni',
   'proxy-label': 'proxy-label',
+  // A new place: the site box, the port box, or both together (too many places).
+  'app-place': 'place',
+  'app-place:site': 'place',
+  'app-place:port': 'place',
 };
 
 function fieldFailed(field) {
@@ -2134,6 +2403,7 @@ function focusField(field) {
     'proxy-port': 'proxy-port',
     'proxy-sni': 'proxy-sni',
     'proxy-label': 'proxy-label',
+    place: failedAction === 'app-place:port' ? 'place-port' : 'place-site',
   }[field];
   els.panel.querySelector(`[data-focus="${focusKey}"]`)?.focus();
 }
@@ -3361,19 +3631,34 @@ function buildSettingsPanel() {
   return [panelHead('Settings', state.version ? `Net Switch ${state.version}` : null), h('div', { class: 'panel-body' }, panelError(), sections)];
 }
 
-function renderPanel() {
-  const dialog = els.panel;
-  const line = panel?.kind === 'line' ? lineById(panel.id) : null;
-  const editProxyLine = panel?.kind === 'proxy-form' && panel.id ? lineById(panel.id) : null;
-  if (!panel || !state || (panel.kind === 'line' && !line) || (panel.kind === 'proxy-form' && panel.id && !editProxyLine)) {
-    // The line was removed, or nothing is open.
-    panel = null;
-    if (dialog.open) dialog.close();
-    return;
-  }
-  const signature =
-    panel.kind === 'line'
-      ? JSON.stringify([
+// The open panel: a signature of everything it shows, so it is drawn again
+// only when that changes, and how to draw it.
+function panelView(line, app) {
+  switch (panel.kind) {
+    case 'app':
+      return {
+        signature: JSON.stringify([
+          'app',
+          app.key,
+          app.name,
+          app.hasIcon,
+          app.switchable,
+          choiceOf(app),
+          routeBlockedFor(app),
+          pendingLine.get(app.key) ?? null,
+          app.places ?? [],
+          lineOptions(),
+          combining() ? sharingLines().map((item) => item.id) : null,
+          placeDraft.line,
+          busyAction,
+          actionError,
+          failedAction,
+        ]),
+        build: () => buildAppPanel(app),
+      };
+    case 'line':
+      return {
+        signature: JSON.stringify([
           'line',
           allLines().indexOf(line),
           allLines().length,
@@ -3401,45 +3686,73 @@ function renderPanel() {
           confirmingRemove,
           !line.cap && drafts.cap !== null,
           drafts.cap?.period ?? null,
-        ])
-      : panel.kind === 'proxy-form'
-        ? JSON.stringify([
-            'proxy-form',
-            panel.id,
-            proxyDraft?.protocol,
-            proxyDraft?.carrier,
-            proxyDraft?.auth,
-            proxyDraft?.hadAuth,
-            proxyTest,
-            allLines().map((item) => [item.id, item.label, Boolean(item.proxy)]),
-            busyAction,
-            actionError,
-            failedAction,
-          ])
-        : panel.kind === 'apps'
-          ? JSON.stringify([
-              'apps',
-              installed?.length ?? null,
-              installedError,
-              appQuery,
-              pickedApp,
-              allLines().map((item) => [item.id, item.label]),
-              state.apps.filter((app) => app.line).map((app) => [app.path, app.line]),
-              busyAction,
-              actionError,
-            ])
-          : JSON.stringify(['settings', state.settings, state.updateChecks, state.mode, state.version, state.update?.version ?? null, lastUpdateCheck, busyAction, actionError, failedAction]);
-  if (dialog.dataset.signature !== signature) {
-    const build =
-      panel.kind === 'line'
-        ? () => buildLinePanel(line)
-        : panel.kind === 'proxy-form'
-          ? buildProxyFormPanel
-          : panel.kind === 'apps'
-            ? buildAppsPanel
-            : buildSettingsPanel;
-    rebuildKeepingFocus(dialog, () => [h('div', { class: 'panel' }, ...build())]);
-    dialog.dataset.signature = signature;
+        ]),
+        build: () => buildLinePanel(line),
+      };
+    case 'proxy-form':
+      return {
+        signature: JSON.stringify([
+          'proxy-form',
+          panel.id,
+          proxyDraft?.protocol,
+          proxyDraft?.carrier,
+          proxyDraft?.auth,
+          proxyDraft?.hadAuth,
+          proxyTest,
+          allLines().map((item) => [item.id, item.label, Boolean(item.proxy)]),
+          busyAction,
+          actionError,
+          failedAction,
+        ]),
+        build: buildProxyFormPanel,
+      };
+    case 'apps':
+      return {
+        signature: JSON.stringify([
+          'apps',
+          installed?.length ?? null,
+          installedError,
+          appQuery,
+          pickedApp,
+          allLines().map((item) => [item.id, item.label]),
+          state.apps.filter((app) => app.line).map((app) => [app.path, app.line]),
+          busyAction,
+          actionError,
+        ]),
+        build: buildAppsPanel,
+      };
+    default:
+      return {
+        signature: JSON.stringify(['settings', state.settings, state.updateChecks, state.mode, state.version, state.update?.version ?? null, lastUpdateCheck, busyAction, actionError, failedAction]),
+        build: buildSettingsPanel,
+      };
+  }
+}
+
+function renderPanel() {
+  const dialog = els.panel;
+  const line = panel?.kind === 'line' ? lineById(panel.id) : null;
+  const editProxyLine = panel?.kind === 'proxy-form' && panel.id ? lineById(panel.id) : null;
+  // An app leaves the list once it has no traffic, line or places left; its
+  // panel stays open on what was last seen, without places.
+  let app = null;
+  if (panel?.kind === 'app' && state) {
+    app = state.apps.find((item) => item.key === panel.key) ?? (panel.app ? { ...panel.app, line: null, places: [] } : null);
+    panel.app = app;
+  }
+  if (!panel || !state || (panel.kind === 'line' && !line) || (panel.kind === 'proxy-form' && panel.id && !editProxyLine) || (panel.kind === 'app' && !app)) {
+    // The line was removed, or nothing is open.
+    panel = null;
+    if (dialog.open) dialog.close();
+    return;
+  }
+  if (app && (!placeDraft || !lineById(placeDraft.line))) {
+    placeDraft = { ...newPlaceDraft(app), ...(placeDraft ? { site: placeDraft.site, port: placeDraft.port } : {}) };
+  }
+  const view = panelView(line, app);
+  if (dialog.dataset.signature !== view.signature) {
+    rebuildKeepingFocus(dialog, () => [h('div', { class: 'panel' }, ...view.build())]);
+    dialog.dataset.signature = view.signature;
   }
   // The data used moves every second; only its text changes.
   if (line) {
@@ -3462,6 +3775,7 @@ els.panel.addEventListener('close', () => {
   proxyTest = null;
   appQuery = '';
   pickedApp = null;
+  placeDraft = null;
   // An error shown in the panel was seen there.
   actionError = null;
   failedAction = null;

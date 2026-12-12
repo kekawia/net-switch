@@ -72,7 +72,8 @@ func TestServiceAssetsDoNotPutCredentialsInURLs(t *testing.T) {
 		t.Fatal("test did not exercise legacy icon source")
 	}
 	for _, want := range []string{
-		"api('/api/app-line', { path: app.identity ?? app.path, line })",
+		"function pinTarget(app) {\n  return app.identity ?? app.path;\n}",
+		"api('/api/app-line', { path: pinTarget(app), line })",
 		"api('/api/app-line', { path: appTarget, line: line.id })",
 		"item.identity === path || item.key === path",
 		"map((app) => [app.key, app.line])",

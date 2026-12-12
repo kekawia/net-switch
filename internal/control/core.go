@@ -523,6 +523,11 @@ func (c *Core) migrate() error {
 			pins = append(pins, p)
 		}
 	}
+	// Places follow their line like pins; a value the file damaged is removed.
+	places, placesDropped := keepPlaces(c.placesLocked(), ids)
+	if _, saved := c.values["appPlaces"]; saved && len(places) == 0 {
+		placesDropped = true
+	}
 	mode := js.Text(c.values["combineMode"])
 	if mode != "auto" && mode != "manual" {
 		mode = "auto"
@@ -535,8 +540,12 @@ func (c *Core) migrate() error {
 	raw, _ := js.Marshal(c.values["lines"])
 	normalizedLines, _ := js.Decode(b)
 	savedLines, _ := js.Decode(raw)
-	if !reflect.DeepEqual(normalizedLines, savedLines) || !reflect.DeepEqual(pins, c.pinsLocked()) || mode != c.values["combineMode"] || ipv6 != c.values["ipv6"] {
-		return c.save(map[string]any{"lines": items, "appLines": pins, "combineMode": mode, "ipv6": ipv6})
+	if !reflect.DeepEqual(normalizedLines, savedLines) || !reflect.DeepEqual(pins, c.pinsLocked()) || mode != c.values["combineMode"] || ipv6 != c.values["ipv6"] || placesDropped {
+		changes := map[string]any{"lines": items, "appLines": pins, "combineMode": mode, "ipv6": ipv6}
+		if placesDropped {
+			changes["appPlaces"] = placesChange(places)
+		}
+		return c.save(changes)
 	}
 	return nil
 }
@@ -719,7 +728,7 @@ func (c *Core) policyLocked() engine.Policy {
 	if !excludeVirtual {
 		shares = c.sharesLocked(ordered)
 	}
-	p := engine.Policy{Lines: ordered, AppLines: append(apps.Pins{}, c.pinsLocked()...), Combine: combine, AutoBalance: combine && c.values["combineMode"] == "auto" && len(shares) >= 2, Shares: shares, Blocked: []string{}, Lanes: map[string]string{}, IPv6: c.effectiveIPv6Locked()}
+	p := engine.Policy{Lines: ordered, AppLines: append(apps.Pins{}, c.pinsLocked()...), Places: c.placesLocked(), Combine: combine, AutoBalance: combine && c.values["combineMode"] == "auto" && len(shares) >= 2, Shares: shares, Blocked: []string{}, Lanes: map[string]string{}, IPv6: c.effectiveIPv6Locked()}
 	current := c.op.Engine.Snapshot()
 	if p.Combine && current.Policy.Combine && c.values["combineMode"] == "auto" && len(p.Shares) == len(current.Policy.Shares) {
 		sameIDs, moved := true, false
@@ -1817,6 +1826,22 @@ func (c *Core) infoAttemptKey(path string) string {
 		return path
 	}
 	return strings.ToLower(path)
+}
+
+// appIdentityLocked returns the identity a pin or a place for path binds: the
+// identity the person selected. Control never derives a sandbox identity from
+// a path (two sandboxes can share /app/bin/game), so on Linux sandbox reports
+// a raw sandbox path, whose settings may only be cleared, never newly made.
+// On Windows a tracked app's identity is used when the engine reported one.
+func (c *Core) appIdentityLocked(path string) (identity string, sandbox bool) {
+	if c.pathRules().Separator == "/" {
+		sandbox = !apps.SandboxIdentity(path) && (apps.SandboxLocation(path) || c.trackedSandboxAtPathLocked(path) != "")
+		return path, sandbox
+	}
+	if tracked := c.tracker.IdentityOf(c.appKey(path)); tracked != "" {
+		return tracked, false
+	}
+	return path, false
 }
 
 func (c *Core) trackedSandboxAtPathLocked(path string) string {

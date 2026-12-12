@@ -21,14 +21,17 @@ var ErrBlocked = errors.New("app is pinned to a blocked line")
 var ErrIPv6 = errors.New("IPv6 is disabled")
 
 type Config struct {
-	Lines       []platform.Line   `json:"lines"`
-	AppLines    map[string]string `json:"appLines"`
-	Combine     bool              `json:"combine"`
-	AutoBalance bool              `json:"autoBalance,omitempty"`
-	Shares      map[string]uint64 `json:"shares"`
-	Lanes       map[string]string `json:"lanes"`
-	Blocked     []string          `json:"blocked"`
-	IPv6        bool              `json:"ipv6"`
+	Lines    []platform.Line   `json:"lines"`
+	AppLines map[string]string `json:"appLines"`
+	// Places are per app, keyed like AppLines. Left out when empty, so an
+	// engine from before places reads every policy without them.
+	Places      map[string][]Place `json:"places,omitempty"`
+	Combine     bool               `json:"combine"`
+	AutoBalance bool               `json:"autoBalance,omitempty"`
+	Shares      map[string]uint64  `json:"shares"`
+	Lanes       map[string]string  `json:"lanes"`
+	Blocked     []string           `json:"blocked"`
+	IPv6        bool               `json:"ipv6"`
 }
 type Revision struct {
 	N      uint64 `json:"n"`
@@ -52,6 +55,8 @@ type Policy struct {
 	blocked  map[string]bool
 	slices   []slice
 	total    uint64
+	places   map[string]*places
+	named    bool // some app has a place matched by site name
 }
 type Prediction struct {
 	Line         string             `json:"line,omitempty"`
@@ -113,6 +118,10 @@ func Compile(r Revision) (*Policy, error) {
 			return nil, errors.New("invalid app pin")
 		}
 	}
+	var err error
+	if p.places, p.named, err = compilePlaces(c.Places, ids); err != nil {
+		return nil, err
+	}
 	for id, w := range c.Shares {
 		if !ids[id] || (w != 0 && p.blocked[id]) {
 			return nil, errors.New("invalid sharing line")
@@ -165,18 +174,25 @@ func (p *Policy) ShareTargets() []ShareTarget {
 }
 
 func (p *Policy) Decide(owner platform.Owner, sourcePort uint16, ipv6 bool, k uint64) (flowapi.Decision, error) {
-	d, _, err := p.DecideWith(owner, sourcePort, ipv6, k, nil)
+	d, _, err := p.DecideWith(owner, sourcePort, ipv6, Destination{}, k, nil)
 	return d, err
 }
 
 // DecideWith evaluates the policy identically to Decide, delegating unpinned
 // AutoBalance selection to pick when non-nil and returning whether the flow
 // was admitted through combining (as opposed to an explicit pin or fallback).
-func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, k uint64, pick func([]ShareTarget, uint64) (ShareTarget, bool)) (flowapi.Decision, bool, error) {
+// A place of the owner's app that fits to sends the flow to its line as a pin
+// would; a flow that fits none is decided as if the app had no places.
+func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, to Destination, k uint64, pick func([]ShareTarget, uint64) (ShareTarget, bool)) (flowapi.Decision, bool, error) {
 	if ipv6 && !p.config.IPv6 {
 		return flowapi.Decision{}, false, ErrIPv6
 	}
 	lane := p.config.AppLines[owner.AppID]
+	if s := p.places[owner.AppID]; s != nil && !owner.Ambiguous {
+		if place, ok := s.match(to); ok {
+			lane = place.Line
+		}
+	}
 	if lane != "" && p.blocked[lane] {
 		return flowapi.Decision{}, false, ErrBlocked
 	}
@@ -234,6 +250,18 @@ func (p *Policy) Predict(app string) Prediction {
 	return Prediction{Line: line, Blocked: p.blocked[main] || p.blocked[line]}
 }
 func (p *Policy) IPv6() bool { return p.config.IPv6 }
+
+// Named reports whether any app has a place matched by site name. Without
+// one, no connection waits for its first message.
+func (p *Policy) Named() bool { return p.named }
+
+// WantsName reports whether a flow of this owner could match a place by site
+// name, so the engine should read the connection's first message before
+// deciding its line.
+func (p *Policy) WantsName(owner platform.Owner) bool {
+	s := p.places[owner.AppID]
+	return s != nil && len(s.names) > 0 && !owner.Ambiguous
+}
 
 func (p *Policy) HasLine(id string) bool { _, ok := p.config.Lanes[id]; return ok }
 

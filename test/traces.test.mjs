@@ -40,9 +40,10 @@ test('the recorded scenarios exercise every compatibility HTTP route and restore
   const registered = [...new Set([...httpSource.matchAll(/"(\/api\/[a-z][a-z/-]*)"/g)].map((match) => match[1]))].sort();
   const nodeSource = await readFile(new URL('../lib/server-factory.mjs', import.meta.url), 'utf8');
   const nodeRoutes = [...new Set([...nodeSource.matchAll(/'(?:GET|POST) (\/api\/[a-z][a-z/-]*)'/g)].map((match) => match[1]).concat([...nodeSource.matchAll(/url\.pathname === '(\/api\/icon)'/g)].map((match) => match[1])))].sort();
-  // Pairing is a service-only extension covered by the hosted lifecycle suite.
+  // Pairing is a service-only extension covered by the hosted lifecycle suite,
+  // and an app's places are one covered by internal/control's place tests.
   // Keep this explicit: any other added or missing route must still fail.
-  const serviceRoutes = ['/api/pair'];
+  const serviceRoutes = ['/api/app-places', '/api/pair'];
   assert.deepEqual(registered, [...nodeRoutes, ...serviceRoutes].sort(), 'Node and Go compatibility route lists diverged');
   const exercised = [...new Set(traces.flatMap((trace) => trace.scenario.steps.filter((step) => step.kind === 'http').map((step) => step.route.split('?')[0])))].sort();
   assert.deepEqual(exercised, registered.filter((route) => !serviceRoutes.includes(route)));

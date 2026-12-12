@@ -110,6 +110,7 @@ type Table struct {
 	applied                *policy.Applied
 	epoch, nextID, point   uint64
 	k                      atomic.Uint64
+	named                  atomic.Bool // the policy has a place matched by site name
 	flows                  map[uint64]*ticket
 	apps                   map[string]counts
 	lineRefs               map[string]int // resolved admissions; native socket pins cover closing tails
@@ -224,6 +225,7 @@ func (t *Table) Apply(r policy.Revision) (policy.Applied, error) {
 	t.point++
 	a.Point = t.point
 	t.policy = p
+	t.named.Store(p.Named())
 	t.applied = &a
 	t.balancer.syncPolicy(p, t.now())
 	return a, nil
@@ -233,6 +235,7 @@ func (t *Table) Unload() {
 	defer t.applyMu.Unlock()
 	t.mu.Lock()
 	t.policy = nil
+	t.named.Store(false)
 	t.applied = nil
 	t.balancer.reset()
 	t.mu.Unlock()
@@ -331,6 +334,25 @@ func (f *ticket) snapshotRecord() Record {
 }
 
 func (f *ticket) Resolve(owner platform.Owner) (flowapi.Decision, error) {
+	return f.ResolveNamed(owner, "")
+}
+
+// WantsName reports whether the owner's app has places matched by site name,
+// so the forwarder reads the connection's first message before it resolves.
+// With no such place anywhere it costs one atomic load.
+func (f *ticket) WantsName(owner platform.Owner) bool {
+	t := f.table
+	if !t.named.Load() {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.policy != nil && t.policy.WantsName(owner)
+}
+
+// ResolveNamed is Resolve with the site name the app sent first, "" when it
+// sent none or it was not read.
+func (f *ticket) ResolveNamed(owner platform.Owner, name string) (flowapi.Decision, error) {
 	t := f.table
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -343,7 +365,8 @@ func (f *ticket) Resolve(owner platform.Owner) (flowapi.Decision, error) {
 	if len(owner.Path) > 1024 || len(owner.AppID) > 512 || len(owner.Generation) > 256 {
 		return flowapi.Decision{}, errors.New("owner identity too long")
 	}
-	d, combined, err := t.policy.DecideWith(owner, f.record.Source.Port(), f.record.Destination.Addr().Is6(), t.k.Load()+1, func(targets []policy.ShareTarget, k uint64) (policy.ShareTarget, bool) {
+	to := policy.Destination{AddrPort: f.record.Destination, Name: name}
+	d, combined, err := t.policy.DecideWith(owner, f.record.Source.Port(), f.record.Destination.Addr().Is6(), to, t.k.Load()+1, func(targets []policy.ShareTarget, k uint64) (policy.ShareTarget, bool) {
 		return t.balancer.pickLocked(targets, k, t.now())
 	})
 	if err != nil {

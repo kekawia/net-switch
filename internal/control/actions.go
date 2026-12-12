@@ -54,19 +54,7 @@ func (c *Core) Action(ctx context.Context, method, path string, b map[string]any
 			for _, l := range c.itemsLocked() {
 				exists = exists || l.ID == id
 			}
-			// A pin stores the identity the person selected. Control never derives
-			// a sandbox identity from a path (two sandboxes can share /app/bin/game);
-			// on Linux a raw sandbox path may only be unpinned, never newly pinned.
-			identity := path
-			isLinux := c.pathRules().Separator == "/"
-			sandboxPath := false
-			if isLinux {
-				if !apps.SandboxIdentity(path) && (apps.SandboxLocation(path) || c.trackedSandboxAtPathLocked(path) != "") {
-					sandboxPath = true
-				}
-			} else if tracked := c.tracker.IdentityOf(c.appKey(path)); tracked != "" {
-				identity = tracked
-			}
+			identity, sandboxPath := c.appIdentityLocked(path)
 			pins := apps.Pins{}
 			for _, p := range c.pinsLocked() {
 				if c.appKey(p.Path) != c.appKey(path) && c.appKey(p.Path) != c.appKey(identity) {
@@ -88,6 +76,8 @@ func (c *Core) Action(ctx context.Context, method, path string, b map[string]any
 			}
 			return c.ApplyPolicy(ctx)
 		})
+	case "/api/app-places":
+		err = c.laneQueue.Do(ctx, func() error { return c.changePlaces(ctx, b) })
 	case "/api/combine":
 		err = c.laneQueue.Do(ctx, func() error { return c.setCombine(ctx, b) })
 	case "/api/lines/add", "/api/lines/remove", "/api/lines/order", "/api/lines/update":
@@ -164,6 +154,7 @@ func (c *Core) changeLines(ctx context.Context, action string, b map[string]any)
 	c.mu.Lock()
 	items := c.itemsLocked()
 	pins := append(apps.Pins{}, c.pinsLocked()...)
+	places := c.placesLocked()
 	adapters := c.adapters
 	vpnAdapters := c.vpnAdapters
 	removedVPNs := c.removedVPNsLocked()
@@ -377,6 +368,13 @@ func (c *Core) changeLines(ctx context.Context, action string, b map[string]any)
 			}
 		}
 		pins = next
+		ids := map[string]bool{}
+		for _, l := range items {
+			ids[l.ID] = true
+		}
+		if kept, dropped := keepPlaces(places, ids); dropped {
+			extraChanges["appPlaces"] = placesChange(kept)
+		}
 	case "/api/lines/order":
 		ids, ok := b["ids"].([]any)
 		if !ok || len(ids) != len(items) {
@@ -621,6 +619,12 @@ func (c *Core) reconnect(ctx context.Context, key string) (map[string]any, error
 	if !shared {
 		routed = c.tracker.ConnectionIDsOffLine(key, target)
 		outside = c.outside.IDsOffLine(key, target)
+		// Connections on a line the app's places use may be to those places,
+		// where they belong.
+		for _, line := range c.placeTargetsLocked(key, identity, s) {
+			routed = keepCommon(routed, c.tracker.ConnectionIDsOffLine(key, line))
+			outside = keepCommon(outside, c.outside.IDsOffLine(key, line))
+		}
 	}
 	tuples := []platform.TCPSelector{}
 	for _, id := range outside {

@@ -329,7 +329,31 @@ func (f *Forwarder) open(r *gtcp.ForwarderRequest) {
 		owner = platform.Owner{Ambiguous: errors.Is(lookupErr, platform.ErrAmbiguous)}
 	}
 	cancelLookup()
-	decision, err := ticket.Resolve(owner)
+	// An app with places matched by site name names the site in its first
+	// message, which it sends only once its handshake is done. For it the
+	// app's side is accepted first and the line chosen from that message,
+	// which stays queued for the relay; every other connection keeps the
+	// order below: dial, then accept.
+	var side *appSide
+	var decision flowapi.Decision
+	var err error
+	if named, ok := ticket.(flowapi.NamedTicket); ok && named.WantsName(owner) {
+		if side = f.acceptApp(ctx, r, ticket, pending, discardHandshake); side == nil {
+			return
+		}
+		defer side.release(&handedOff)
+		defer func() {
+			// Until the connection is set up, a failure ends the accepted
+			// handshake with a reset from the endpoint, not from admission.
+			if !pending.completed.Load() {
+				discardHandshake()
+				side.abort()
+			}
+		}()
+		decision, err = named.ResolveNamed(owner, readFirst(side))
+	} else {
+		decision, err = ticket.Resolve(owner)
+	}
 	if err != nil {
 		f.Rejected.Add(1)
 		return
@@ -369,49 +393,14 @@ func (f *Forwarder) open(r *gtcp.ForwarderRequest) {
 	if ctx.Err() != nil {
 		return
 	}
-	relay := new(readyRelay)
+	if side == nil {
+		if side = f.acceptApp(ctx, r, ticket, pending, discardHandshake); side == nil {
+			return
+		}
+		defer side.release(&handedOff)
+	}
+	relay, ep, abort := side.relay, side.ep, side.abort
 	wq := &relay.queue
-	// A closing queue can hand off a SYN before its drain returns. A tuple
-	// lookup can then find a newer pending request. Only this request's own
-	// endpoint notification authorizes retiring it from the ingress fence.
-	closed := waiter.NewFunctionEntry(waiter.EventHUp, func(waiter.EventMask) { pending.hungUp.Store(true) })
-	wq.EventRegister(&closed)
-	defer wq.EventUnregister(&closed)
-	ep, errTCP := r.CreateEndpoint(wq)
-	if errTCP != nil {
-		// TCP already handled the failed handshake. In particular an app RST
-		// must not receive another reset from admission during deferred cleanup.
-		// Retire before removing pending: the ingress fence may arrive after
-		// Complete, while remote.Close still holds up this goroutine's defers.
-		discardHandshake()
-		return
-	}
-	abort := func() {
-		if closeAdmissionEnabled {
-			ticket.Retire()
-		}
-		ep.Abort()
-	}
-	// Setup owns Close until the relay takes over. Only the blocking fallback
-	// needs a retained OnceFunc; readiness has one serialized close owner.
-	closeEndpoint := ep.Close
-	defer func() {
-		if !handedOff {
-			closeEndpoint()
-		}
-	}()
-	stopApp := context.AfterFunc(ctx, abort)
-	defer func() {
-		if !handedOff {
-			stopApp()
-		}
-	}()
-	if ctx.Err() != nil {
-		// The handshake succeeded; Abort owns the reset, not admission.
-		discardHandshake()
-		abort()
-		return
-	}
 	rx, tx := ticket.Buffers()
 	ep.SocketOptions().SetReceiveBufferSize(int64(rx), true)
 	ep.SocketOptions().SetSendBufferSize(int64(tx), true)
@@ -450,7 +439,7 @@ func (f *Forwarder) open(r *gtcp.ForwarderRequest) {
 	}
 	if ready, ok := remote.(platform.ReadyTCP); ok {
 		stopRemote()
-		stopApp()
+		side.stopApp()
 		if err := f.startReadyRelay(ctx, relay, ready, owner.AppID); err != nil {
 			abort()
 			f.completeConnection(c)
@@ -460,8 +449,9 @@ func (f *Forwarder) open(r *gtcp.ForwarderRequest) {
 		handedOff = true
 		return
 	}
-	closeEndpoint = sync.OnceFunc(ep.Close)
-	app := &onceCloseConn{TCPConn: gonet.NewTCPConn(wq, ep), close: closeEndpoint, afterCloseWrite: c.releaseAdmission, ep: ep, wq: wq}
+	side.closeEndpoint = sync.OnceFunc(ep.Close)
+	app := &onceCloseConn{TCPConn: gonet.NewTCPConn(wq, ep), close: side.closeEndpoint, afterCloseWrite: c.releaseAdmission, ep: ep, wq: wq}
+	stopApp := side.stopApp
 	// Lookup, dialing and handshake work can grow this goroutine's stack.
 	// Hand off to a small relay goroutine so every idle connection does not
 	// retain the setup frame, request and its deferred cleanup closures.
