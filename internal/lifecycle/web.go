@@ -106,11 +106,6 @@ function readToken() {
 	)
 	replaceOnce("response = await fetch(path, {", "response = await fetch(path, {\n      credentials: 'omit',", "fetch credentials")
 	replaceOnce(
-		"state = await api('/api/app-line', { path: app.path, line });",
-		"state = await api('/api/app-line', { path: app.identity ?? app.path, line });",
-		"chooseLine identity",
-	)
-	replaceOnce(
 		"const app = state.apps.find((item) => item.path.toLowerCase() === path.toLowerCase());",
 		"const app = state.apps.find((item) => item.identity === path || item.key === path || (path.includes('\\\\') ? item.path.toLowerCase() === path.toLowerCase() : item.path === path));",
 		"lineOfPath identity",

@@ -370,7 +370,7 @@ function sharing() {
 
 // How Net Switch knows the app: a sandboxed Linux app by its own name, since
 // several can share one program path; any other app by its program path.
-function appTarget(app) {
+function pinTarget(app) {
   return app.identity ?? app.path;
 }
 
@@ -504,7 +504,7 @@ async function chooseLine(app, value) {
   // Without combining the main line is the default, so choosing it clears the app's choice.
   const line = !combining() && value === mainLine()?.id ? null : value;
   try {
-    state = await api('/api/app-line', { path: appTarget(app), line });
+    state = await api('/api/app-line', { path: pinTarget(app), line });
   } catch (error) {
     actionError = error.message;
   } finally {
@@ -1765,7 +1765,7 @@ function lineControl(app, options, useList, routeBlocked) {
 
 // An app Net Switch can tell apart has a panel for its line and places.
 function hasPanel(app) {
-  return Boolean(app.switchable && appTarget(app));
+  return Boolean(app.switchable && pinTarget(app));
 }
 
 // "2 places on Wi-Fi stick", with a dot per line they use; null without places.
@@ -2135,7 +2135,7 @@ function newPlaceDraft(app) {
 
 function changePlace(app, place, index, changes) {
   return run(`app-place:${index}`, () =>
-    api('/api/app-places', { path: appTarget(app), site: place.site, port: place.port, ...changes }),
+    api('/api/app-places', { path: pinTarget(app), site: place.site, port: place.port, ...changes }),
   );
 }
 
@@ -2143,7 +2143,7 @@ async function addPlace(app) {
   if (busyAction) return;
   const ok = await run('app-place', async () => {
     const result = await api('/api/app-places', {
-      path: appTarget(app),
+      path: pinTarget(app),
       site: placeDraft.site.trim(),
       port: placeDraft.port.trim(),
       line: placeDraft.line,
@@ -3715,7 +3715,7 @@ function panelView(line, app) {
           appQuery,
           pickedApp,
           allLines().map((item) => [item.id, item.label]),
-          state.apps.filter((item) => item.line).map((item) => [item.path, item.line]),
+          state.apps.filter((app) => app.line).map((app) => [app.path, app.line]),
           busyAction,
           actionError,
         ]),
