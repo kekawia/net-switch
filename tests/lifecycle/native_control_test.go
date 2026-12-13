@@ -22,6 +22,7 @@ import (
 	"github.com/kekawia/net-switch/internal/lifecycle"
 	"github.com/kekawia/net-switch/internal/lines"
 	"github.com/kekawia/net-switch/internal/service"
+	"github.com/kekawia/net-switch/internal/sharedfile"
 	"github.com/kekawia/net-switch/internal/usage"
 )
 
@@ -347,7 +348,7 @@ func TestNativeControlCutover(t *testing.T) {
 			defer os.Remove(release)
 			up, down := echoExact(t, ctx, fixture, n)
 			arm(t, data, point)
-			if err := os.Remove(release); err != nil {
+			if err := sharedfile.Remove(release); err != nil {
 				t.Fatal(err)
 			}
 			return up, down
