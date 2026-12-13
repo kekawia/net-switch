@@ -152,7 +152,9 @@ function Measure-M6Product([string]$label,[string]$release,[string]$setup) {
   $table=@(Get-Content -Raw -LiteralPath (Join-Path $out 'initial-table.json') | ConvertFrom-Json)
   if (!$table.Count -or $table[-1].TargetRows -ne 0) {throw 'Incomplete initial socket observation'}
   Save-M6PrivateObservation (Join-Path $out 'settled-memory.json')
-  $quiet=Wait-M6Quiet
+  # Waiting for quiet only lowers the odds of a disturbed round; a failed
+  # counter query must not fail the measurement.
+  $quiet=try { Wait-M6Quiet } catch { @{quiet=$false;seconds=0;busiest=@();error=$_.Exception.Message} }
   Write-Host "M6 $label started after $($quiet.seconds) s (quiet=$($quiet.quiet); busiest: $(($quiet.busiest | ForEach-Object { "$($_.name) $($_.seconds)" }) -join ', '))"
   $before=Get-M6Count
   & wpr.exe -start "$m6Profile!NetSwitchCPU.Light" -filemode
