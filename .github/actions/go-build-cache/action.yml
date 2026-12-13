@@ -40,6 +40,28 @@ runs:
           ${{ inputs.path }}
         key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}${{ inputs.key }}-${{ env.GO_BUILD_CACHE_DAY }}
         restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}${{ inputs.key }}-
+    # Go keeps an index entry per result, naming the saved output that holds
+    # it. Before 12-13 the step that drops what a run did not use could drop
+    # an output that a kept entry still named (see that step). Go then reused
+    # the compiled package without printing its compiler messages, and the
+    # native pointer check found no proof. A cache with such entries starts
+    # cold instead.
+    - name: Start cold if the restored cache lost outputs its entries name
+      if: inputs.save != 'true'
+      shell: bash
+      env:
+        EXTRA: ${{ inputs.path }}
+      run: |
+        export LC_ALL=C
+        for dir in "$RUNNER_TEMP/go-build" ${EXTRA:+"$EXTRA"}; do
+          if [ ! -d "$dir" ]; then continue; fi
+          missing=$(cd "$dir" && comm -13 <(find . -name '*-d' | sort) \
+            <(find . -type f -name '*-a' -exec cat {} + | awk '$1 == "v1" {print "./" substr($3, 1, 2) "/" $3 "-d"}' | sort -u) | wc -l)
+          if [ "$missing" -gt 0 ]; then
+            echo "$dir: $missing saved outputs that index entries name are missing; starting cold"
+            rm -rf "$dir"
+          fi
+        done
     - name: Note whether today's cache was already there
       if: inputs.save != 'true'
       shell: bash
@@ -60,9 +82,12 @@ runs:
           if [ -d "$dir" ]; then find "$dir" -type f -exec touch -m -d '3 hours ago' {} +; fi
         done
     # Go marks an entry it uses (at most once an hour), so this keeps exactly
-    # what the run needed and the saved cache doesn't grow day after day. The
-    # fuzzer keeps the inputs it found in the same folder: leave them out, so
-    # each run fuzzes from the committed seeds alone, as before.
+    # what the run needed and the saved cache doesn't grow day after day. An
+    # output Go writes again byte for byte (a package recompiled because
+    # something it builds on changed, with the same compiler messages as
+    # before) keeps its old file unmarked, so every output a kept entry names
+    # stays too. The fuzzer keeps the inputs it found in the same folder:
+    # leave them out, so each run fuzzes from the committed seeds alone.
     - name: Drop what this run did not use
       if: inputs.save == 'true' && github.ref == 'refs/heads/main' && env.GO_BUILD_CACHE_HIT != 'true'
       shell: bash
@@ -70,8 +95,14 @@ runs:
         EXTRA: ${{ inputs.path }}
       run: |
         rm -rf "$RUNNER_TEMP/go-build/fuzz"
+        start="$RUNNER_TEMP/go-build-cache-start"
         for dir in "$RUNNER_TEMP/go-build" ${EXTRA:+"$EXTRA"}; do
-          if [ -d "$dir" ]; then find "$dir" -type f ! -newer "$RUNNER_TEMP/go-build-cache-start" -delete; fi
+          if [ ! -d "$dir" ]; then continue; fi
+          (
+            cd "$dir"
+            find . -type f -name '*-a' -newer "$start" -exec cat {} + | awk '$1 == "v1" {print $3 "-d"}' | sort -u > "$RUNNER_TEMP/go-build-named"
+            find . -type f ! -newer "$start" -print0 | { grep -z -v -F -f "$RUNNER_TEMP/go-build-named" || true; } | xargs -0 -r rm -f
+          )
         done
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.save == 'true' && github.ref == 'refs/heads/main' && env.GO_BUILD_CACHE_HIT != 'true'
