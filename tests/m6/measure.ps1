@@ -59,7 +59,8 @@ function Save-M6PrivateObservation([string]$file) {
   $result=Get-M6MemoryObservation $members
   try {
     $perf=@{}
-    foreach ($row in @(Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property IDProcess,WorkingSetPrivate,WorkingSet,PrivateBytes -ErrorAction Stop)) {
+    $rows=@(Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property Name,IDProcess,WorkingSetPrivate,WorkingSet,PrivateBytes -ErrorAction Stop)
+    foreach ($row in $rows) {
       $perf[[int]$row.IDProcess]=$row
     }
     foreach ($member in $result.processes) {
@@ -70,6 +71,14 @@ function Save-M6PrivateObservation([string]$file) {
         $member.privateCommitted=[long]$counter.PrivateBytes
       }
     }
+    # How much memory Windows had to spare, and which other programs held the
+    # most: a low reading means Windows was trimming working sets, ours too.
+    $os=Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory,TotalVisibleMemorySize -ErrorAction Stop
+    $own=@($result.processes.pid)
+    $result.machine=@{availableBytes=[long]$os.FreePhysicalMemory*1024;totalBytes=[long]$os.TotalVisibleMemorySize*1024
+      others=@($rows | Where-Object { $_.IDProcess -ne 0 -and $_.Name -ne '_Total' -and $own -notcontains [int]$_.IDProcess } |
+        Sort-Object { [long]$_.WorkingSet } -Descending | Select-Object -First 5 |
+        ForEach-Object { @{name=$_.Name;workingSet=[long]$_.WorkingSet;privateCommitted=[long]$_.PrivateBytes} })}
   } catch { $result.counterError=$_.Exception.Message }
   $result|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $file
 }
@@ -145,7 +154,7 @@ function Measure-M6Product([string]$label,[string]$release,[string]$setup) {
   Save-M6PrivateObservation (Join-Path $out 'post-traffic-memory.json')
   $connections=(Get-M6Count)-$before
   if ($connections -ne $t.connections) { throw "TestISP saw $connections benchmark connections, expected $($t.connections)" }
-  @{rootsFrom=$rootsFrom;rootsAt=$rootsAt;roots=$roots;inventories=$inventories.ToArray();installDirectory=$appDir;samples=$t.samples} | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM $inputData
+  @{rootsFrom=$rootsFrom;rootsAt=$rootsAt;roots=$roots;inventories=$inventories.ToArray();installDirectory=$appDir;samples=$t.samples;blocks=$t.connectBlockTimes} | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM $inputData
   & $m6Reader $trace $inputData $usage
   if ($LASTEXITCODE -ne 0) {
     $memory.ToArray() | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'memory-before-accounting-failure.json')

@@ -122,10 +122,26 @@ var cpu = new long[input.Samples.Length];
 var perProcess = new Dictionary<IProcess,long[]>();
 var counted = new HashSet<IProcess>();
 long calibrationTicks = 0;
+// Every other program's CPU during each traffic pass and connect block, by
+// image: a speed dip or slow connects line up with it when the runner was busy
+// with something else. Idle (PID 0) is not a program.
+var spans = input.Samples.Select(s => (Label: $"{s.Streams}-stream pass {s.Pass}", s.StartUtc, s.EndUtc))
+    .Concat((input.Blocks ?? Array.Empty<BlockTime>()).Select((b, i) => (Label: $"connect block {i}", b.StartUtc, b.EndUtc))).ToArray();
+var others = new Dictionary<string,long[]>();
 foreach (var slice in usage.Result.CpuTimeSlices) {
-    if (!members.Contains(slice.Process)) continue;
     var lo = slice.StartTime.DateTimeOffset.UtcTicks;
     var hi = slice.StopTime.DateTimeOffset.UtcTicks;
+    if (!members.Contains(slice.Process)) {
+        if (slice.Process is null || slice.Process.Id == 0) continue;
+        for (int i=0; i<spans.Length; i++) {
+            var ticks = Math.Min(hi,spans[i].EndUtc.UtcTicks) - Math.Max(lo,spans[i].StartUtc.UtcTicks);
+            if (ticks <= 0) continue;
+            var image = Path.GetFileName(slice.Process.ImageName) ?? $"pid {slice.Process.Id}";
+            if (!others.TryGetValue(image, out var spent)) others.Add(image, spent = new long[spans.Length]);
+            spent[i] += ticks;
+        }
+        continue;
+    }
     for (int i=0; i<cpu.Length; i++) {
         var window = input.Samples[i];
         var ticks = Math.Min(hi,window.EndUtc.UtcTicks) - Math.Max(lo,window.StartUtc.UtcTicks);
@@ -156,7 +172,17 @@ File.WriteAllText(args[2],JsonSerializer.Serialize(new {
         seconds=(perProcess.TryGetValue(p,out var times)?times:new long[cpu.Length]).Select(n=>TimeSpan.FromTicks(n).TotalSeconds)}),
     scheduled = counted.Count,
     exited = counted.Count(p=>p.ExitTime.HasValue),
-    windows = input.Samples.Select((s,i)=>new { s.Streams, s.Pass, s.Bytes, cpuSeconds=TimeSpan.FromTicks(cpu[i]).TotalSeconds })
+    windows = input.Samples.Select((s,i)=>new { s.Streams, s.Pass, s.Bytes, cpuSeconds=TimeSpan.FromTicks(cpu[i]).TotalSeconds }),
+    background = new {
+        processors = Environment.ProcessorCount,
+        spans = spans.Select((span,i)=>new {
+            label = span.Label,
+            seconds = (span.EndUtc-span.StartUtc).TotalSeconds,
+            cpuSeconds = TimeSpan.FromTicks(others.Values.Sum(spent=>spent[i])).TotalSeconds,
+            top = others.Where(o=>o.Value[i] > 0).OrderByDescending(o=>o.Value[i]).Take(5)
+                .Select(o=>new { image = o.Key, seconds = TimeSpan.FromTicks(o.Value[i]).TotalSeconds })
+        })
+    }
 }));
 static TableObservation ReadTable(int port, IPAddress uplink) {
     if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
@@ -175,4 +201,5 @@ record Root(int Pid,string Image,DateTimeOffset? CreatedAt=null);
 record Window(int Streams,int Pass,long Bytes,DateTimeOffset StartUtc,DateTimeOffset EndUtc);
 record ObservedProcess(int Pid,int ParentPid,string Image,DateTimeOffset CreatedAt);
 record InventoryReceipt(DateTimeOffset From,DateTimeOffset At,ObservedProcess[] Processes);
-record Measurement(DateTimeOffset RootsAt,Root[] Roots,Window[] Samples,int? CalibrationChild,double ExpectedChildSeconds,string? InstallDirectory,DateTimeOffset? RootsFrom=null,InventoryReceipt[]? Inventories=null);
+record BlockTime(DateTimeOffset StartUtc,DateTimeOffset EndUtc);
+record Measurement(DateTimeOffset RootsAt,Root[] Roots,Window[] Samples,int? CalibrationChild,double ExpectedChildSeconds,string? InstallDirectory,DateTimeOffset? RootsFrom=null,InventoryReceipt[]? Inventories=null,BlockTime[]? Blocks=null);
