@@ -10,10 +10,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const patches = fs.readdirSync(path.join(root, 'third_party'))
   .filter(name => /^gvisor-.*\.patch$/.test(name)).sort();
 const args = process.argv.slice(2);
-const diffOnly = args[0] === '--diff';
+const save = args[0] === '--save';
+const diffOnly = args[0] === '--diff' || save;
 const selected = args[1];
 if (!patches.length || (args.length && (!diffOnly || args.length !== 2 || !patches.includes(selected)))) {
-  throw new Error(`Usage: generate-gvisor.mjs [--diff <patch>]; patches in order: ${patches.join(', ')}`);
+  throw new Error(`Usage: generate-gvisor.mjs [--diff|--save <patch>]; patches in order: ${patches.join(', ')}`);
 }
 const go = process.env.GO_BINARY || 'go';
 function run(exe, args, cwd = root) {
@@ -55,8 +56,9 @@ if (`h1:${summary.digest('base64')}` !== expected) throw new Error('Extracted up
 
 const files = fs.readFileSync(path.join(root, 'third_party/gvisor.files'), 'utf8').trim().split(/\r?\n/);
 const staging = fs.mkdtempSync(path.join(tmpdir(), 'netswitch-gvisor-'));
-// Regenerate one patch against upstream plus all its predecessors. The caller
-// saves stdout with their file-editing tool; this never rewrites a patch.
+// Regenerate one patch against upstream plus all its predecessors. --diff
+// prints it; --save writes it over that patch, for editors that drop the
+// single-space lines of blank context. Nothing else ever rewrites a patch.
 try {
   for (const name of files) {
     if (!name || path.isAbsolute(name) || name.split('/').includes('..') || name.includes('\\')) throw new Error(`Invalid manifest path: ${name}`);
@@ -77,7 +79,7 @@ try {
   if (diffOnly) {
     // Include regression tests introduced by the patch, not just upstream files.
     run('git', ['-c', 'core.autocrlf=false', 'add', '--intent-to-add', '.'], staging);
-    process.stdout.write(run('git', [
+    const canonical = run('git', [
       '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
       '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false',
       '-c', 'diff.suppressBlankEmpty=false',
@@ -86,7 +88,9 @@ try {
       '--output-indicator-new=+', '--output-indicator-old=-', '--output-indicator-context= ',
       '--no-renames', '--text', '--unified=3', '--inter-hunk-context=0',
       '--diff-algorithm=myers', '--indent-heuristic', '--abbrev=7',
-    ], staging));
+    ], staging);
+    if (save) fs.writeFileSync(path.join(root, 'third_party', selected), canonical);
+    else process.stdout.write(canonical);
   } else {
     const target = path.resolve(root, 'third_party', 'gvisor');
     if (path.relative(root, target) !== path.join('third_party', 'gvisor')) throw new Error('Generated target escapes repository');

@@ -83,6 +83,10 @@ filename order, to the pinned upstream files:
   or RACK resends.
 - `third_party/gvisor-tlp-recovery.patch` changes `rack.go` to align RACK
   tail-loss probe scheduling and episode completion with RFC 8985.
+- `third_party/gvisor-window-bound.patch` changes `snd.go` to bound new
+  segments to a quarter of the largest window the receiver has offered, so a
+  small window still holds two or more segments. It also adds
+  `window_netswitch_test.go`, marked "Net Switch addition, not upstream".
 
 The license and authors are kept in the generated source and vendor trees.
 

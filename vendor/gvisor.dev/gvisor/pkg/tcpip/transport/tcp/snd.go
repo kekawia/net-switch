@@ -14,6 +14,7 @@
 
 // Modified by Net Switch, 2026-10-20: keep ACK-driven RTO recovery out of fast recovery.
 // Modified by Net Switch, 2026-11-06: count only timeouts against the retry limit.
+// Modified by Net Switch, 2026-12-12: bound new segments to a quarter of the peer's largest window.
 
 package tcp
 
@@ -109,6 +110,11 @@ type sender struct {
 	TCPSenderState
 
 	ep *Endpoint
+
+	// maxSndWnd is the largest window the peer has offered; see
+	// boundToWindow. Not saved: tcp_state_autogen.go is upstream's, and a
+	// restored sender bounds nothing until the peer's next ACK.
+	maxSndWnd seqnum.Size `state:"nosave"`
 
 	// finSent is set when the FIN segment is actually transmitted.
 	// The endpoint may be in FIN_WAIT1/LAST_ACK while the FIN is still
@@ -288,7 +294,8 @@ func initSender(ep *Endpoint, iss, irs seqnum.Value, sndWnd seqnum.Size, mss uin
 			},
 			RTO: 1 * time.Second,
 		},
-		gso: ep.gso.Type != stack.GSONone,
+		maxSndWnd: sndWnd,
+		gso:       ep.gso.Type != stack.GSONone,
 		writeList: protectedWriteList{
 			set: make(map[*segment]struct{}),
 		},
@@ -705,6 +712,27 @@ func (s *sender) pCount(seg *segment, maxPayloadSize int) int {
 	return (size-1)/maxPayloadSize + 1
 }
 
+// boundToWindow bounds a new segment to a quarter of the largest window the
+// peer has offered, so that a window holding only a few full-size segments
+// still has two or more in flight. A receiver that delays its ACK for a lone
+// segment otherwise gets one segment per delayed-ACK timeout: a Windows
+// receiver offering 64 KiB against 64 KiB segments got about 24 a second.
+// Linux bounds to half the window (tcp_bound_to_half_wnd); a quarter still
+// fits two segments while the current window sits a little below its largest,
+// as Windows' does. Windows of four or more full-size segments are unchanged.
+//
+// +checklocks:s.ep.mu
+func (s *sender) boundToWindow(size int) int {
+	cutoff := int(s.maxSndWnd)
+	if cutoff > 4*header.TCPDefaultMSS {
+		cutoff >>= 2
+	}
+	if cutoff > 0 && size > cutoff {
+		return cutoff
+	}
+	return size
+}
+
 // splitSeg splits a given segment at the size specified and inserts the
 // remainder as a new segment after the current one in the write list.
 //
@@ -728,7 +756,7 @@ func (s *sender) splitSeg(seg *segment, size int) {
 	// window space.
 	// ref: net/ipv4/tcp_output.c::tcp_write_xmit(), tcp_mss_split_point()
 	// ref: net/ipv4/tcp_output.c::tcp_write_wakeup(), tcp_snd_wnd_test()
-	if seg.payloadSize() > s.MaxPayloadSize {
+	if seg.payloadSize() > s.boundToWindow(s.MaxPayloadSize) {
 		seg.flags ^= header.TCPFlagPsh
 	}
 	seg.pkt.Data().CapLength(size)
@@ -900,7 +928,7 @@ func (s *sender) maybeSendSegment(seg *segment, limit int, end seqnum.Value) (se
 				// With TCP_CORK, hold back until minimum of the available
 				// send space and MSS.
 				if s.ep.ops.GetCorkOption() {
-					if seg.payloadSize() < s.MaxPayloadSize {
+					if seg.payloadSize() < s.boundToWindow(s.MaxPayloadSize) {
 						if !s.startCork {
 							s.startCork = true
 							// Enable the timer for
@@ -969,9 +997,10 @@ func (s *sender) maybeSendSegment(seg *segment, limit int, end seqnum.Value) (se
 			case available >= seg.payloadSize():
 				// OK to send, the whole segments fits in the
 				// receiver's advertised window.
-			case available >= s.MaxPayloadSize:
-				// OK to send, at least 1 MSS sized segment fits
-				// in the receiver's advertised window.
+			case available >= s.boundToWindow(s.MaxPayloadSize):
+				// OK to send, at least 1 MSS sized segment, as
+				// bounded by the window, fits in the receiver's
+				// advertised window.
 			default:
 				return false
 			}
@@ -989,8 +1018,8 @@ func (s *sender) maybeSendSegment(seg *segment, limit int, end seqnum.Value) (se
 		// If GSO is not in use then cap available to
 		// maxPayloadSize. When GSO is in use the gVisor GSO logic or
 		// the host GSO logic will cap the segment to the correct size.
-		if s.ep.gso.Type == stack.GSONone && available > s.MaxPayloadSize {
-			available = s.MaxPayloadSize
+		if mss := s.boundToWindow(s.MaxPayloadSize); s.ep.gso.Type == stack.GSONone && available > mss {
+			available = mss
 		}
 
 		if seg.payloadSize() > available {
@@ -1107,6 +1136,7 @@ func (s *sender) sendData() {
 	if s.gso {
 		limit = int(s.ep.gso.MaxSize - header.TCPTotalHeaderMaximumSize - 1)
 	}
+	limit = s.boundToWindow(limit)
 	end := s.SndUna.Add(s.SndWnd)
 
 	// Reduce the congestion window to min(IW, cwnd) per RFC 5681, page 10.
@@ -1632,6 +1662,9 @@ func (s *sender) handleRcvdSegment(rcvdSeg *segment) {
 
 	// Stash away the current window size.
 	s.SndWnd = rcvdSeg.window
+	if s.SndWnd > s.maxSndWnd {
+		s.maxSndWnd = s.SndWnd
+	}
 
 	// Disable zero window probing if remote advertises a non-zero receive
 	// window. This can be with an ACK to the zero window probe (where the

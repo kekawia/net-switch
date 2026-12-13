@@ -2,7 +2,20 @@ name: Installed performance and soak
 on:
   pull_request:
     paths: ['tests/m6/**','tests/lifecycle/m6_soak_linux_test.go','.github/workflows/m6.yml']
+  # By hand, a comparison-only run takes about 15 minutes; each soak runs two
+  # hours. A pull request or release still runs all of it.
   workflow_dispatch:
+    inputs:
+      arch:
+        description: Windows architectures
+        type: choice
+        options: [both, x64, arm64]
+        default: both
+      mode:
+        description: Comparison, two-hour soaks (Windows and Linux), or both
+        type: choice
+        options: [both, compare, soak]
+        default: both
   workflow_call:
     inputs:
       version:
@@ -20,8 +33,8 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        arch: [x64, arm64]
-        mode: [compare, soak]
+        arch: ${{ fromJSON(inputs.arch == 'x64' && '["x64"]' || inputs.arch == 'arm64' && '["arm64"]' || '["x64","arm64"]') }}
+        mode: ${{ fromJSON(inputs.mode == 'compare' && '["compare"]' || inputs.mode == 'soak' && '["soak"]' || '["compare","soak"]') }}
     runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
     timeout-minutes: ${{ matrix.mode == 'soak' && 175 || 50 }}
     env:
@@ -80,6 +93,7 @@ jobs:
             dist/installer-logs-${{ matrix.arch }}/failure/migration-journal.json
           if-no-files-found: warn
   linux-soak:
+    if: ${{ inputs.mode != 'compare' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 165
     env:
