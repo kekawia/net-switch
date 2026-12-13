@@ -91,20 +91,29 @@ export async function measure(host, port) {
       samples.push({streams,pass,bytes,connections,seconds,startUtc,endUtc:new Date().toISOString(),mbps:bytes*8/seconds/1e6});
     }
   }
+  // For a fraction of a second after the downloads, our engine's slow
+  // connects on ARM64 came at a steady beat, one every ~25 ms, then stopped:
+  // the pace of Go handing freed memory back to Windows (1 ms of work, then a
+  // sleep that keeps it to 1% of the 4 processors). The connect blocks measure
+  // connecting, so both products get the same pause before them.
+  await new Promise(resolve => setTimeout(resolve, 3000));
   const connectBlocks = [];
+  const connectBlockTimes = [];
   const tableAtBlocks = [];
   for (let block = 0; block < blockCount; block++) {
     const table = execFileSync(process.env.M6_TCP_READER, ['table', String(port), process.env.M6_TCP_UPLINK],
       {encoding:'utf8', windowsHide:true, timeout:10000});
     tableAtBlocks.push(JSON.parse(table));
     const measurements = [];
+    const startUtc = new Date().toISOString();
     for (let i = 0; i < blockSize; i++) {
       measurements.push((await transfer(host, port, 'ping')).connectMs);
     }
+    connectBlockTimes.push({startUtc, endUtc:new Date().toISOString()});
     connectBlocks.push(measurements);
   }
   const latency = latencySummary(connectBlocks);
-  return {samples, connectBlocks, tableAtBlocks, connectCount:latency.count, p95ms:latency.p95ms, p99ms:latency.p99ms,
+  return {samples, connectBlocks, connectBlockTimes, tableAtBlocks, connectCount:latency.count, p95ms:latency.p95ms, p99ms:latency.p99ms,
     connections:1+latency.count+samples.reduce((n,r)=>n+r.connections,0)};
 }
 

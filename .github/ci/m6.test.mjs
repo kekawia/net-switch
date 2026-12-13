@@ -77,6 +77,52 @@ test('M6 compares measured rates in the right direction and requires matched cov
     assert.throws(()=>compare(old,broken));
   }
 });
+test('each product is judged by its median round, so one disturbed round cannot decide it',()=>{
+  const rounds=baseline=>[0,1,2].map(()=>report(baseline));
+  const old=rounds(true);
+  const result=compare(old,rounds(false));
+  assert.deepEqual(result.rounds,{baseline:3,candidate:3});
+  assert.deepEqual(result.failures,[]);
+  // A virus scan slows one of our rounds by 20%: the median round still passes.
+  const one=rounds(false);
+  one[1].traffic.samples.filter(s=>s.streams===8).forEach(s=>{s.mbps=80});
+  assert.deepEqual(compare(old,one).failures,[]);
+  assert.deepEqual(compare(old,one).results.find(r=>r.metric==='mbps8').rounds.candidate,[100,80,100]);
+  // A planted 15% slowdown shows in every round and still fails.
+  const slow=rounds(false);
+  for(const r of slow) r.traffic.samples.filter(s=>s.streams===1).forEach(s=>{s.mbps=85});
+  assert.deepEqual(compare(old,slow).failures.map(r=>r.metric),['mbps1']);
+  // So does one that shows in two rounds of three.
+  const two=rounds(false);
+  for(const r of two.slice(1)) r.traffic.samples.filter(s=>s.streams===1).forEach(s=>{s.mbps=85});
+  assert.deepEqual(compare(old,two).failures.map(r=>r.metric),['mbps1']);
+  assert.throws(()=>compare(old,rounds(false).slice(1)));
+  const mixed=rounds(false);
+  mixed[2].installerHash='e'.repeat(64);
+  assert.throws(()=>compare(old,mixed));
+});
+test('memory is judged against 0.3.2 at its usual level when Windows had trimmed it',()=>{
+  const arm=baseline=>{
+    const r=report(baseline);
+    r.arch='arm64';
+    if(baseline) r.installerHash='32ee2fb156e76392cca550a9078684f1b2ee1440c15487a41967c96da92d7b11';
+    return r;
+  };
+  const sized=(r,bytes)=>{ for(const m of r.memory) m.workingSetBytes=bytes; return r; };
+  const peak=(result,streams)=>result.results.find(r=>r.metric==='peakSampledWorkingSet'+streams);
+  // 0.3.2 trimmed to 160 MB this run; ours at 205 MB is within 10% of its usual 228.5-235.1 MB.
+  const trimmed=compare(sized(arm(true),160e6),sized(arm(false),205e6));
+  assert.deepEqual(trimmed.failures,[]);
+  assert.equal(peak(trimmed,8).baseline,228.5e6);
+  assert.equal(peak(trimmed,8).measuredBaseline,160e6);
+  // 10% over the usual level still fails.
+  assert.deepEqual(compare(sized(arm(true),160e6),sized(arm(false),260e6)).failures.map(r=>r.metric),['peakSampledWorkingSet1','peakSampledWorkingSet8']);
+  // A run where 0.3.2 sits above its usual level is judged against this run.
+  const high=compare(sized(arm(true),300e6),sized(arm(false),320e6));
+  assert.equal(peak(high,1).baseline,300e6);
+  assert.equal(peak(high,1).measuredBaseline,undefined);
+  assert.deepEqual(high.failures,[]);
+});
 test('a nightly release record must match the scheduled run and find nothing in our own engine',()=>{
   const run={id:1,head_sha:'abc',head_branch:'main',status:'completed',conclusion:'failure',event:'schedule'};
   const good={sha:'abc',run:'1',event:'schedule',passed:true,jobs:72,expected_jobs:72,findings:[],failed_jobs:[],

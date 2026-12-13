@@ -38,9 +38,10 @@ func windowTestSegment(seq, ack uint32, flags header.TCPFlags, window uint16, op
 
 // sentBeforeAck accepts a connection from a peer that offers MSS 65491 (a
 // 65531-byte MTU, the Windows TUN's) and window scale 8, then reports the
-// payload sizes the endpoint sends for a large write before any data ACK when
-// the handshake's ACK offers window<<8 bytes.
-func sentBeforeAck(t *testing.T, window uint16) []int {
+// payload sizes of the new data the endpoint sends for a large write before
+// any data ACK when the handshake's ACK offers window<<8 bytes, and how far
+// into the stream that data reaches.
+func sentBeforeAck(t *testing.T, window uint16) (sizes []int, reach int) {
 	t.Helper()
 	const mtu = 65531
 	link := channel.New(256, mtu, "")
@@ -113,17 +114,28 @@ func sentBeforeAck(t *testing.T, window uint16) []int {
 		t.Fatalf("Write: %s", err)
 	}
 
-	var sizes []int
+	// Nothing ACKs the data, so the first segment is resent once the resend
+	// timer fires (200 ms after it was sent where the handshake gives an RTT
+	// sample, 1 s where it doesn't), which can fall inside the quiet wait.
+	// Only new data counts: a segment that starts before reach is a resend.
+	first := synAck.SequenceNumber() + 1
 	for {
 		quiet, stop := context.WithTimeout(ctx, 200*time.Millisecond)
 		tcp := read(quiet)
 		stop()
 		if tcp == nil {
-			return sizes
+			return sizes, reach
 		}
-		if n := len(tcp.Payload()); n > 0 {
-			sizes = append(sizes, n)
+		n := len(tcp.Payload())
+		start := int(tcp.SequenceNumber() - first)
+		if n == 0 || start < reach {
+			continue
 		}
+		if start != reach {
+			t.Fatalf("data at stream offset %d, want %d", start, reach)
+		}
+		sizes = append(sizes, n)
+		reach += n
 	}
 }
 
@@ -131,26 +143,24 @@ func TestSegmentsBoundedToSmallWindow(t *testing.T) {
 	// A Windows receiver whose window stays at 64 KiB: one 64 KiB segment
 	// would fill it and wait out the receiver's delayed-ACK timer.
 	const window = 255 << 8
-	sizes := sentBeforeAck(t, window>>8)
+	sizes, reach := sentBeforeAck(t, window>>8)
 	if len(sizes) < 2 {
 		t.Fatalf("segments in flight = %v, want at least two in a %d-byte window", sizes, window)
 	}
-	total := 0
 	for _, n := range sizes {
-		total += n
 		if n > window/4 {
 			t.Errorf("segment of %d bytes, want at most a quarter of the %d-byte window", n, window)
 		}
 	}
-	if total > window {
-		t.Errorf("sent %d bytes into a %d-byte window", total, window)
+	if reach > window {
+		t.Errorf("sent %d bytes into a %d-byte window", reach, window)
 	}
 }
 
 func TestSegmentsFullSizeInLargeWindow(t *testing.T) {
 	// 8191<<8 is about 2 MiB, the window healthy Windows downloads reach:
 	// segments stay full size.
-	sizes := sentBeforeAck(t, 8191)
+	sizes, _ := sentBeforeAck(t, 8191)
 	if len(sizes) < 2 {
 		t.Fatalf("segments = %v, want several", sizes)
 	}
