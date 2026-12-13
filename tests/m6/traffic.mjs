@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, createConnection } from 'node:net';
 import { once } from 'node:events';
-import { performance } from 'node:perf_hooks';
+import { performance, PerformanceObserver } from 'node:perf_hooks';
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -94,20 +94,33 @@ export async function measure(host, port) {
   const connectBlocks = [];
   const connectBlockTimes = [];
   const tableAtBlocks = [];
+  // Diagnostic: when each connect started and when this client paused to
+  // collect garbage, on the same clock, to line slow connects up with pauses.
+  const connectStarts = [];
+  const gcPauses = [];
+  const gcWatch = new PerformanceObserver(list => {
+    for (const entry of list.getEntries()) gcPauses.push({at:entry.startTime, ms:entry.duration, kind:entry.detail?.kind});
+  });
+  gcWatch.observe({entryTypes:['gc']});
+  const trafficEnd = performance.now();
   for (let block = 0; block < blockCount; block++) {
     const table = execFileSync(process.env.M6_TCP_READER, ['table', String(port), process.env.M6_TCP_UPLINK],
       {encoding:'utf8', windowsHide:true, timeout:10000});
     tableAtBlocks.push(JSON.parse(table));
     const measurements = [];
+    const starts = [];
     const startUtc = new Date().toISOString();
     for (let i = 0; i < blockSize; i++) {
+      starts.push(performance.now());
       measurements.push((await transfer(host, port, 'ping')).connectMs);
     }
     connectBlockTimes.push({startUtc, endUtc:new Date().toISOString()});
     connectBlocks.push(measurements);
+    connectStarts.push(starts);
   }
+  gcWatch.disconnect();
   const latency = latencySummary(connectBlocks);
-  return {samples, connectBlocks, connectBlockTimes, tableAtBlocks, connectCount:latency.count, p95ms:latency.p95ms, p99ms:latency.p99ms,
+  return {samples, connectBlocks, connectBlockTimes, connectStarts, gcPauses, trafficEnd, tableAtBlocks, connectCount:latency.count, p95ms:latency.p95ms, p99ms:latency.p99ms,
     connections:1+latency.count+samples.reduce((n,r)=>n+r.connections,0)};
 }
 
