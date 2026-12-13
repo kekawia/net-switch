@@ -1,5 +1,6 @@
 // Package sharedfile reads atomically published state without excluding its
-// publisher. Only Windows sharing violations receive a bounded retry.
+// publisher, and removes files another program may briefly hold. Only Windows
+// sharing violations receive a bounded retry.
 package sharedfile
 
 import (
@@ -33,6 +34,15 @@ func Open(path string) (*os.File, error) {
 		return err
 	})
 	return file, err
+}
+
+// Remove removes path with the same retry. A program that opens a file just
+// after it was written, such as a virus scanner checking it, can hold it
+// without delete sharing for a moment (seen 12-13 on an ARM64 runner: the
+// lifecycle suite could not remove a fault marker Control had just written).
+// A missing file is returned unchanged, without retry.
+func Remove(path string) error {
+	return retry(func() error { return os.Remove(path) })
 }
 
 func retry(attempt func() error) error {

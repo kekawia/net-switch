@@ -17,6 +17,7 @@ import (
 	"github.com/kekawia/net-switch/internal/lifecycle"
 	"github.com/kekawia/net-switch/internal/localipc"
 	"github.com/kekawia/net-switch/internal/service"
+	"github.com/kekawia/net-switch/internal/sharedfile"
 )
 
 func arm(t *testing.T, data, point string) {
@@ -26,7 +27,8 @@ func arm(t *testing.T, data, point string) {
 
 func armMode(t *testing.T, data, point, mode string) {
 	t.Helper()
-	err := os.Remove(filepath.Join(data, "fault-hit.json"))
+	// Control wrote the last marker moments ago; a scanner may still hold it.
+	err := sharedfile.Remove(filepath.Join(data, "fault-hit.json"))
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
@@ -39,7 +41,7 @@ func armMode(t *testing.T, data, point, mode string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := os.Remove(filepath.Join(data, "fault-"+point)); err != nil && !os.IsNotExist(err) {
+		if err := sharedfile.Remove(filepath.Join(data, "fault-"+point)); err != nil && !os.IsNotExist(err) {
 			t.Error(err)
 		}
 	})
