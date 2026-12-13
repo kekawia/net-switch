@@ -92,9 +92,12 @@ function Get-M6CpuTicks {
 }
 # Other programs on the runner (a virus scan, its signature update, Windows
 # servicing) slowed whichever product they overlapped. Start each round once
-# no program outside the product and this script has used more than 0.1 CPU
-# second in two 2-second windows in a row, waiting at most a minute, and
-# record what was busy.
+# no program outside the product and the test itself has used more than 0.1
+# CPU second in two 2-second windows in a row, waiting at most a minute, and
+# record what was busy. The test itself is this script, the TestISP gateways
+# and the console windows they write to (about 0.1 CPU second per 2 seconds
+# each on x64, idle), and WMI's provider host answering these queries.
+$m6Helpers=@('testisp','WindowsTerminal','OpenConsole','conhost','WmiPrvSE')
 function Wait-M6Quiet {
   $skip=@{}
   foreach ($p in @(Get-M6ProductProcesses)) { $skip[[int]$p.ProcessId]=$true }
@@ -108,8 +111,7 @@ function Wait-M6Quiet {
     $after=Get-M6CpuTicks
     $window=@{}
     foreach ($id in $after.Keys) {
-      # WMI's provider host answers this script's own counter queries.
-      if ($skip.ContainsKey($id) -or $after[$id].name -eq 'WmiPrvSE') { continue }
+      if ($skip.ContainsKey($id) -or $after[$id].name -in $m6Helpers) { continue }
       $from=if ($before.ContainsKey($id)) { $before[$id].ticks } else { 0 }
       $seconds=($after[$id].ticks-$from)/1e7
       if ($seconds -gt 0) { $window[$after[$id].name]=[double]$window[$after[$id].name]+$seconds }
