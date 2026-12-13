@@ -82,6 +82,46 @@ function Save-M6PrivateObservation([string]$file) {
   } catch { $result.counterError=$_.Exception.Message }
   $result|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $file
 }
+function Get-M6CpuTicks {
+  $ticks=@{}
+  foreach ($row in @(Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property Name,IDProcess,PercentProcessorTime -ErrorAction Stop)) {
+    if ($row.IDProcess -eq 0 -or $row.Name -eq '_Total') { continue }
+    $ticks[[int]$row.IDProcess]=@{name=($row.Name -replace '#\d+$','');ticks=[long]$row.PercentProcessorTime}
+  }
+  return $ticks
+}
+# Other programs on the runner (a virus scan, its signature update, Windows
+# servicing) slowed whichever product they overlapped. Start each round once
+# no program outside the product and this script has used more than 0.1 CPU
+# second in two 2-second windows in a row, waiting at most a minute, and
+# record what was busy.
+function Wait-M6Quiet {
+  $skip=@{}
+  foreach ($p in @(Get-M6ProductProcesses)) { $skip[[int]$p.ProcessId]=$true }
+  $skip[$PID]=$true
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  $busiest=@{}
+  $calm=0
+  $before=Get-M6CpuTicks
+  while ($calm -lt 2 -and $clock.Elapsed.TotalSeconds -lt 60) {
+    Start-Sleep -Seconds 2
+    $after=Get-M6CpuTicks
+    $window=@{}
+    foreach ($id in $after.Keys) {
+      # WMI's provider host answers this script's own counter queries.
+      if ($skip.ContainsKey($id) -or $after[$id].name -eq 'WmiPrvSE') { continue }
+      $from=if ($before.ContainsKey($id)) { $before[$id].ticks } else { 0 }
+      $seconds=($after[$id].ticks-$from)/1e7
+      if ($seconds -gt 0) { $window[$after[$id].name]=[double]$window[$after[$id].name]+$seconds }
+    }
+    foreach ($name in $window.Keys) { $busiest[$name]=[double]$busiest[$name]+$window[$name] }
+    $peak=($window.Values | Measure-Object -Maximum).Maximum
+    $calm=if ($peak -gt 0.1) { 0 } else { $calm+1 }
+    $before=$after
+  }
+  $top=@($busiest.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 5 | ForEach-Object { @{name=$_.Key;seconds=[Math]::Round($_.Value,2)} })
+  return @{quiet=($calm -ge 2);seconds=[Math]::Round($clock.Elapsed.TotalSeconds,1);busiest=$top}
+}
 function Measure-M6Product([string]$label,[string]$release,[string]$setup) {
   $out = Join-Path $diagDir "m6-$label"
   $null=New-Item -ItemType Directory -Path $out -Force
@@ -110,6 +150,8 @@ function Measure-M6Product([string]$label,[string]$release,[string]$setup) {
   $table=@(Get-Content -Raw -LiteralPath (Join-Path $out 'initial-table.json') | ConvertFrom-Json)
   if (!$table.Count -or $table[-1].TargetRows -ne 0) {throw 'Incomplete initial socket observation'}
   Save-M6PrivateObservation (Join-Path $out 'settled-memory.json')
+  $quiet=Wait-M6Quiet
+  Write-Host "M6 $label started after $($quiet.seconds) s (quiet=$($quiet.quiet); busiest: $(($quiet.busiest | ForEach-Object { "$($_.name) $($_.seconds)" }) -join ', '))"
   $before=Get-M6Count
   & wpr.exe -start "$m6Profile!NetSwitchCPU.Light" -filemode
   if ($LASTEXITCODE -ne 0) { throw "WPR start failed ($LASTEXITCODE)" }
@@ -123,7 +165,7 @@ function Measure-M6Product([string]$label,[string]$release,[string]$setup) {
       ForEach-Object { @{pid=[int]$_.ProcessId; image=$_.ExecutablePath; createdAt=$_.CreationDate.ToUniversalTime().ToString('o')} })
     $paths=@($members.ExecutablePath | Where-Object {$_} | Sort-Object -Unique)
     $images=@($paths | ForEach-Object { @{name=[IO.Path]::GetFileName($_);hash=(Get-FileHash -LiteralPath $_).Hash.ToLowerInvariant()} })
-    if ($label -eq 'baseline') {
+    if ($release -eq '0.3.2') {
       $enginePid=[int](Get-Content -Raw -LiteralPath (Join-Path $machineData 'engine.pid'))
       if ('node.exe' -notin $images.name -or 'NetSwitchTray.exe' -notin $images.name -or $enginePid -notin $roots.pid) {
         throw 'Missing installed legacy Control, engine or desktop'
@@ -162,6 +204,7 @@ function Measure-M6Product([string]$label,[string]$release,[string]$setup) {
   }
   $report=@{arch=$Arch;runner=$env:COMPUTERNAME;commit=$env:GITHUB_SHA;release=$release;installerHash=(Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant();images=$images;gatewayConnections=$connections;traffic=$t;memory=$memory.ToArray();accounting=(Get-Content -Raw $usage|ConvertFrom-Json)}
   $report.precondition=@{verifiedConnections=$primed.connections;before=$table[0];after=$table[-1]}
+  $report.quiet=$quiet
   $report.gatewayHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $ispExe).Hash.ToLowerInvariant()
   $report | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8NoBOM (Join-Path $out 'report.json')
 }
