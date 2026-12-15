@@ -159,9 +159,9 @@ services don't have the button, because Windows itself needs them.
 ## Combining your lines
 
 **Combine lines**, above the app list, spreads new connections from every app
-you haven't given a line across your lines. Anything that opens several connections at once gets the
-speed of several lines: speed tests, Steam, browsers loading a page, download
-managers that download in parts.
+you haven't given a line across your lines. Anything that opens several
+connections at once gets the speed of several lines: speed tests, Steam,
+browsers loading a page, download managers that download in parts.
 
 Each line gets a share of the new connections:
 
@@ -171,8 +171,8 @@ Each line gets a share of the new connections:
   it's carrying a lot, or when new connections on it take much longer than
   usual to start, which happens when something like a big upload chokes it.
   It gets new connections again within seconds of that passing.
-- **Manual** lets you set fixed shares. Drag a slider, in steps of 5%, or click
-  a percentage and type any whole number. The other lines share the rest.
+- **Manual** lets you set fixed shares. Drag a slider, or click a percentage and
+  type it. The other lines share the rest.
 
 A line kept for chosen apps, or one that has reached its data cap, takes no
 share.

@@ -373,9 +373,18 @@ func (c *Core) finishClosures(ctx context.Context, gen uint64) error {
 		}
 		stale := gen != c.generation
 		waiting := c.now() < c.closureRetries[intent.ID].nextAt
+		// The app was turned back on before its closing went through. Its
+		// connections are wanted again.
+		undone := intent.Purpose == "block" && !c.isBlockedLocked(c.appKey(intent.Request.App), "")
 		c.mu.Unlock()
 		if stale {
 			return nil
+		}
+		if undone {
+			if err := c.completeIntent(intent.ID); err != nil {
+				return err
+			}
+			continue
 		}
 		if deferred || waiting {
 			continue

@@ -2,7 +2,7 @@
 
 Choose which internet connection each Windows app uses.
 
-![The Net Switch window: a card per line with live speeds, the combine card with each line's share, and a list of apps with their line](docs/images/window.png)
+![The Net Switch window: a card per line with live speeds, the Combine lines switch, and a list of apps, each with its line and a button that cuts it off](docs/images/window.png)
 
 I have two internet connections at home: a cable that is slow but steady, and a
 USB Wi-Fi stick on a second router. Windows kept sending everything through the
@@ -45,7 +45,7 @@ two, or as many as you have.
   one goes down or comes back, and a click opens a small panel for the common
   switches.
 
-<img src="docs/images/tray.png" alt="The tray panel: routing and combining toggles, each line's speed, and the busiest apps" width="372">
+<img src="docs/images/tray.png" alt="The tray panel: each line's speed, the Combine lines switch, the busiest apps with their line, and Turn off" width="372">
 
 ## Download
 

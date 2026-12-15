@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -133,6 +134,48 @@ func TestCutOffCanBeTurnedOffWithoutPickingALine(t *testing.T) {
 	}
 	if got := e.Snapshot().Policy.BlockedApps; got != nil {
 		t.Fatalf("still cut off: %v", got)
+	}
+}
+
+// A cut-off whose closing failed is tried again only while the app is cut off:
+// once it is back on, its connections are wanted.
+func TestTurningAnAppBackOnDropsItsUnfinishedCutOff(t *testing.T) {
+	for _, back := range []bool{false, true} {
+		path := `C:\Apps\Firefox.exe`
+		c, e := appLineCore(t, path)
+		fail := true
+		closes := 0
+		e.beforeClose = func(r engine.CloseRequest) error {
+			closes++
+			if fail {
+				return errors.New("engine is busy")
+			}
+			return nil
+		}
+		block := func(on bool) {
+			if _, err := c.Action(context.Background(), "POST", "/api/app-line", map[string]any{"path": path, "block": on}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		block(true)
+		if intents, _ := c.pendingClosures(); closes != 1 || len(intents) != 1 {
+			t.Fatalf("a failed cut-off: %d closes, pending %+v", closes, intents)
+		}
+		if back {
+			block(false)
+		}
+		fail = false
+		c.op.Clock.(*fakeClock).advance(60000)
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		want := 2
+		if back {
+			want = 1
+		}
+		if intents, _ := c.pendingClosures(); closes != want || len(intents) != 0 {
+			t.Fatalf("turned back on %v: %d closes, want %d; pending %+v", back, closes, want, intents)
+		}
 	}
 }
 
