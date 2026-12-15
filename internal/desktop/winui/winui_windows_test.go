@@ -434,7 +434,9 @@ func TestWindowWaitsForOlderWindowInWebView2(t *testing.T) {
 		return win, asked, fallback
 	}
 
-	old, oldAsked, oldFallback := open("older window", "")
+	// Any other settings will do. Without the proxy setting this window would
+	// wait for the search the newer one turns off.
+	old, oldAsked, oldFallback := open("older window", webviewBrowserArgs+" --net-switch-older-window")
 	select {
 	case <-oldAsked:
 	case r := <-oldFallback:
