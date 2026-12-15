@@ -158,6 +158,7 @@ var (
 	procShellNotifyIconW            = shell32.NewProc("Shell_NotifyIconW")
 	procCoInitializeEx              = ole32.NewProc("CoInitializeEx")
 	procCoUninitialize              = ole32.NewProc("CoUninitialize")
+	procCoTaskMemAlloc              = ole32.NewProc("CoTaskMemAlloc")
 	procCoTaskMemFree               = ole32.NewProc("CoTaskMemFree")
 	procGetDpiForMonitor            = shcore.NewProc("GetDpiForMonitor")
 	procDwmSetWindowAttribute       = dwmapi.NewProc("DwmSetWindowAttribute")

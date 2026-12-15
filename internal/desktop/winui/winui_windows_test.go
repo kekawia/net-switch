@@ -21,6 +21,7 @@ import (
 	"unsafe"
 
 	"github.com/kekawia/net-switch/internal/desktop"
+	"golang.org/x/sys/windows"
 )
 
 func TestNotifyIconDataSize64(t *testing.T) {
@@ -345,7 +346,7 @@ if (wv) {
 			}
 			t.Fatalf("unexpected WebView2 fallback: %s", reason)
 		case <-time.After(time.Until(deadline)):
-			t.Fatalf("timed out waiting for WebView2 401->refresh->200 sequence (got401=%v gotRefreshed=%v)", got401, gotRefreshed)
+			t.Fatalf("timed out waiting for WebView2 401->refresh->200 sequence (got401=%v gotRefreshed=%v): %s", got401, gotRefreshed, startStage(win))
 		}
 	}
 	if refreshCount.Load() != 1 {
@@ -397,6 +398,96 @@ if (wv) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("expected fallback after 4th WebView2 crash")
 	}
+}
+
+// During an update the older Net Switch can still be closing when the new one
+// opens its window. WebView2 refuses the new window until the old one, which
+// runs with other settings, has left the folder they share.
+func TestWindowWaitsForOlderWindowInWebView2(t *testing.T) {
+	if os.Getenv("NETSWITCH_WEBVIEW2_LOADER_DIR") == "" {
+		t.Skip("NETSWITCH_WEBVIEW2_LOADER_DIR is not set")
+	}
+	dir := t.TempDir()
+	open := func(name, browserArgs string) (*WebView2Window, chan struct{}, chan string) {
+		asked, fallback := make(chan struct{}, 4), make(chan string, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/" {
+				asked <- struct{}{}
+			}
+		}))
+		t.Cleanup(srv.Close)
+		loop, err := StartLoop("Net Switch " + name)
+		if err != nil {
+			t.Fatalf("StartLoop: %v", err)
+		}
+		t.Cleanup(loop.Close)
+		win := NewWebView2Window(loop, WebView2Callbacks{
+			URL:           func() string { return srv.URL + "/" },
+			OnFallback:    func(r string) { fallback <- r },
+			UserDataDir:   dir,
+			OffscreenTest: true,
+		})
+		win.browserArgs = browserArgs
+		if err := win.Open(""); err != nil {
+			t.Fatalf("Open %s: %v", name, err)
+		}
+		return win, asked, fallback
+	}
+
+	// Any other settings will do. Without the proxy setting this window would
+	// wait for the search the newer one turns off.
+	old, oldAsked, oldFallback := open("older window", webviewBrowserArgs+" --net-switch-older-window")
+	select {
+	case <-oldAsked:
+	case r := <-oldFallback:
+		t.Fatalf("the older window fell back: %s", r)
+	case <-time.After(20 * time.Second):
+		t.Fatalf("the older window never asked for its page: %s", startStage(old))
+	}
+
+	win, asked, fallback := open("newer window", webviewBrowserArgs)
+	select {
+	case <-asked:
+		t.Fatal("the newer window opened beside one with other settings, so this test proves nothing")
+	case r := <-fallback:
+		t.Fatalf("the newer window gave up while the older one was open: %s", r)
+	case <-time.After(2 * time.Second):
+	}
+	old.Close()
+	select {
+	case <-asked:
+	case r := <-fallback:
+		t.Fatalf("the newer window gave up after the older one closed: %s", r)
+	case <-time.After(20 * time.Second):
+		t.Fatalf("the newer window never asked for its page: %s", startStage(win))
+	}
+	exitWatch := watchWebViewBrowserExit(t, win)
+	defer exitWatch.close(t)
+	exitWatch.waitForController(t)
+}
+
+// startStage says how far WebView2 got, for a test that gave up on its page.
+func startStage(win *WebView2Window) (stage string) {
+	_ = win.loop.Do(func() error {
+		stage = fmt.Sprintf("environment ready = %v, browser ready = %v", win.env != 0, win.webview != 0)
+		return nil
+	})
+	return stage
+}
+
+func commandLineOf(t *testing.T, pid uint32) string {
+	t.Helper()
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		t.Fatalf("open browser process %d: %v", pid, err)
+	}
+	defer windows.CloseHandle(process)
+	buf := make([]uint64, 8192) // the text follows its header, which wants 8-byte alignment
+	var size uint32
+	if err := windows.NtQueryInformationProcess(process, windows.ProcessCommandLineInformation, unsafe.Pointer(&buf[0]), uint32(len(buf)*8), &size); err != nil {
+		t.Fatalf("command line of browser process %d: %v", pid, err)
+	}
+	return (*windows.NTUnicodeString)(unsafe.Pointer(&buf[0])).String()
 }
 
 // These IIDs and vtable slots are from the pinned WebView2 1.0.4314.35 header.

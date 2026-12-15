@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -118,9 +120,11 @@ func TestWindowTitleBarInWebView2(t *testing.T) {
 		t.Skip("NETSWITCH_WEBVIEW2_LOADER_DIR is not set")
 	}
 	reports := make(chan map[string]string, 4)
+	var asked atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/":
+			asked.Store(true)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write([]byte(`<!doctype html><html><body style="margin:0">
 <button id="max" style="position:absolute;left:100px;top:0;width:46px;height:32px">max</button><script>
@@ -166,11 +170,14 @@ wv.postMessage(JSON.stringify({ type: 'netswitch-ready' }));
 	case r := <-fallback:
 		t.Fatalf("unexpected WebView2 fallback: %s", r)
 	case <-time.After(20 * time.Second):
-		t.Fatal("timed out waiting for the page to hear about its window")
+		t.Fatalf("timed out waiting for the page to hear about its window: %s, page asked for = %v", startStage(win), asked.Load())
 	}
 	exitWatch := watchWebViewBrowserExit(t, win)
 	defer exitWatch.close(t)
 	exitWatch.waitForController(t)
+	if args := commandLineOf(t, exitWatch.pid); !strings.Contains(args, " "+webviewBrowserArgs+" ") {
+		t.Errorf("WebView2 was started without %s: %s", webviewBrowserArgs, args)
+	}
 
 	if report["frame"] != "custom" {
 		t.Fatalf("page was told frame=%q, want custom (WebView2 refused non-client regions?)", report["frame"])

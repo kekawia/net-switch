@@ -41,6 +41,17 @@ const (
 	webviewMinHeight = 520
 	webviewDefWidth  = 980
 	webviewDefHeight = 720
+
+	// The window only loads Net Switch's own page from this PC. Windows' proxy
+	// search still ran before that page: it looks for a server named "wpad",
+	// and on a network where that name leads to nothing that answers, the
+	// window stayed empty for over 20 seconds.
+	webviewBrowserArgs = "--no-proxy-server"
+
+	// WebView2 refuses a window while another one holds the same folder with
+	// other settings. That is an older Net Switch still closing during an
+	// update, so the window waits this long for it.
+	webviewFolderWait = 10 * time.Second
 )
 
 // Pinned SHA-256 hashes from packaging/versions.json (Microsoft.Web.WebView2 1.0.4314.35).
@@ -51,6 +62,7 @@ var pinnedWebView2Loader = map[string]string{
 
 var (
 	iidIUnknown         = mustGUID("{00000000-0000-0000-C000-000000000046}")
+	iidEnvOptions       = mustGUID("{2fde08a8-1e9a-4766-8c05-95a9ceb9d1c5}")
 	iidEnvCompleted     = mustGUID("{4e8a3389-c9d8-4bd2-b6b5-124fee6cc14d}")
 	iidCtrlCompleted    = mustGUID("{6c4819f3-c9b7-4260-8127-c9f5bde7f68c}")
 	iidController2      = mustGUID("{c979903e-d4ca-4228-92eb-47ee3fa96eab}")
@@ -63,6 +75,8 @@ var (
 	iidProcessFailed    = mustGUID("{79e0aea4-990b-42d9-aa1d-0fcc2e5bc7f1}")
 	hresultNoInterface  = ^uintptr(0x7FFFBFFD) // E_NOINTERFACE (0x80004002)
 	hresultInvalidArg   = ^uintptr(0x7FF8FFA8) // E_INVALIDARG (0x80070057)
+	hresultNotImpl      = ^uintptr(0x7FFFBFFE) // E_NOTIMPL (0x80004001)
+	hresultOutOfMemory  = ^uintptr(0x7FF8FFF1) // E_OUTOFMEMORY (0x8007000E)
 	procAdjustWindowEx  = user32.NewProc("AdjustWindowRectExForDpi")
 	procGetDpiForWindow = user32.NewProc("GetDpiForWindow")
 )
@@ -108,6 +122,8 @@ type WebView2Window struct {
 	ctrl          uintptr
 	webview       uintptr
 	userDataDir   string
+	browserArgs   string
+	folderWaitEnd time.Time
 	loadedOrigin  string
 	loadedURL     string
 	visible       bool
@@ -130,8 +146,9 @@ type WebView2Window struct {
 // NewWebView2Window constructs the window controller bound to loop.
 func NewWebView2Window(loop *Loop, cb WebView2Callbacks) *WebView2Window {
 	return &WebView2Window{
-		loop: loop,
-		cb:   cb,
+		loop:        loop,
+		cb:          cb,
+		browserArgs: webviewBrowserArgs,
 	}
 }
 
@@ -400,7 +417,8 @@ func (w *WebView2Window) startWebView2() {
 		w.triggerFallback(err.Error())
 		return
 	}
-	if ver, err := w.availableBrowserVersion(); err != nil || ver == "" {
+	ver, err := w.availableBrowserVersion()
+	if err != nil || ver == "" {
 		if err != nil {
 			w.triggerFallback("Edge WebView2 runtime check failed: " + err.Error())
 		} else {
@@ -426,6 +444,7 @@ func (w *WebView2Window) startWebView2() {
 	}
 	w.userDataDir = dataDir
 	w.initializing = true
+	w.folderWaitEnd = time.Now().Add(webviewFolderWait)
 
 	dirPtr, err := windows.UTF16PtrFromString(dataDir)
 	if err != nil {
@@ -440,8 +459,10 @@ func (w *WebView2Window) startWebView2() {
 			w.onEnvironmentCreated(hr, env)
 		})
 	})
-	hr, _, _ := syscall.SyscallN(w.createEnvProc, 0, uintptr(unsafe.Pointer(dirPtr)), 0, handler)
+	options := newEnvironmentOptions(w.browserArgs, ver)
+	hr, _, _ := syscall.SyscallN(w.createEnvProc, 0, uintptr(unsafe.Pointer(dirPtr)), options, handler)
 	runtime.KeepAlive(dirPtr)
+	comReleaseIfNonZero(options)
 	comRelease(handler)
 	if int32(hr) < 0 {
 		w.initializing = false
@@ -468,6 +489,10 @@ func (w *WebView2Window) onEnvironmentCreated(hr, env uintptr) {
 }
 
 func (w *WebView2Window) createControllerFromEnv() {
+	if w.closed {
+		w.initializing = false
+		return
+	}
 	if w.env == 0 || w.hwnd == 0 {
 		w.initializing = false
 		w.triggerFallback("WebView2 environment missing")
@@ -489,6 +514,11 @@ func (w *WebView2Window) createControllerFromEnv() {
 }
 
 func (w *WebView2Window) onControllerCreated(hr, ctrl uintptr) {
+	const invalidState = 0x8007139F // another window holds the folder with other settings
+	if uint32(hr) == invalidState && !w.closed && time.Now().Before(w.folderWaitEnd) {
+		time.AfterFunc(200*time.Millisecond, func() { w.loop.Post(w.createControllerFromEnv) })
+		return
+	}
 	w.initializing = false
 	if w.closed {
 		return
@@ -1050,6 +1080,8 @@ func chromiumAppBrowsers() []string {
 type comCallbackState struct {
 	iid windows.GUID
 	fn  func(arg1, arg2 uintptr)
+	// What an options object answers (newEnvironmentOptions).
+	browserArgs, browserVersion string
 }
 
 // comUnkHeader lives in GlobalAlloc memory so COM refcounts never touch Go GC.
@@ -1097,7 +1129,72 @@ func ptrFromAddr(addr uintptr) unsafe.Pointer {
 }
 
 func newCOMCallback(iid windows.GUID, fn func(arg1, arg2 uintptr)) uintptr {
-	vtbl := initCOMVtbl()
+	return newCOMObject(initCOMVtbl(), &comCallbackState{iid: iid, fn: fn})
+}
+
+// The table of ICoreWebView2EnvironmentOptions, in the order of WebView2.h:
+// the three of IUnknown, then a getter and a setter for each setting. WebView2
+// only reads it.
+var envOptionsVtbl = sync.OnceValue(func() uintptr {
+	if initCOMVtbl() == 0 {
+		return 0
+	}
+	text := func(pick func(*comCallbackState) string) uintptr {
+		return windows.NewCallback(func(this, out uintptr) uintptr {
+			if this == 0 || out == 0 {
+				return hresultInvalidArg
+			}
+			*(*uintptr)(ptrFromAddr(out)) = 0
+			comMu.Lock()
+			st := comMap[(*comUnkHeader)(ptrFromAddr(this)).id]
+			comMu.Unlock()
+			if st == nil || pick(st) == "" {
+				return 0
+			}
+			mem := newCoTaskMemString(pick(st))
+			if mem == 0 {
+				return hresultOutOfMemory
+			}
+			*(*uintptr)(ptrFromAddr(out)) = mem
+			return 0
+		})
+	}
+	set := windows.NewCallback(func(_, _ uintptr) uintptr { return hresultNotImpl })
+	mem, _, _ := procGlobalAlloc.Call(gmemFixedZeroInit, 11*unsafe.Sizeof(uintptr(0)))
+	if mem == 0 {
+		return 0
+	}
+	*(*[11]uintptr)(ptrFromAddr(mem)) = [11]uintptr{
+		comCBOnce[0], comCBOnce[1], comCBOnce[2],
+		text(func(st *comCallbackState) string { return st.browserArgs }), set, // AdditionalBrowserArguments
+		text(func(*comCallbackState) string { return "" }), set, // Language
+		text(func(st *comCallbackState) string { return st.browserVersion }), set, // TargetCompatibleBrowserVersion
+		windows.NewCallback(func(_, out uintptr) uintptr { // AllowSingleSignOnUsingOSPrimaryAccount
+			if out == 0 {
+				return hresultInvalidArg
+			}
+			*(*int32)(ptrFromAddr(out)) = 0
+			return 0
+		}), set,
+	}
+	return mem
+})
+
+// newEnvironmentOptions returns the settings WebView2 starts with. The version
+// WebView2 must be compatible with is the installed one, so any version the
+// window opened with before still opens it.
+func newEnvironmentOptions(browserArgs, browserVersion string) uintptr {
+	return newCOMObject(envOptionsVtbl(), &comCallbackState{
+		iid:            iidEnvOptions,
+		browserArgs:    browserArgs,
+		browserVersion: browserVersion,
+	})
+}
+
+func newCOMObject(vtbl uintptr, st *comCallbackState) uintptr {
+	if vtbl == 0 {
+		return 0
+	}
 	mem, _, _ := procGlobalAlloc.Call(gmemFixedZeroInit, unsafe.Sizeof(comUnkHeader{}))
 	if mem == 0 {
 		return 0
@@ -1105,7 +1202,7 @@ func newCOMCallback(iid windows.GUID, fn func(arg1, arg2 uintptr)) uintptr {
 	comMu.Lock()
 	comSeq++
 	id := comSeq
-	comMap[id] = &comCallbackState{iid: iid, fn: fn}
+	comMap[id] = st
 	comMu.Unlock()
 
 	hdr := (*comUnkHeader)(ptrFromAddr(mem))
@@ -1221,6 +1318,19 @@ func comReleaseIfNonZero(obj uintptr) {
 	if obj != 0 {
 		comCall0(obj, 2)
 	}
+}
+
+// newCoTaskMemString copies s for a caller that frees it with CoTaskMemFree.
+func newCoTaskMemString(s string) uintptr {
+	text, err := windows.UTF16FromString(s)
+	if err != nil {
+		return 0
+	}
+	mem, _, _ := procCoTaskMemAlloc.Call(uintptr(len(text)) * 2)
+	if mem != 0 {
+		copy(unsafe.Slice((*uint16)(ptrFromAddr(mem)), len(text)), text)
+	}
+	return mem
 }
 
 func takeCoTaskMemString(ptr uintptr) string {
