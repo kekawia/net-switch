@@ -126,8 +126,9 @@ type Flow struct {
 	Up, Down    int64
 }
 
-// Selector picks flows to close. Exactly one form is used: IDs; Line; or App
-// with NotLine (Reconnect: the app's flows not on that line).
+// Selector picks flows to close. Exactly one form is used: IDs; Line; App
+// alone (cutting an app off: every flow it has); or App with NotLine
+// (Reconnect: the app's flows not on that line).
 type Selector struct {
 	IDs     []string
 	Line    LineID

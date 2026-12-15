@@ -1,6 +1,10 @@
 package policy
 
 import (
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/kekawia/net-switch/internal/engine/platform"
@@ -86,6 +90,56 @@ func TestImmutableAndPrediction(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+// A cut-off app gets no connection on any line: not through its pin, not
+// through a place, not through a combining share, not on a low port. Other
+// apps are untouched, and an empty list leaves the policy's hash as it was.
+func TestBlockedApps(t *testing.T) {
+	c := config()
+	before := Hash(c)
+	if b, _ := json.Marshal(c); strings.Contains(string(b), "blockedApps") {
+		t.Fatalf("empty blocked apps are written out: %s", b)
+	}
+	c.Places = map[string][]Place{"browser": {{Line: "B", Prefix: netip.MustParsePrefix("198.51.100.0/24")}}}
+	c.BlockedApps = []string{"pinned", "browser", "shared"}
+	if Hash(c) == before {
+		t.Fatal("blocking apps left the hash unchanged")
+	}
+	p := compile(t, c)
+	for _, tc := range []struct {
+		app  string
+		port uint16
+		to   string
+	}{
+		{app: "pinned", port: 5000},
+		{app: "pinned", port: 80},
+		{app: "browser", port: 5000, to: "198.51.100.7:443"},
+		{app: "shared", port: 5000},
+	} {
+		var dest Destination
+		if tc.to != "" {
+			dest.AddrPort = netip.MustParseAddrPort(tc.to)
+		}
+		if _, _, err := p.DecideWith(platform.Owner{AppID: tc.app}, tc.port, false, dest, 1, nil); !errors.Is(err, ErrAppBlocked) {
+			t.Fatalf("%s port %d: got %v, want ErrAppBlocked", tc.app, tc.port, err)
+		}
+		if pred := p.Predict(tc.app); !pred.Blocked || pred.Line != "" || pred.Distribution != nil {
+			t.Fatalf("Predict(%s) = %+v, want blocked", tc.app, pred)
+		}
+	}
+	if d, err := p.Decide(platform.Owner{AppID: "other"}, 5000, false, 1); err != nil || d.Line == "" {
+		t.Fatalf("an app that isn't cut off: (%+v, %v)", d, err)
+	}
+	// Connections nobody owns can't belong to a cut-off app.
+	if _, err := p.Decide(platform.Owner{}, 5000, false, 1); err != nil {
+		t.Fatalf("unowned flow: %v", err)
+	}
+	c.BlockedApps = []string{""}
+	if _, err := Compile(Revision{N: 1, Hash: Hash(c), Config: c}); err == nil {
+		t.Fatal("an empty blocked app was accepted")
+	}
+}
+
 func TestShareOverflow(t *testing.T) {
 	c := config()
 	c.Shares = map[string]uint64{"A": ^uint64(0), "B": 1}

@@ -399,7 +399,7 @@ func (c *Core) finishClosures(ctx context.Context, gen uint64) error {
 			continue
 		}
 		c.checkpoint("control-after-close-ack")
-		if result.Closed > 0 && intent.Purpose != "reconnect" {
+		if result.Closed > 0 && !appClosure(intent.Purpose) {
 			plural := ""
 			if result.Closed != 1 {
 				plural = "s"
@@ -412,7 +412,7 @@ func (c *Core) finishClosures(ctx context.Context, gen uint64) error {
 		if err := c.completeIntent(intent.ID); err != nil {
 			return err
 		}
-		if intent.Purpose == "reconnect" {
+		if appClosure(intent.Purpose) {
 			continue
 		}
 		c.mu.Lock()
@@ -441,8 +441,11 @@ func (c *Core) retryClosure(intent closureIntent, err error) error {
 	retry.nextAt = c.now() + delay
 	c.closureRetries[intent.ID] = retry
 	label := c.labelLocked(intent.Request.Line)
-	if intent.Purpose == "reconnect" {
+	switch intent.Purpose {
+	case "reconnect":
 		label = "Reconnect " + intent.Label
+	case "block":
+		label = "Cutting off " + intent.Label
 	}
 	return fmt.Errorf("%s: %w; retrying in %d seconds", label, err, delay/1000)
 }

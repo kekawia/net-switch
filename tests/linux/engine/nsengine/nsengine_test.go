@@ -205,8 +205,11 @@ func sessionScenario(t *testing.T, r *rig) {
 
 	_, err = s.CloseFlows(ctx, "op-1", engine.Selector{}, 0)
 	refused(t, err, engine.RefusedSelector, "an empty selector")
-	_, err = s.CloseFlows(ctx, "op-2", engine.Selector{App: bravo}, 0)
-	refused(t, err, engine.RefusedSelector, "an app without notLine")
+	if res, err := s.CloseFlows(ctx, "op-2", engine.Selector{App: bravo}, 0); err != nil || res != (engine.CloseResult{}) {
+		t.Errorf("cutting off bravo with nothing open: %+v, %v", res, err)
+	}
+	_, err = s.CloseFlows(ctx, "op-2b", engine.Selector{NotLine: "a"}, 0)
+	refused(t, err, engine.RefusedSelector, "a line to avoid without an app")
 	outside := s.request("closeFlows")
 	outside.OpID, outside.Selector = "op-3", flows.Selector{App: bravo, OutsideOnly: true}
 	refused(t, r.d.do(ctx, outside, nil), engine.RefusedSelector, "outside connections")

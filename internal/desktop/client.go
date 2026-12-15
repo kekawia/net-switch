@@ -27,6 +27,20 @@ const (
 // ErrUnauthorized indicates Control rejected the current session token.
 var ErrUnauthorized = errors.New("unauthorized session token")
 
+// RequestError is Control's answer to a request it refused. Message is the
+// reason in the words the window shows, or "" when it gave none.
+type RequestError struct {
+	Status  int
+	Message string
+}
+
+func (e *RequestError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("HTTP %d", e.Status)
+	}
+	return fmt.Sprintf("HTTP %d: %s", e.Status, e.Message)
+}
+
 // Client talks to Control's local loopback HTTP API.
 type Client struct {
 	http *http.Client
@@ -154,8 +168,28 @@ func (c *Client) Quit(ctx context.Context) error {
 	return err
 }
 
+// FetchIcon returns an app's icon as Control serves it for the window: a PNG
+// on Windows. key is the app's "key" in the state.
+func (c *Client) FetchIcon(ctx context.Context, key string) ([]byte, error) {
+	return c.do(ctx, http.MethodGet, "/api/icon?key="+url.QueryEscape(key), nil, RequestTimeout)
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, timeout time.Duration) (map[string]any, error) {
-	res, err := c.doOnce(ctx, method, path, body, timeout)
+	raw, err := c.do(ctx, method, path, body, timeout)
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil, err
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	return parsed, nil
+}
+
+// do sends one request, and once more with a fresh token when Control turned
+// the old one away.
+func (c *Client) do(ctx context.Context, method, path string, body any, timeout time.Duration) ([]byte, error) {
+	raw, err := c.doOnce(ctx, method, path, body, timeout)
 	if errors.Is(err, ErrUnauthorized) {
 		c.mu.RLock()
 		hook := c.onUnauthorized
@@ -169,10 +203,11 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, time
 			}
 		}
 	}
-	return res, err
+	return raw, err
 }
 
-func (c *Client) doOnce(ctx context.Context, method, path string, body any, timeout time.Duration) (map[string]any, error) {
+// doOnce returns a successful response's body.
+func (c *Client) doOnce(ctx context.Context, method, path string, body any, timeout time.Duration) ([]byte, error) {
 	baseURL, token := c.Endpoint()
 	if baseURL == "" || token == "" {
 		return nil, errors.New("control session not connected")
@@ -213,20 +248,12 @@ func (c *Client) doOnce(ctx context.Context, method, path string, body any, time
 		return nil, ErrUnauthorized
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		refused := &RequestError{Status: resp.StatusCode}
 		var errObj map[string]any
 		if json.Unmarshal(raw, &errObj) == nil {
-			if msg := textVal(errObj, "error"); msg != "" {
-				return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
-			}
+			refused.Message = textVal(errObj, "error")
 		}
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, refused
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil, nil
-	}
-	var parsed map[string]any
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, err
-	}
-	return parsed, nil
+	return raw, nil
 }

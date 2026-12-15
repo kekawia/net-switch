@@ -1045,8 +1045,10 @@ func (s Selector) Validate() error {
 	if s.OutsideOnly {
 		return errors.New("outside connections are handled by Control")
 	}
-	if (s.App == "") != (s.NotLine == "") {
-		return errors.New("reconnect requires both app and notLine")
+	// App with NotLine moves an app: its flows on other lines. App alone cuts
+	// it off: every flow it has.
+	if s.NotLine != "" && s.App == "" {
+		return errors.New("notLine requires an app")
 	}
 	n := 0
 	if len(s.IDs) > 0 {
@@ -1055,7 +1057,7 @@ func (s Selector) Validate() error {
 	if s.Line != "" {
 		n++
 	}
-	if s.App != "" && s.NotLine != "" {
+	if s.App != "" {
 		n++
 	}
 	if s.Source.IsValid() {

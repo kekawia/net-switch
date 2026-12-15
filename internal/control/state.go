@@ -274,12 +274,15 @@ func (c *Core) State() map[string]any {
 			})
 		}
 	}
-	var placePaths []string
+	// Apps with places or cut off stay listed while they have no connections,
+	// so they can be changed back.
+	var keptPaths []string
 	for _, a := range c.placesLocked() {
-		placePaths = append(placePaths, a.Path)
+		keptPaths = append(keptPaths, a.Path)
 	}
+	keptPaths = append(keptPaths, c.blockedAppsLocked()...)
 	rows := apps.MergeRowsWith(c.tracker.Snapshot(c.pinsLocked()), c.outside, c.pinsLocked(), c.pathRules())
-	for _, a := range apps.KeepRows(rows, placePaths, c.pathRules()) {
+	for _, a := range apps.KeepRows(rows, keptPaths, c.pathRules()) {
 		row := c.describeLocked(a.Path, a.Identity)
 		row["key"] = a.Key
 		row["path"] = a.Path
@@ -298,6 +301,10 @@ func (c *Core) State() map[string]any {
 		// Left out for apps without places, so their rows are as before.
 		if places := c.appPlacesLocked(a.Key, a.Identity); len(places) > 0 {
 			row["places"] = places
+		}
+		// Left out unless the app is cut off from the internet, likewise.
+		if c.isBlockedLocked(a.Key, a.Identity) {
+			row["blocked"] = true
 		}
 		if len(c.unsupportedUDP.Apps) > 0 {
 			drop := c.unsupportedUDP.Apps[a.Identity]
@@ -377,6 +384,10 @@ func (c *Core) State() map[string]any {
 	}
 	if c.usageIssue != "" {
 		state["usageError"] = c.usageIssue
+	}
+	// The window's look; left out while it follows Windows, the default.
+	if theme := c.values["theme"]; theme == "dark" || theme == "light" {
+		state["settings"].(map[string]any)["theme"] = theme
 	}
 	if c.op.Updater != nil {
 		features["signedUpdates"] = true

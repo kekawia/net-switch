@@ -18,6 +18,7 @@ import (
 const Fibonacci uint64 = 0x9E3779B97F4A7C15
 
 var ErrBlocked = errors.New("app is pinned to a blocked line")
+var ErrAppBlocked = errors.New("app is cut off from the internet")
 var ErrIPv6 = errors.New("IPv6 is disabled")
 
 type Config struct {
@@ -25,13 +26,17 @@ type Config struct {
 	AppLines map[string]string `json:"appLines"`
 	// Places are per app, keyed like AppLines. Left out when empty, so an
 	// engine from before places reads every policy without them.
-	Places      map[string][]Place `json:"places,omitempty"`
-	Combine     bool               `json:"combine"`
-	AutoBalance bool               `json:"autoBalance,omitempty"`
-	Shares      map[string]uint64  `json:"shares"`
-	Lanes       map[string]string  `json:"lanes"`
-	Blocked     []string           `json:"blocked"`
-	IPv6        bool               `json:"ipv6"`
+	Places map[string][]Place `json:"places,omitempty"`
+	// BlockedApps are apps cut off from the internet, keyed like AppLines:
+	// every new connection of theirs is refused, whatever its line or place.
+	// Left out when empty, so policies without any hash as before.
+	BlockedApps []string          `json:"blockedApps,omitempty"`
+	Combine     bool              `json:"combine"`
+	AutoBalance bool              `json:"autoBalance,omitempty"`
+	Shares      map[string]uint64 `json:"shares"`
+	Lanes       map[string]string `json:"lanes"`
+	Blocked     []string          `json:"blocked"`
+	IPv6        bool              `json:"ipv6"`
 }
 type Revision struct {
 	N      uint64 `json:"n"`
@@ -50,13 +55,14 @@ type slice struct {
 	weight     uint64
 }
 type Policy struct {
-	config   Config
-	revision uint64
-	blocked  map[string]bool
-	slices   []slice
-	total    uint64
-	places   map[string]*places
-	named    bool // some app has a place matched by site name
+	config      Config
+	revision    uint64
+	blocked     map[string]bool
+	blockedApps map[string]bool
+	slices      []slice
+	total       uint64
+	places      map[string]*places
+	named       bool // some app has a place matched by site name
 }
 type Prediction struct {
 	Line         string             `json:"line,omitempty"`
@@ -117,6 +123,15 @@ func Compile(r Revision) (*Policy, error) {
 		if app == "" || len(app) > 512 || !ids[id] {
 			return nil, errors.New("invalid app pin")
 		}
+	}
+	for _, app := range c.BlockedApps {
+		if app == "" || len(app) > 512 {
+			return nil, errors.New("invalid blocked app")
+		}
+		if p.blockedApps == nil {
+			p.blockedApps = map[string]bool{}
+		}
+		p.blockedApps[app] = true
 	}
 	var err error
 	if p.places, p.named, err = compilePlaces(c.Places, ids); err != nil {
@@ -182,8 +197,12 @@ func (p *Policy) Decide(owner platform.Owner, sourcePort uint16, ipv6 bool, k ui
 // AutoBalance selection to pick when non-nil and returning whether the flow
 // was admitted through combining (as opposed to an explicit pin or fallback).
 // A place of the owner's app that fits to sends the flow to its line as a pin
-// would; a flow that fits none is decided as if the app had no places.
+// would; a flow that fits none is decided as if the app had no places. A
+// blocked app's flows are refused before its pin or places are looked at.
 func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, to Destination, k uint64, pick func([]ShareTarget, uint64) (ShareTarget, bool)) (flowapi.Decision, bool, error) {
+	if owner.AppID != "" && p.blockedApps[owner.AppID] {
+		return flowapi.Decision{}, false, ErrAppBlocked
+	}
 	if ipv6 && !p.config.IPv6 {
 		return flowapi.Decision{}, false, ErrIPv6
 	}
@@ -234,6 +253,9 @@ func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, 
 }
 
 func (p *Policy) Predict(app string) Prediction {
+	if app != "" && p.blockedApps[app] {
+		return Prediction{Blocked: true}
+	}
 	if lane := p.config.AppLines[app]; lane != "" {
 		line := p.config.Lanes[lane]
 		return Prediction{Line: line, Blocked: p.blocked[lane] || p.blocked[line]}

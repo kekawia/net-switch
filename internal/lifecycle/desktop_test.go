@@ -306,6 +306,24 @@ func TestDesktopQuitStopsWithoutReconnecting(t *testing.T) {
 	}
 }
 
+// The tray panel shows Control's reason alone, never a status code or address.
+func TestActionErrorReadsAsASentence(t *testing.T) {
+	refused := &desktop.RequestError{Status: 409, Message: "Combining needs two lines."}
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{nil, ""},
+		{refused, "Combining needs two lines."},
+		{&desktop.RequestError{Status: 500}, notResponding},
+		{fmt.Errorf("Post http://127.0.0.1:47821/api/combine: %w", context.DeadlineExceeded), notResponding},
+	} {
+		if got := actionError(c.err); got != c.want {
+			t.Errorf("%v: %q, want %q", c.err, got, c.want)
+		}
+	}
+}
+
 func TestDesktopPollsStateAndRefreshes401Token(t *testing.T) {
 	var expiredOnce atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -10,11 +10,10 @@ import (
 	"unicode/utf16"
 
 	"github.com/kekawia/net-switch/internal/apps"
-	"github.com/kekawia/net-switch/internal/control/engine"
 	"github.com/kekawia/net-switch/internal/engine/proxy"
 	js "github.com/kekawia/net-switch/internal/jsvalue"
 	"github.com/kekawia/net-switch/internal/lines"
-	"github.com/kekawia/net-switch/internal/platform"
+	"github.com/kekawia/net-switch/internal/settings"
 	"github.com/kekawia/net-switch/internal/windowsundo"
 )
 
@@ -43,39 +42,7 @@ func (c *Core) Action(ctx context.Context, method, path string, b map[string]any
 	case "/api/routing":
 		err = c.Routing(ctx, js.Truth(b["on"]))
 	case "/api/app-line":
-		err = c.laneQueue.Do(ctx, func() error {
-			path := js.Text(b["path"])
-			id, ok := b["line"].(string)
-			if path == "" || (!ok && b["line"] != nil) {
-				return bad("Choose an app and a line, then try again.")
-			}
-			c.mu.Lock()
-			exists := id == "" && b["line"] == nil
-			for _, l := range c.itemsLocked() {
-				exists = exists || l.ID == id
-			}
-			identity, sandboxPath := c.appIdentityLocked(path)
-			pins := apps.Pins{}
-			for _, p := range c.pinsLocked() {
-				if c.appKey(p.Path) != c.appKey(path) && c.appKey(p.Path) != c.appKey(identity) {
-					pins = append(pins, p)
-				}
-			}
-			c.mu.Unlock()
-			if !exists {
-				return bad("That line isn’t there any more.")
-			}
-			if sandboxPath && b["line"] != nil {
-				return bad("Choose this app again from the list so Net Switch pins the right sandboxed app.")
-			}
-			if b["line"] != nil {
-				pins = append(pins, apps.Pin{Path: identity, LineID: id})
-			}
-			if err := c.save(map[string]any{"appLines": pins}); err != nil {
-				return err
-			}
-			return c.ApplyPolicy(ctx)
-		})
+		err = c.laneQueue.Do(ctx, func() error { return c.setAppLine(ctx, b) })
 	case "/api/app-places":
 		err = c.laneQueue.Do(ctx, func() error { return c.changePlaces(ctx, b) })
 	case "/api/combine":
@@ -560,131 +527,6 @@ func (c *Core) changeLines(ctx context.Context, action string, b map[string]any)
 	}
 	return nil
 }
-func (c *Core) reconnect(ctx context.Context, key string) (map[string]any, error) {
-	if key == "" {
-		return nil, bad("Choose an app, then try again.")
-	}
-	s := c.op.Engine.Snapshot()
-	if s.Status != "on" {
-		return nil, bad("Turn routing on first.")
-	}
-	// Resolve any outstanding desired policy before selecting the old flows.
-	// Reconnect itself changes no policy; its persisted cutoff is this selection.
-	if err := c.ApplyPolicy(ctx); err != nil {
-		return nil, err
-	}
-	s = c.op.Engine.Snapshot()
-	c.mu.Lock()
-	path, identity := "", ""
-	for _, a := range c.tracker.Snapshot(nil) {
-		if a.Key == key {
-			path, identity = a.Path, a.Identity
-			break
-		}
-	}
-	if path == "" {
-		if a := c.outside.Get(key); a != nil {
-			path, identity = a.Path, a.Identity
-		}
-	}
-	if c.describeLocked(path, identity)["reconnectable"] != true {
-		c.mu.Unlock()
-		return nil, bad("This one can’t be reconnected, because other programs share its connections.")
-	}
-	pinned := ""
-	isLinux := c.pathRules().Separator == "/"
-	for _, p := range c.pinsLocked() {
-		if c.appKey(p.Path) == key && !(isLinux && apps.PinNeedsReselection(p, identity)) {
-			pinned = p.LineID
-		}
-	}
-	items := c.itemsLocked()
-	home := pinned
-	if home == "" && len(items) > 0 {
-		home = items[0].ID
-	}
-	target := c.targetLocked(home, s)
-	l := c.lanes[target]
-	if target == "" || l == nil || l.health.Up == nil || !*l.health.Up {
-		label := c.labelLocked(home)
-		if label == "" {
-			label = "Its line"
-		}
-		c.mu.Unlock()
-		return nil, bad(label + " isn’t connected, so there’s nowhere to move it yet.")
-	}
-	shared := pinned == "" && c.combineActiveLocked(s)
-	routed := []string{}
-	outside := c.outside.IDsOf(key)
-	if !shared {
-		routed = c.tracker.ConnectionIDsOffLine(key, target)
-		outside = c.outside.IDsOffLine(key, target)
-		// Connections on a line the app's places use may be to those places,
-		// where they belong.
-		for _, line := range c.placeTargetsLocked(key, identity, s) {
-			routed = keepCommon(routed, c.tracker.ConnectionIDsOffLine(key, line))
-			outside = keepCommon(outside, c.outside.IDsOffLine(key, line))
-		}
-	}
-	tuples := []platform.TCPSelector{}
-	for _, id := range outside {
-		if t := apps.ParseOutsideID(id); t != nil {
-			tuples = append(tuples, platform.TCPSelector{Tuple: *t, ProcessStarted: c.outsideStarts[id]})
-		}
-	}
-	c.mu.Unlock()
-	closed, failed, gone := 0, 0, 0
-	if len(routed) > 0 {
-		// Reconnect selects only the old flows the user saw. Retrying this
-		// operation must never select the app's subsequently opened flows.
-		intent := closureIntent{ID: c.op.ID(), Revision: s.AppliedRevision, Purpose: "reconnect", Label: key, Request: engine.CloseRequest{Instance: s.Instance, StartedBefore: c.op.Clock.Now(), ConnectionIDs: routed}}
-		intent.Request.OperationID = intent.ID
-		func() {
-			c.applyMu.Lock()
-			defer c.applyMu.Unlock()
-			if err := c.saveIntent(intent); err != nil {
-				failed += len(routed)
-				c.log("Reconnect was not sent: %v", err)
-				return
-			}
-			result, err := c.op.Engine.CloseFlows(ctx, intent.Request)
-			if err != nil {
-				failed += len(routed)
-				c.log("could not finish closure: %v", c.retryClosure(intent, err))
-				return
-			}
-			closed += result.Closed
-			failed += result.Failed
-			gone += result.Gone
-			if result.Failed == 0 {
-				c.checkpoint("control-after-close-ack")
-				if err := c.completeIntent(intent.ID); err != nil {
-					c.log("Reconnect completed; its durable acknowledgement is pending: %v", err)
-				}
-			} else {
-				c.log("could not finish closure: %v", c.retryClosure(intent, fmt.Errorf("%d connections could not be closed", result.Failed)))
-			}
-		}()
-	}
-	v, err := c.op.Platform.Call(ctx, "close-tcp", map[string]any{"connections": tuples})
-	if err != nil {
-		return nil, err
-	}
-	m := js.Object(v)
-	closed += int(js.Number(m["closed"]))
-	failed += int(js.Number(m["failed"]))
-	gone += int(js.Number(m["gone"]))
-	codes := []string{}
-	for _, code := range array(m["codes"]) {
-		codes = append(codes, fmt.Sprint(code))
-	}
-	c.log("reconnect %s: closed %d, failed %d (codes %s), already gone %d", key, closed, failed, strings.Join(codes, ","), gone)
-	out := map[string]any{"closed": closed, "failed": failed, "gone": gone}
-	if reason := js.Text(m["reason"]); reason != "" {
-		out["reason"] = reason
-	}
-	return out, nil
-}
 func (c *Core) changeSettings(ctx context.Context, b map[string]any) error {
 	for _, key := range []string{"checkForUpdates", "autostart"} {
 		if v, exists := b[key]; exists {
@@ -720,6 +562,18 @@ func (c *Core) changeSettings(ctx context.Context, b map[string]any) error {
 		// Preserve an explicit choice even when it equals the inherited Node
 		// default pair. Save the marker and list in the same atomic document.
 		changes["probeTargetsCustom"] = true
+	}
+	// The window's look: dark, light, or like Windows, which is what a
+	// missing value means, so it is saved by removing the key.
+	if v, exists := b["theme"]; exists {
+		switch v {
+		case "dark", "light":
+			changes["theme"] = v
+		case "system":
+			changes["theme"] = settings.Delete
+		default:
+			return bad("Choose Dark, Light or Like Windows, then try again.")
+		}
 	}
 	if on, exists := b["autostart"]; exists {
 		if !c.op.AutostartAllowed {

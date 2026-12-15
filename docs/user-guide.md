@@ -7,6 +7,7 @@ situation, for when you want to know why an app ended up on a line.
 - [The window](#the-window)
 - [Lines](#lines)
 - [Choosing a line for an app](#choosing-a-line-for-an-app)
+- [Cutting an app off](#cutting-an-app-off)
 - [Combining your lines](#combining-your-lines)
 - [When a line drops](#when-a-line-drops)
 - [Phone data and caps](#phone-data-and-caps)
@@ -33,12 +34,12 @@ until you sign in with **Start with Windows** on, or turn it on yourself.
 
 Closing the window keeps routing on, and the icon stays in the taskbar corner.
 To get the window back, open Net Switch again from the Start menu, or click the
-icon and press **See all** in its panel.
+icon and press the window button at the top of its panel.
 
-**Quit Net Switch** (bottom right of the window, or in the icon's right-click
-menu) turns routing off and stops Net Switch. Every app then uses Windows'
-normal connection again. The window only says it has closed once routing has
-really stopped.
+**Quit Net Switch** (at the end of the window's **Settings**, or in the icon's
+right-click menu) turns routing off and stops Net Switch. Every app then uses
+Windows' normal connection again. The window only says it has closed once
+routing has really stopped.
 
 ## The window
 
@@ -49,21 +50,24 @@ includes everything on that line. Each card also shows:
   first check (or while routing is off), or what's wrong: **No internet**,
   **No address**, **No route**, or **Checking…** while a line that just came
   back waits for a check to pass;
-- how many routed connections it is carrying right now, or which line its apps
-  are using while it is down;
+- which line its apps are using while it is down;
 - **Main** on the main line, **Metered** on a line that costs data, and the
   data it has used.
 
-With three lines or more the cards get slimmer, so the app list keeps its
-room.
+Click a card for that line's upload speed, its number of connections and its
+settings.
 
 The list below shows each app that is using the internet, busiest first, with
-its speed and its line.
+its speed and its line. The order holds still while your mouse is over the
+list, so a row never moves away as you reach for it.
 
 "App" means one program file: all of Chrome, not one tab. Windows background
 services share one program, so they show as one row. You can give that row a
-line, but **Reconnect** isn't offered for it, because closing its connections
-would interrupt Windows itself.
+line, but its open connections stay where they are, and it can't be cut off,
+because closing them would interrupt Windows itself.
+
+**Theme**, in **Settings**, makes the window and the tray panel **Dark**,
+**Light** or **Like Windows**, which follows your Windows setting.
 
 ## Lines
 
@@ -77,7 +81,7 @@ built-in Wi-Fi, a USB Wi-Fi adapter, or a phone with USB tethering.
   removing or reordering lines restarts routing for a moment.
 - **Click a line** to rename it, make it the main line, mark it as metered,
   keep it for the apps you choose, give it a data cap, or remove it. Removing a
-  line puts its apps back on the default.
+  line puts its apps back on the main line, or on **Shared** while combining.
 
 The order of your lines matters when one drops: its apps move to the next line
 in that order that works (see [When a line drops](#when-a-line-drops)).
@@ -89,27 +93,28 @@ whose adapter is gone for good moves to the wired adapter Windows uses now.
 
 ## Choosing a line for an app
 
-Each app's row offers its lines. Pick one to send the app there, or the default
-to let it use the main line (or share while combining). **Add an app** lets you
-choose a line for an app from the Start menu before it has ever started.
+Each app's row offers your lines. Pick one to send the app there. An app you
+never gave a line uses the main line, or **Shared** while combining. **Add an
+app** lets you choose a line for an app from the Start menu before it has ever
+started.
 
 The choice is kept by the app's program file, and it stays when the app
 updates itself into a new version folder (Discord, Slack and other apps do
 that).
 
-New connections move straight away. A connection that is already open stays
-where it is. A download that is running keeps using its old line until it's
-paused and resumed in that app. The row says what's left behind, and its meter
-changes color once the traffic has really moved.
+While routing is on, the app moves at once. A running connection can't be
+moved, only replaced, so Net Switch closes the app's connections on other
+lines and the app opens new ones on its new line. A download may start again
+or need you to press resume, and a call drops for a moment, so pick the line
+before you start something you don't want interrupted. Switching an app to
+**Shared** closes nothing that Net Switch is routing, because any line may
+carry it.
 
-**Reconnect** (offered in that note) closes the app's connections that aren't
-on its line, so the app opens new ones there. It tells you how many
-connections it will interrupt and asks first. A running connection can't be
-moved, only replaced, so some apps stop and need you to press resume. Try it on
-a small download first.
+Downloads that were already running when routing started show up too, and move
+the same way.
 
-Downloads that were already running when routing started also show up, with a
-note to pause and resume them.
+A red dot on an app's line means that line can't carry it right now. Point at
+the line to see which one the app uses instead.
 
 ### Places on another line
 
@@ -133,14 +138,28 @@ Switch waits for the app's first message before it picks the line. Most apps
 send it at once; on the rare connection where the server speaks first (mail,
 SSH), the wait is a third of a second. Apps without places never wait.
 
-Like an app's line, a place moves new connections only, and it moves to your
-next line when its line drops. An app can have up to 50 places, and up to 200
-for all apps together.
+A place moves new connections only, and it moves to your next line when its
+line drops. An app can have up to 50 places, and up to 200 for all apps
+together.
+
+## Cutting an app off
+
+The last button in an app's row cuts its internet access. Net Switch closes
+its connections and refuses new ones, its places included. The row then says
+**Blocked** and moves to the bottom of the list. Pick a line or **Shared**, or
+press the button again, to turn its internet back on. Net Switch remembers the
+choice until you change it. **Add an app** has the same button, for an app
+that isn't running.
+
+This works while routing is on: with routing off, the app uses Windows' normal
+connection like every other app. It covers the internet, not your own network,
+so the app can still reach a printer or another PC at home. Windows background
+services don't have the button, because Windows itself needs them.
 
 ## Combining your lines
 
-**Combine** spreads new connections from every app you haven't given a line
-across your lines. Anything that opens several connections at once gets the
+**Combine lines**, above the app list, spreads new connections from every app
+you haven't given a line across your lines. Anything that opens several connections at once gets the
 speed of several lines: speed tests, Steam, browsers loading a page, download
 managers that download in parts.
 
@@ -152,7 +171,8 @@ Each line gets a share of the new connections:
   it's carrying a lot, or when new connections on it take much longer than
   usual to start, which happens when something like a big upload chokes it.
   It gets new connections again within seconds of that passing.
-- **Manual** lets you set fixed shares with sliders, in steps of 5%.
+- **Manual** lets you set fixed shares. Drag a slider, in steps of 5%, or click
+  a percentage and type any whole number. The other lines share the rest.
 
 A line kept for chosen apps, or one that has reached its data cap, takes no
 share.
@@ -187,8 +207,8 @@ line, or stop combining. Calls and games are often happier on one line too.
 
 When a line comes back, new connections go back to it. Connections that moved
 while it was down stay where they are until they end, so a download or a call
-that kept working isn't cut off. **Reconnect** on an app moves its connections
-back at once.
+that kept working isn't interrupted. To bring an app back at once, pick another
+line for it, then its own line again.
 
 A line counts as down when its address or default route is missing two checks
 in a row, so one bad reading from Windows doesn't move anything.
@@ -251,16 +271,16 @@ down stays faint, and all the cells turn gray while routing is off.
 
 - **Point at it** to see each line's speed, or what is wrong with it.
 - **Click it** for a small panel:
-  - **Routing** and combining toggles (**Both lines**, or **Combine lines**
-    with more than two);
-  - your first three lines, each with its speed and health, and where its
-    apps went while it is down; with more lines, **+N more** opens the window;
-  - the three busiest apps. With up to three choices, pick an app's line right
+  - your first three lines (four with a VPN or proxy line), each with its speed
+    and health, and where its apps went while it is down; with more lines,
+    **+1 more line** opens the window;
+  - the **Combine lines** switch;
+  - the three busiest apps. With up to four choices, pick an app's line right
     there; with more, **Change** opens the window;
-  - a health line, and **Quit**.
+  - **Turn on** or **Turn off** for routing, and **Quit**.
 
-  Click again, press Esc or click elsewhere to close it. The square button at
-  the top and **See all** open the full window.
+  Click the icon again, press Esc or click elsewhere to close it. The window
+  button at the top opens the full window.
 - **Right-click it** for **Open Net Switch**, **Show line notifications** and
   **Quit Net Switch**.
 
@@ -275,10 +295,13 @@ If the icon first appears under the ^ arrow, drag it onto the taskbar once.
 
 Net Switch may offer two changes, each with its own button:
 
-- **Make the main line the default.** Gives your other lines a lower priority,
-  so Windows keeps using the main line while Net Switch is off.
+- **Make the Cable the default**, with your main line's name. Gives your other
+  lines a lower priority, so Windows keeps using the main line while Net Switch
+  is off.
 - **Keep both connected.** Sets a Windows policy so Wi-Fi stays connected while
-  a cable is plugged in. Without it, Windows may drop the Wi-Fi adapter.
+  a cable is plugged in. Without it, Windows may drop the Wi-Fi adapter. If
+  Windows is already set to block Wi-Fi with a cable, the button says **Allow
+  Wi-Fi with the cable**.
 
 Before changing anything, Net Switch saves how it was. **Undo** in the window
 puts it back. So does uninstalling, which asks first (see

@@ -39,6 +39,37 @@ func admit(t *testing.T, f *Table, proto, app string) flowapi.Ticket {
 	return x
 }
 
+// Cutting an app off refuses its new connections and closes the open ones,
+// TCP and UDP alike, on every line; other apps keep theirs.
+func TestCutOffAppClosesEveryFlow(t *testing.T) {
+	f := table(t, Defaults())
+	cancels := 0
+	for _, x := range []flowapi.Ticket{admit(t, f, "tcp", "pinned"), admit(t, f, "udp", "pinned"), admit(t, f, "tcp", "other")} {
+		x.SetCancel(func() { cancels++; x.Close() })
+	}
+	r := revision(2)
+	r.Config.BlockedApps = []string{"pinned"}
+	r.Hash = policy.Hash(r.Config)
+	if _, err := f.Apply(r); err != nil {
+		t.Fatal(err)
+	}
+	x, err := f.Begin("tcp", tuple)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.Resolve(platform.Owner{AppID: "pinned"}); !errors.Is(err, policy.ErrAppBlocked) {
+		t.Fatalf("a cut-off app's new connection: %v", err)
+	}
+	x.Close()
+	result, err := f.CloseFlows(Selector{App: "pinned"}, 0)
+	if err != nil || result.Closed != 2 || cancels != 2 {
+		t.Fatal(result, err, cancels)
+	}
+	if f.Stats().Flows != 1 {
+		t.Fatal("another app's flow closed", f.Stats().Flows)
+	}
+}
+
 func TestRevisionsLanesAndClosedTotals(t *testing.T) {
 	f := table(t, Defaults())
 	x := admit(t, f, "tcp", "pinned")

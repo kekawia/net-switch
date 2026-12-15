@@ -1,8 +1,10 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -280,9 +282,6 @@ func TestRatesAndLitMeters(t *testing.T) {
 			t.Fatalf("rate(%v) = (%q, %d) want (%q, %d)", tc.v, Rate(tc.v), Lit(tc.v), tc.text, tc.lit)
 		}
 	}
-	if got := []int{FlyoutLit(0), FlyoutLit(1024), FlyoutLit(1024 * 1024), FlyoutLit(10 * 1024 * 1024)}; !reflect.DeepEqual(got, []int{0, 1, 18, 24}) {
-		t.Fatalf("FlyoutLit=%v", got)
-	}
 }
 
 func TestFlyoutStatesAndUsageError(t *testing.T) {
@@ -295,36 +294,43 @@ func TestFlyoutStatesAndUsageError(t *testing.T) {
 	}
 
 	one := FlyoutFromState(testState("on", "", []map[string]any{cable}, busy[:3], nil))
-	if len(one.Lines) != 1 || one.Lines[0].Main || one.Lines[0].Detail != "Ethernet \u00b7 18 ms" || one.Lines[0].Speed != "38 KB/s" || one.Health != "Cable reaches the internet" {
+	if len(one.Lines) != 1 || one.Lines[0].Main || one.Lines[0].Icon != "wired" || one.Lines[0].Health != "18 ms" || one.Lines[0].Speed != "38 KB/s" || one.Lines[0].Usage != "" || one.Lines[0].Note != "" || one.Health != "Cable reaches the internet" {
 		t.Fatalf("oneLine mismatch: %+v", one)
 	}
-	if len(one.Options) != 1 || one.CanCombine || one.CombineDetail != "Add a second line" {
+	if len(one.Options) != 1 || one.CanCombine || one.CombineShown || !one.ShowApps || one.Body != "" || one.Notice != "" {
 		t.Fatalf("oneLine combine mismatch: %+v", one)
 	}
 
 	two := FlyoutFromState(testState("on", "", []map[string]any{cable, wifi}, busy[:3], nil))
-	if two.Status != "Routing on \u00b7 953 KB/s" || two.Tone != "ok" || !two.Lines[0].Main || two.Lines[1].Detail != "Wi-Fi 2 \u00b7 Home \u00b7 31 ms" || two.Lines[1].Lit != 18 || two.Health != "Both lines reach the internet" || two.HealthTone != "ok" {
+	if !two.Lines[0].Main || two.Lines[1].Icon != "wifi" || two.Lines[1].Speed != "915 KB/s" || two.Lines[1].Tip != "Wi-Fi stick \u00b7 Wi-Fi 2 \u00b7 Home\n31 ms" || two.Health != "Both lines reach the internet" || two.HealthTone != "ok" {
 		t.Fatalf("twoLines mismatch: %+v", two)
+	}
+	if !two.CombineShown || two.CombineOn || !two.CanCombine || two.CombineTip != "" || two.RoutingStatus != "on" || !two.RoutingWanted || two.Theme != "" {
+		t.Fatalf("twoLines combine mismatch: %+v", two)
 	}
 	if !two.CompactChoice || len(two.Options) != 2 || two.Options[0].Send != nil || *two.Options[1].Send != "p2x1" {
 		t.Fatalf("twoLines options mismatch: %+v", two.Options)
 	}
-	if len(two.Apps) != 3 || *two.Apps[0].Choice != "k3f9" || *two.Apps[1].Choice != "p2x1" || *two.Apps[2].Choice != "k3f9" {
+	if len(two.Apps) != 3 || *two.Apps[0].Choice != "k3f9" || *two.Apps[1].Choice != "p2x1" || *two.Apps[2].Choice != "k3f9" || two.Apps[0].Key != "steam" || two.Apps[0].HasIcon || two.Apps[0].Initial != "S" {
 		t.Fatalf("twoLines apps mismatch: %+v", two.Apps)
 	}
 
+	// Four lines fit the four choices of an app's track side by side.
 	four := FlyoutFromState(testState("on", "", []map[string]any{cable, wifi, phone, wifi2}, busy, nil))
-	if len(four.Lines) != 3 || four.MoreLines != 1 || !four.Lines[2].Metered || four.Lines[2].Detail != "6.2 GB of 10 GB \u00b7 54 ms" || !strings.Contains(four.Lines[2].Tip, "6.2 GB of 10 GB this month") || four.Health != "All 4 lines reach the internet" || four.CombineName != "Combine lines" || four.CompactChoice || len(four.Options) != 4 {
+	if len(four.Lines) != 3 || four.MoreLines != 1 || four.Lines[2].Icon != "phone" || four.Lines[2].Usage != "6.2 of 10 GB" || !strings.Contains(four.Lines[2].Tip, "6.2 GB of 10 GB this month") || four.Health != "All 4 lines reach the internet" || !four.CompactChoice || len(four.Options) != 4 {
 		t.Fatalf("fourLines mismatch: %+v", four)
+	}
+	if len(four.Apps) != 3 || four.Apps[2].Name != "Spotify" || *four.Apps[2].Choice != "ph01" {
+		t.Fatalf("fourLines apps mismatch: %+v", four.Apps)
 	}
 
 	lineDown := FlyoutFromState(testState("on", "", []map[string]any{cable, downLine(wifi, "no internet", "k3f9")}, busy[:3], nil))
-	if lineDown.Tone != "warning" || lineDown.HealthTone != "warning" || lineDown.Health != "Wi-Fi stick: no internet \u00b7 its apps use the Cable" || lineDown.Lines[1].Note != "Its apps use the Cable until it\u2019s back" {
+	if lineDown.HealthTone != "warning" || lineDown.Health != "Wi-Fi stick: no internet \u00b7 its apps use the Cable" || lineDown.Lines[1].Note != "Its apps use the Cable" || lineDown.Lines[1].Speed != "\u2014" || !strings.HasSuffix(lineDown.Lines[1].Tip, "\nIts apps use the Cable until it\u2019s back") {
 		t.Fatalf("lineDown mismatch: %+v", lineDown)
 	}
 
 	mainDown := FlyoutFromState(testState("on", "", []map[string]any{downLine(cable, "no address", "p2x1"), wifi}, busy[:3], nil))
-	if mainDown.Lines[0].Health != "No address" || mainDown.Lines[0].Tone != "down" || mainDown.Health != "Cable: no address \u00b7 apps use the Wi-Fi stick" {
+	if mainDown.Lines[0].Health != "No address" || mainDown.Lines[0].Tone != "down" || mainDown.Lines[0].Note != "Its apps use the Wi-Fi stick" || mainDown.Health != "Cable: no address \u00b7 apps use the Wi-Fi stick" {
 		t.Fatalf("mainDown mismatch: %+v", mainDown)
 	}
 
@@ -340,49 +346,84 @@ func TestFlyoutStatesAndUsageError(t *testing.T) {
 	cappedPhone["target"] = "k3f9"
 	cappedPhone["rate"] = map[string]any{"down": 0, "up": 0}
 	capped := FlyoutFromState(testState("on", "", []map[string]any{cable, wifi, cappedPhone}, busy[:3], nil))
-	if capped.Lines[2].Health != "Cap reached" || capped.Lines[2].Detail != "10.3 GB of 10 GB" || capped.Lines[2].Note != "Its apps use the Cable until the cap resets" || !reflect.DeepEqual(capped.SharingColors, []int{0, 1}) || !capped.CanCombine {
+	// Out of data with another line taking its apps: the cap beside the name,
+	// where they went in the row's tooltip.
+	if capped.Lines[2].Health != "Cap reached" || capped.Lines[2].Tone != "down" || capped.Lines[2].Usage != "10.3 of 10 GB" || capped.Lines[2].Note != "" || !strings.HasSuffix(capped.Lines[2].Tip, "\nIts apps use the Cable until the cap resets") || !reflect.DeepEqual(capped.SharingColors, []int{0, 1}) || !capped.CanCombine {
 		t.Fatalf("capped mismatch: %+v", capped)
+	}
+
+	// A metered line without a cap says what it used, unless a note takes its place.
+	meteredWifi := cloneMap(wifi)
+	meteredWifi["metered"] = true
+	metered := FlyoutFromState(testState("on", "", []map[string]any{cable, meteredWifi}, nil, nil))
+	if metered.Lines[1].Usage != "410 MB used" {
+		t.Fatalf("metered usage = %q", metered.Lines[1].Usage)
 	}
 
 	combining := FlyoutFromState(testState("on", "", []map[string]any{cable, wifi}, []map[string]any{
 		testApp("Steam", 2600*testKB, 2600*testKB, nil),
 		testApp("Firefox", 640*testKB, 640*testKB, map[string]any{"line": "p2x1"}),
-		testApp("Discord", 14*testKB, 14*testKB, map[string]any{"line": "k3f9"}),
+		testApp("Discord", 14*testKB, 14*testKB, map[string]any{"line": "k3f9", "blocked": true}),
 	}, map[string]any{"on": true, "active": true}))
-	if !combining.CombineOn || combining.CombineDetail != "Combining" || len(combining.Options) != 3 || !combining.Options[0].Shared || combining.Apps[0].Choice != nil || *combining.Apps[1].Choice != "p2x1" {
+	if !combining.CombineOn || len(combining.Options) != 3 || !combining.Options[0].Shared || combining.Apps[0].Choice != nil || *combining.Apps[1].Choice != "p2x1" {
 		t.Fatalf("combining mismatch: %+v", combining)
 	}
+	// A cut-off app is on no line.
+	if !combining.Apps[2].Blocked || combining.Apps[2].Choice != nil {
+		t.Fatalf("blocked app mismatch: %+v", combining.Apps[2])
+	}
 
-	off := FlyoutFromState(testState("off", "", []map[string]any{cable, wifi}, nil, nil))
-	if off.Status != "Routing off \u00b7 953 KB/s" || off.Tone != "dim" || off.RoutingWanted || off.Health != "Routing is off \u00b7 apps use Windows' connection" || off.Lines[0].Detail != "Ethernet \u00b7 Online" {
+	off := FlyoutFromState(testState("off", "", []map[string]any{cable, wifi}, busy[:3], nil))
+	if off.RoutingWanted || off.ShowApps || off.Body != "Routing is off. Every app uses Windows\u2019 normal connection." || off.Health != "Routing is off \u00b7 apps use Windows' connection" || off.Lines[0].Health != "Online" || off.Lines[0].Speed != "\u2014" || !off.CombineShown {
 		t.Fatalf("routingOff mismatch: %+v", off)
+	}
+	starting := FlyoutFromState(testState("starting", "", []map[string]any{cable, wifi}, busy[:3], nil))
+	stopping := FlyoutFromState(testState("stopping", "", []map[string]any{cable, wifi}, busy[:3], nil))
+	empty := FlyoutFromState(testState("on", "", []map[string]any{cable, wifi}, nil, nil))
+	if starting.Body != "Starting routing\u2026" || !starting.ShowApps || stopping.Body != "Turning off routing\u2026" || !stopping.ShowApps || empty.Body != "No app is using the internet right now." || empty.ShowApps {
+		t.Fatalf("routing body mismatch: starting=%q stopping=%q empty=%q", starting.Body, stopping.Body, empty.Body)
+	}
+
+	// Stopped while wanted on says so; stopped for good reads as off.
+	stoppedState := testState("error", "", []map[string]any{cable, wifi}, busy[:3], nil)
+	stoppedState["routing"].(map[string]any)["wanted"] = true
+	stopped := FlyoutFromState(stoppedState)
+	gaveUp := FlyoutFromState(testState("error", "", []map[string]any{cable, wifi}, busy[:3], nil))
+	if stopped.Notice != "Routing stopped." || stopped.NoticeTone != "down" || !stopped.ShowApps || gaveUp.Notice != "" || gaveUp.ShowApps || gaveUp.Body != off.Body {
+		t.Fatalf("stopped mismatch: stopped=%+v gaveUp=%+v", stopped, gaveUp)
+	}
+
+	themed := testState("on", "", []map[string]any{cable, wifi}, nil, nil)
+	themed["settings"].(map[string]any)["theme"] = "light"
+	if got := FlyoutFromState(themed).Theme; got != "light" {
+		t.Fatalf("theme = %q", got)
 	}
 
 	unavail := FlyoutFromState(nil)
-	if unavail.Available || unavail.Message != "Net Switch isn\u2019t responding." || len(unavail.Apps) != 0 || len(unavail.Lines) != 0 {
+	if unavail.Available || unavail.Message != "Net Switch isn\u2019t responding." || !unavail.Alert || len(unavail.Apps) != 0 || len(unavail.Lines) != 0 {
 		t.Fatalf("unavailable mismatch: %+v", unavail)
 	}
 
-	// Approved usageError flyout contract: healthy green header dot, dim (i) info footer.
+	// The Linux menu's summary keeps a quiet note while routing is fine.
 	resetState := testState("on", "", []map[string]any{cable, wifi}, busy[:3], nil)
 	resetState["usageError"] = "Corrupt usage history preserved as usage.json.corrupt-123; accounting continues: bad json"
 	resetView := FlyoutFromState(resetState)
-	if resetView.Tone != "ok" || resetView.HealthTone != "info" || resetView.Health != "Saved data use was reset" {
-		t.Fatalf("usage reset view mismatch: tone=%q healthTone=%q health=%q", resetView.Tone, resetView.HealthTone, resetView.Health)
+	if resetView.HealthTone != "info" || resetView.Health != "Saved data use was reset" {
+		t.Fatalf("usage reset view mismatch: healthTone=%q health=%q", resetView.HealthTone, resetView.Health)
 	}
 
 	writeFailState := testState("on", "", []map[string]any{cable, wifi}, busy[:3], nil)
 	writeFailState["usageError"] = "Usage history unavailable; routing continues: access denied"
 	writeFailView := FlyoutFromState(writeFailState)
-	if writeFailView.Tone != "ok" || writeFailView.HealthTone != "info" || writeFailView.Health != "Can\u2019t save data use right now" {
-		t.Fatalf("usage write fail view mismatch: tone=%q healthTone=%q health=%q", writeFailView.Tone, writeFailView.HealthTone, writeFailView.Health)
+	if writeFailView.HealthTone != "info" || writeFailView.Health != "Can\u2019t save data use right now" {
+		t.Fatalf("usage write fail view mismatch: healthTone=%q health=%q", writeFailView.HealthTone, writeFailView.Health)
 	}
 
 	// Higher-severity line problem keeps warning tone and line message over usageError.
 	bothState := testState("on", "", []map[string]any{cable, downLine(wifi, "no internet", "k3f9")}, busy[:3], nil)
 	bothState["usageError"] = "Usage history unavailable; routing continues: disk full"
 	bothView := FlyoutFromState(bothState)
-	if bothView.Tone != "warning" || bothView.HealthTone != "warning" || !strings.Contains(bothView.Health, "no internet") {
+	if bothView.HealthTone != "warning" || !strings.Contains(bothView.Health, "no internet") {
 		t.Fatalf("line warning should outrank usageError: %+v", bothView)
 	}
 }
@@ -434,11 +475,18 @@ func TestFlyoutVPNAndProxyLinesAndFirewall(t *testing.T) {
 	if len(fourView.Lines) != 4 || fourView.MoreLines != 0 {
 		t.Fatalf("expected 4 visible lines with 0 overflow, got len=%d more=%d", len(fourView.Lines), fourView.MoreLines)
 	}
-	if fourView.CombineName != "Both lines" || !reflect.DeepEqual(fourView.SharingColors, []int{0, 1}) {
-		t.Fatalf("combine mismatch: name=%q colors=%v", fourView.CombineName, fourView.SharingColors)
+	if !fourView.CombineShown || !fourView.CombineOn || !reflect.DeepEqual(fourView.SharingColors, []int{0, 1}) {
+		t.Fatalf("combine mismatch: shown=%v colors=%v", fourView.CombineShown, fourView.SharingColors)
 	}
-	if !fourView.Lines[2].VPN || fourView.Lines[2].Main || fourView.Lines[3].ProxyProtocol != "SOCKS5" {
+	if !fourView.Lines[2].VPN || fourView.Lines[2].Main || fourView.Lines[3].ProxyProtocol != "SOCKS5" || fourView.Lines[2].Icon != "vpn" || fourView.Lines[3].Icon != "proxy" {
 		t.Fatalf("virtual badges mismatch: vpn=%+v proxy=%+v", fourView.Lines[2], fourView.Lines[3])
+	}
+	if fourView.Lines[2].Note != "Only apps you choose" || fourView.Lines[3].Note != "127.0.0.1:1080" {
+		t.Fatalf("virtual notes mismatch: vpn=%q proxy=%q", fourView.Lines[2].Note, fourView.Lines[3].Note)
+	}
+	// Shared and four lines are more than an app's track holds.
+	if len(fourView.Options) != 5 || fourView.CompactChoice {
+		t.Fatalf("five choices should not fit the track: %+v", fourView.Options)
 	}
 	if fourView.Health != "4 lines healthy" || fourView.HealthTone != "ok" {
 		t.Fatalf("unexpected health: %q (%s)", fourView.Health, fourView.HealthTone)
@@ -451,17 +499,28 @@ func TestFlyoutVPNAndProxyLinesAndFirewall(t *testing.T) {
 	vpnMain["main"] = true
 	vpnMain["onlyChosen"] = false
 	exclView := FlyoutFromState(testState("on", "", []map[string]any{cableSub, wifi, vpnMain}, nil, map[string]any{"on": false, "active": false}))
-	if exclView.Lines[0].Main || !exclView.Lines[2].Main || !exclView.Lines[2].VPN {
+	if exclView.Lines[0].Main || !exclView.Lines[2].Main || !exclView.Lines[2].VPN || exclView.Lines[2].Note != "All apps unless put on a line" {
 		t.Fatalf("exclude VPN main mismatch: lines=%+v", exclView.Lines)
 	}
 
-	// 3. Disconnected blocked VPN: Health="Disconnected", Note="Apps on it are blocked", footer="Proton VPN: disconnected · apps blocked".
+	// 3. Disconnected blocked VPN: its apps wait, the panel counts them, Linux summary="Proton VPN: disconnected · apps blocked".
 	vpnDown := cloneMap(vpn)
 	vpnDown["connected"] = false
 	vpnDown["problem"] = "no address"
 	vpnDown["blocked"] = true
-	downView := FlyoutFromState(testState("on", "", []map[string]any{cable, vpnDown}, nil, nil))
-	if downView.Lines[1].Health != "Disconnected" || downView.Lines[1].Tone != "down" || downView.Lines[1].Note != "Apps on it are blocked" || downView.Health != "Proton VPN: disconnected \u00b7 apps blocked" {
+	vpnDown["rate"] = map[string]any{"down": float64(0), "up": float64(0)}
+	waiting := []map[string]any{testApp("qBittorrent", 10, 0, map[string]any{"line": "v1"})}
+	downView := FlyoutFromState(testState("on", "", []map[string]any{cable, vpnDown}, waiting, nil))
+	if got := FlyoutFromState(testState("on", "", []map[string]any{cable, vpnDown}, nil, nil)).Lines[1].Note; got != "Apps blocked" {
+		t.Fatalf("no waiting apps note = %q", got)
+	}
+	// A VPN with no route counts as disconnected, as in the window.
+	vpnNoRoute := cloneMap(vpn)
+	vpnNoRoute["problem"] = "no route"
+	if got := FlyoutFromState(testState("on", "", []map[string]any{cable, vpnNoRoute}, nil, nil)).Lines[1].Health; got != "Disconnected" {
+		t.Fatalf("no-route VPN health = %q", got)
+	}
+	if downView.Lines[1].Health != "Disconnected" || downView.Lines[1].Tone != "down" || downView.Lines[1].Note != "1 app blocked" || downView.Lines[1].Speed != "—" || downView.Health != "Proton VPN: disconnected \u00b7 apps blocked" {
 		t.Fatalf("disconnected blocked VPN mismatch: line=%+v health=%q", downView.Lines[1], downView.Health)
 	}
 
@@ -469,8 +528,15 @@ func TestFlyoutVPNAndProxyLinesAndFirewall(t *testing.T) {
 	fwState := testState("on", "", []map[string]any{cable, vpn}, nil, nil)
 	fwState["routing"].(map[string]any)["vpnFirewall"] = map[string]any{"steppedOut": true, "blocker": "Proton VPN"}
 	fwView := FlyoutFromState(fwState)
-	if fwView.Tone != "warning" || fwView.HealthTone != "warning" || fwView.Health != "Proton VPN kill switch paused routing" {
-		t.Fatalf("vpnFirewall flyout mismatch: tone=%q healthTone=%q health=%q", fwView.Tone, fwView.HealthTone, fwView.Health)
+	if fwView.Notice != "Proton VPN’s kill switch blocks Net Switch. Routing paused so your VPN still works." || fwView.NoticeTone != "warn" {
+		t.Fatalf("vpnFirewall notice mismatch: %q (%s)", fwView.Notice, fwView.NoticeTone)
+	}
+	fwState["routing"].(map[string]any)["vpnFirewall"] = map[string]any{"steppedOut": true, "blocker": "VPN firewall"}
+	if got := FlyoutFromState(fwState).Notice; got != "Your VPN’s kill switch blocks Net Switch. Routing paused so your VPN still works." {
+		t.Fatalf("unnamed VPN notice = %q", got)
+	}
+	if fwView.HealthTone != "warning" || fwView.Health != "Proton VPN kill switch paused routing" {
+		t.Fatalf("vpnFirewall flyout mismatch: healthTone=%q health=%q", fwView.HealthTone, fwView.Health)
 	}
 }
 
@@ -608,6 +674,34 @@ func TestClientRefreshesTokenOn401AndRejectsNonLoopback(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("expected 1 retry after 401 refresh, got %d calls", calls.Load())
+	}
+}
+
+func TestClientFetchesAnAppsIcon(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\nicon")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/icon" || r.Header.Get("X-Token") != "tok" || r.URL.Query().Get("key") != `c:\games\riot client.exe` {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "Not found"})
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png)
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(srv.URL, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := c.FetchIcon(context.Background(), `c:\games\riot client.exe`)
+	if err != nil || !bytes.Equal(raw, png) {
+		t.Fatalf("FetchIcon = (%q, %v)", raw, err)
+	}
+	_, err = c.FetchIcon(context.Background(), "missing")
+	var refused *RequestError
+	if !errors.As(err, &refused) || refused.Status != http.StatusNotFound || refused.Message != "Not found" {
+		t.Fatalf("missing icon error = %v", err)
 	}
 }
 

@@ -12,4 +12,9 @@ func TestIncompleteReconnectCannotWidenAnotherSelector(t *testing.T) {
 			t.Fatalf("accepted incomplete reconnect selector %+v", s)
 		}
 	}
+	for _, s := range []Selector{{App: "cut"}, {App: "moved", NotLine: "A"}} {
+		if err := s.Validate(); err != nil {
+			t.Fatalf("refused %+v: %v", s, err)
+		}
+	}
 }

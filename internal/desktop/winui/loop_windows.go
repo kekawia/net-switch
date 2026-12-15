@@ -7,6 +7,7 @@ package winui
 import (
 	"errors"
 	"fmt"
+	"image/color"
 	"runtime"
 	"sync"
 	"syscall"
@@ -18,7 +19,9 @@ import (
 const (
 	wmDestroy       = 0x0002
 	wmSize          = 0x0005
+	sizeMinimized   = 1
 	wmActivate      = 0x0006
+	wmSetFocus      = 0x0007
 	wmClose         = 0x0010
 	wmQuit          = 0x0012
 	wmEndSession    = 0x0016
@@ -69,6 +72,7 @@ const (
 	iccWin95Classes = 0x000000FF
 	dpiContextPMV2  = ^uintptr(3)
 	monitorDefault  = 2
+	smCxIcon        = 11
 	smCxSmIcon      = 49
 	smMenuDropAlign = 40
 	imageIcon       = 1
@@ -130,6 +134,7 @@ var (
 	procLoadIconWithScaleDown       = comctl32.NewProc("LoadIconWithScaleDown")
 	procTrackMouseEvent             = user32.NewProc("TrackMouseEvent")
 	procGetKeyState                 = user32.NewProc("GetKeyState")
+	procGetFocus                    = user32.NewProc("GetFocus")
 	procSetCapture                  = user32.NewProc("SetCapture")
 	procReleaseCapture              = user32.NewProc("ReleaseCapture")
 	procGetDC                       = user32.NewProc("GetDC")
@@ -262,24 +267,38 @@ func dispatchWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 // Loop owns a dedicated STA + PER_MONITOR_AWARE_V2 Win32 UI thread with a
 // GDI+ session and hidden top-level message window.
 type Loop struct {
-	hInstance       uintptr
-	trayHwnd        uintptr
-	flyoutHwnd      uintptr
-	webHwnd         uintptr
-	taskbarCreated  uint32
-	gdipToken       uintptr
-	threadID        uint32
-	queueMu         sync.Mutex
-	queue           []func()
-	closed          bool
-	done            chan struct{}
-	onTrayMsg       func(wParam, lParam uintptr)
-	onTaskbar       func()
-	onCommand       func(id uint16)
-	onEndSession    func()
-	flyoutProc      func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (bool, uintptr)
-	webProc         func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (bool, uintptr)
+	hInstance      uintptr
+	trayHwnd       uintptr
+	flyoutHwnd     uintptr
+	webHwnd        uintptr
+	taskbarCreated uint32
+	gdipToken      uintptr
+	threadID       uint32
+	queueMu        sync.Mutex
+	queue          []func()
+	closed         bool
+	done           chan struct{}
+	onTrayMsg      func(wParam, lParam uintptr)
+	onTaskbar      func()
+	onCommand      func(id uint16)
+	onEndSession   func()
+	flyoutProc     func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (bool, uintptr)
+	webProc        func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (bool, uintptr)
+	// childProcs answers the window's own child windows (the title bar's
+	// maximize button and top edge); used on the UI thread only.
+	childProcs      map[uintptr]func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (bool, uintptr)
 	classesOnceSync sync.Once
+}
+
+func (l *Loop) setChildProc(hwnd uintptr, fn func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (bool, uintptr)) {
+	if fn == nil {
+		delete(l.childProcs, hwnd)
+		return
+	}
+	if l.childProcs == nil {
+		l.childProcs = map[uintptr]func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (bool, uintptr){}
+	}
+	l.childProcs[hwnd] = fn
 }
 
 var (
@@ -290,7 +309,8 @@ var (
 func registerWindowClasses(hInstance uintptr) error {
 	classesOnce.Do(func() {
 		cursor, _, _ := procLoadCursorW.Call(0, idcArrow)
-		bg, _, _ := procCreateSolidBrush.Call(0x00100E0C) // #0C0E10 in COLORREF (0x00BBGGRR)
+		bg, _, _ := procCreateSolidBrush.Call(0x0013100F) // the dark Window colour #0F1013 in COLORREF (0x00BBGGRR)
+		nothing, _, _ := procGetStockObject.Call(stockNullBrush)
 		proc := getWndProc()
 		for _, spec := range []struct {
 			name  string
@@ -300,6 +320,7 @@ func registerWindowClasses(hInstance uintptr) error {
 			{"NetSwitchTrayWindow", 0, 0},
 			{"NetSwitchFlyoutWindow", csRedrawHV, 0},
 			{"NetSwitchWebViewWindow", csRedrawHV, bg},
+			{frameSinkClass, 0, nothing},
 		} {
 			cname, err := windows.UTF16PtrFromString(spec.name)
 			if err != nil {
@@ -455,6 +476,11 @@ func (l *Loop) handleMessage(hwnd uintptr, msg uint32, wParam, lParam uintptr) (
 	}
 	if hwnd == l.webHwnd && l.webProc != nil {
 		if handled, res := l.webProc(hwnd, msg, wParam, lParam); handled {
+			return true, res
+		}
+	}
+	if fn := l.childProcs[hwnd]; fn != nil {
+		if handled, res := fn(hwnd, msg, wParam, lParam); handled {
 			return true, res
 		}
 	}
@@ -625,27 +651,22 @@ func tryAllowDarkMenus() {
 	}
 }
 
-func flyoutDwmStyle(hwnd uintptr, edgeRGB uint32) bool {
+// flyoutDwmStyle rounds the tray panel's corners and colors its edge, and says
+// whether Windows took both.
+func flyoutDwmStyle(hwnd uintptr, dark bool, edge color.NRGBA) bool {
 	if dwmapi.Load() != nil {
 		return false
 	}
-	dark := int32(1)
+	immersive := int32(0)
+	if dark {
+		immersive = 1
+	}
 	corners := int32(2) // DWMWCP_ROUND
 	backdrop := int32(3)
-	border := int32(edgeRGB)
-	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, 20, uintptr(unsafe.Pointer(&dark)), 4)
+	border := int32(edge.R) | int32(edge.G)<<8 | int32(edge.B)<<16
+	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&immersive)), 4)
 	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, 38, uintptr(unsafe.Pointer(&backdrop)), 4)
 	hr1, _, _ := procDwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&corners)), 4)
 	hr2, _, _ := procDwmSetWindowAttribute.Call(hwnd, 34, uintptr(unsafe.Pointer(&border)), 4)
 	return hr1 == 0 && hr2 == 0
-}
-
-func darkWindowFrame(hwnd uintptr) {
-	if dwmapi.Load() != nil {
-		return
-	}
-	dark := int32(1)
-	caption := int32(0x00100E0C) // #0C0E10 in COLORREF (0x00BBGGRR)
-	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, 20, uintptr(unsafe.Pointer(&dark)), 4)
-	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, 35, uintptr(unsafe.Pointer(&caption)), 4)
 }
