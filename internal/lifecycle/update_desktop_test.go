@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kekawia/net-switch/internal/desktop"
@@ -136,6 +137,81 @@ func TestUpdateDesktopRestartReleasesLockWithoutQuitOrSignIn(t *testing.T) {
 			if quits.Load() != 0 || signins.Load() != 0 {
 				t.Fatal("restart changed routing through Quit or sign-in", quits.Load(), signins.Load())
 			}
+		})
+	}
+}
+
+// A slow update keeps Control away long enough for the desktop to be in its
+// longest pause when the updater wants to start it again.
+func TestUpdateRestartWaitsOutTheDesktopsLongestPause(t *testing.T) {
+	const oldPID, newPID = 7, 8
+	for _, test := range []struct {
+		name  string
+		away  time.Duration
+		comes bool
+	}{
+		{"connected", 0, true},
+		{"longest pause", desktopRetryMax, true},
+		{"never", time.Hour, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				var mu sync.Mutex
+				var restarted time.Time
+				request := func(method any) (any, string) {
+					mu.Lock()
+					defer mu.Unlock()
+					connected := time.Since(start) >= test.away
+					switch {
+					case method == "desktop-restart" && connected:
+						restarted = time.Now()
+						return map[string]any{"previousPID": oldPID}, ""
+					case method == "desktop-restart":
+						return nil, "owner desktop is not connected"
+					case !restarted.IsZero() && time.Since(restarted) >= 2*time.Second:
+						return map[string]any{"desktopPID": newPID}, ""
+					case connected && restarted.IsZero():
+						return map[string]any{"desktopPID": oldPID}, ""
+					}
+					return map[string]any{"desktopPID": 0}, ""
+				}
+				oldDial := dialIPC
+				defer func() { dialIPC = oldDial }()
+				dialIPC = func(context.Context, localipc.Endpoint) (*localipc.Conn, error) {
+					client, service := net.Pipe()
+					// Control closes a connection that isn't the owner's
+					// after 10 quiet seconds.
+					idle := time.AfterFunc(10*time.Second, func() { service.Close() })
+					go func() {
+						defer idle.Stop()
+						defer service.Close()
+						scan := bufio.NewScanner(service)
+						for scan.Scan() {
+							var call map[string]any
+							if json.Unmarshal(scan.Bytes(), &call) != nil {
+								return
+							}
+							result, message := request(call["method"])
+							if json.NewEncoder(service).Encode(map[string]any{"id": call["id"], "result": result, "error": message}) != nil {
+								return
+							}
+						}
+					}()
+					return &localipc.Conn{ReadWriteCloser: client}, nil
+				}
+				err := requestUpdateDesktopRestart(t.Context(), "operation")
+				if (err == nil) != test.comes {
+					t.Fatalf("restart after %v: %v", time.Since(start), err)
+				}
+				if restarted.IsZero() == test.comes {
+					t.Fatal("the wrong desktop was asked to restart")
+				}
+				// An uninstall waits 45 s for the lock the updater holds.
+				if waited := time.Since(start); waited >= 45*time.Second {
+					t.Fatalf("the updater held its lock for %v", waited)
+				}
+			})
 		})
 	}
 }

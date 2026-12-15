@@ -197,6 +197,10 @@ func (r *desktopRuntime) refreshToken(ctx context.Context) (string, bool) {
 
 const notResponding = "Net Switch isn’t responding."
 
+// desktopRetryMax is the longest the desktop waits before it tries to reach
+// Control again. An update waits longer than this for the desktop.
+const desktopRetryMax = 30 * time.Second
+
 func (r *desktopRuntime) runAction(key string, fn func(context.Context, *desktop.Client) error) {
 	r.mu.Lock()
 	client := r.client
@@ -349,7 +353,7 @@ func desktopRun(ctx context.Context, show, signIn bool) (result error) {
 			if localipc.Pause(runCtx, backoff) != nil {
 				return nil
 			}
-			backoff = min(backoff*2, 30*time.Second)
+			backoff = min(backoff*2, desktopRetryMax)
 			continue
 		}
 		var state struct {
@@ -366,7 +370,7 @@ func desktopRun(ctx context.Context, show, signIn bool) (result error) {
 			if localipc.Pause(runCtx, backoff) != nil {
 				return nil
 			}
-			backoff = min(backoff*2, 30*time.Second)
+			backoff = min(backoff*2, desktopRetryMax)
 			continue
 		}
 		if state.Owner.User == "" || state.Owner.User != CurrentUser() {
