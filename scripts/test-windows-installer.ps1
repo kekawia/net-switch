@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param(
   [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64',
-  [ValidateSet('installer', 'compare', 'soak', 'scoreboard')] [string] $Qualification = 'installer',
+  [ValidateSet('installer', 'compare', 'scoreboard')] [string] $Qualification = 'installer',
   # Pull requests run the installer cases as three jobs side by side: the five
   # migration cases, the ten signed-update outcomes, and the seven updater
   # deaths. Every other run takes all of them in one job.

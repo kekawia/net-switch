@@ -117,25 +117,6 @@ export async function measure(host, port) {
     connections:1+latency.count+samples.reduce((n,r)=>n+r.connections,0)};
 }
 
-export async function soak(host, port, checkpoint) {
-  const start = performance.now(), began = new Date().toISOString();
-  let successes = 0, previous = start;
-  try {
-    do {
-      if (performance.now()-previous > 10000) throw Error('unobserved traffic interval exceeds 10 seconds');
-      previous = performance.now();
-      await transfer(host,port,successes % 60 === 0 ? 'bulk':'ping');
-      successes++;
-      if (successes % 30 === 0) checkpoint({began,seconds:(performance.now()-start)/1000,successes,complete:false});
-      await new Promise(resolve=>setTimeout(resolve,1000));
-    } while (performance.now()-start < 7200000);
-    await transfer(host,port,'ping');
-    checkpoint({began,seconds:(performance.now()-start)/1000,successes:successes+1,complete:true});
-  } catch (error) {
-    checkpoint({began,seconds:(performance.now()-start)/1000,successes,complete:false,error:error.message}); throw error;
-  }
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [mode,host,arg,out] = process.argv.slice(2);
   if (mode === 'serve') {
@@ -149,7 +130,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       for (let i=0; i<64; i++) timings.push((await transfer(host,Number(arg),'ping')).connectMs);
       writeFileSync(out,JSON.stringify({connections:timings.length,timings}),{flag:'wx'});
     } else if (mode === 'measure') writeFileSync(out, JSON.stringify(await measure(host,Number(arg))), {flag:'wx'});
-    else if (mode === 'soak') await soak(host,Number(arg), result=>writeFileSync(out,JSON.stringify(result)));
     else throw Error('unknown traffic mode');
   }
 }

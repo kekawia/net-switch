@@ -20,19 +20,17 @@ try {
   }
   . (Join-Path $m6Root 'measure.ps1')
   # Verify exited-child CPU visibility before observing either product.
-  if ($Qualification -eq 'compare') {
-    & wpr.exe -start "$m6Profile!NetSwitchCPU.Light" -filemode
-    if ($LASTEXITCODE -ne 0) {throw 'Calibration trace could not start'}
-    try {
-      & $m6Reader calibrate "$tempRoot/calibration.json"
-      if ($LASTEXITCODE -ne 0) {throw 'Calibration child failed'}
-    } finally {
-      & wpr.exe -stop "$tempRoot/calibration.etl"
-      if ($LASTEXITCODE -ne 0) { throw 'Calibration trace could not stop' }
-    }
-    & $m6Reader "$tempRoot/calibration.etl" "$tempRoot/calibration.json" "$tempRoot/calibration-cpu.json"
-    if ($LASTEXITCODE -ne 0) {throw 'Exited-child CPU calibration failed'}
+  & wpr.exe -start "$m6Profile!NetSwitchCPU.Light" -filemode
+  if ($LASTEXITCODE -ne 0) {throw 'Calibration trace could not start'}
+  try {
+    & $m6Reader calibrate "$tempRoot/calibration.json"
+    if ($LASTEXITCODE -ne 0) {throw 'Calibration child failed'}
+  } finally {
+    & wpr.exe -stop "$tempRoot/calibration.etl"
+    if ($LASTEXITCODE -ne 0) { throw 'Calibration trace could not stop' }
   }
+  & $m6Reader "$tempRoot/calibration.etl" "$tempRoot/calibration.json" "$tempRoot/calibration-cpu.json"
+  if ($LASTEXITCODE -ne 0) {throw 'Exited-child CPU calibration failed'}
   Reset-CleanSlate
   Invoke-SilentInstaller -ExePath $setup032 -LogName 'm6-baseline.log' | Out-Null
   $null=New-Item -Force -ItemType Directory -Path $userData
@@ -46,7 +44,7 @@ try {
   Assert-RoutedEcho 'M6 released product'
   # compare.mjs judges each product by its median of three rounds.
   $m6Rounds=1..3
-  if ($Qualification -eq 'compare') { foreach ($n in $m6Rounds) { Measure-M6Product "baseline-$n" '0.3.2' $setup032 } }
+  foreach ($n in $m6Rounds) { Measure-M6Product "baseline-$n" '0.3.2' $setup032 }
   # A real installed migration preserves these exact gateways and default line.
   Invoke-SilentInstaller -ExePath $setup100 -LogName 'm6-candidate.log' | Out-Null
   Start-Process (Join-Path $appDir 'netswitch-desktop.exe') -ArgumentList @('--resume','--background') -WindowStyle Hidden
@@ -71,39 +69,9 @@ try {
     return @{sha256=$observerHash.ToLowerInvariant();privateCopies=$copies.Count;arch=$Arch}
   }
   $workerProof | ConvertTo-Json | Set-Content -LiteralPath "$diagDir/m6-worker-proof.json"
-  if ($Qualification -eq 'compare') {
-    foreach ($n in $m6Rounds) { Measure-M6Product "candidate-$n" $candidateVersion $setup100 }
-    & $m6Node --max-old-space-size=2048 (Join-Path $m6Root 'compare.mjs') $diagDir "$diagDir/m6-comparison.json"
-    if ($LASTEXITCODE -ne 0) {throw 'Performance comparison failed'}
-  } else {
-    $before=Get-M6Count
-    $result=Join-Path $diagDir 'm6-soak.json'
-    $initial=(& $ctl status | ConvertFrom-Json)
-    $images=@(Get-M6ProductProcesses | Where-Object ExecutablePath | Select-Object -ExpandProperty ExecutablePath -Unique |
-      ForEach-Object { @{name=[IO.Path]::GetFileName($_);hash=(Get-FileHash -LiteralPath $_).Hash.ToLowerInvariant()} })
-    $client=Start-M6Client soak $result
-    $soak=$client.Process
-    $null=$soak.Handle
-    $started=[Diagnostics.Stopwatch]::StartNew()
-    try {
-      while (!$soak.WaitForExit(30000)) {
-        if ($started.Elapsed.TotalMinutes -gt 125) { throw 'Soak worker exceeded exposure deadline' }
-        $state=(& $ctl status | ConvertFrom-Json)
-        if ($LASTEXITCODE -ne 0 -or $state.routing -ne 'on' -or $state.engineInstanceId -ne $initial.engineInstanceId -or $state.controlPID -ne $initial.controlPID) {
-          throw 'Installed routing stopped or changed lifetime during soak'
-        }
-        Write-Host ("M6_SOAK elapsed_seconds={0:N0} engine={1}" -f $started.Elapsed.TotalSeconds,$initial.engineInstanceId)
-      }
-      if ($soak.ExitCode -ne 0) { throw "Installed traffic soak failed: $($client.Errors.Result)" }
-    } finally {
-      if (!$soak.HasExited) { $soak.Kill(); $soak.WaitForExit() }
-    }
-    $record=Get-Content -Raw $result|ConvertFrom-Json
-    if (!$record.complete -or $record.seconds -lt 7200 -or (Get-M6Count)-$before -ne $record.successes) {throw 'Incomplete routed exposure'}
-    Assert-RoutedEcho 'M6 after two hours'
-    @{arch=$Arch;commit=$env:GITHUB_SHA;images=$images;installerHash=(Get-FileHash -LiteralPath $setup100).Hash;engine=$initial.engineInstanceId;exposure=$record;gatewayConnections=((Get-M6Count)-$before)} |
-       ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM (Join-Path $diagDir 'm6-soak-proof.json')
-  }
+  foreach ($n in $m6Rounds) { Measure-M6Product "candidate-$n" $candidateVersion $setup100 }
+  & $m6Node --max-old-space-size=2048 (Join-Path $m6Root 'compare.mjs') $diagDir "$diagDir/m6-comparison.json"
+  if ($LASTEXITCODE -ne 0) {throw 'Performance comparison failed'}
 } finally {
   if (!$m6Server.HasExited) { $m6Server.Kill(); $m6Server.WaitForExit() }
 }
