@@ -288,9 +288,9 @@ export class IntegritySummary {
       : ownInvalid.length ? 'diagnostic_invalid' : verdictWithoutOverhead;
     // In isolated and full jobs a mode's median comes from one boundary's three
     // pairs, which a shared hosted runner's speed swings move by 10-20% on
-    // their own. Our modes' raw ratios go to the night per boundary, which
-    // reports them pooled (scripts/wintun-night.mjs); an invalid job earns no
-    // clean transfers and is only a warning there.
+    // their own. Our modes' raw ratios go to the run's verdict per boundary,
+    // which reports them pooled (scripts/wintun-verdict.mjs); an invalid job
+    // earns no clean transfers and is only a warning there.
     const ownOverheadRatios=Object.fromEntries(chosen.flatMap(b=>modes.filter(m=>!reference(m)).map(m=>[`${b}/${m}`,this.configurations.get(`${b}/${m}`)])).filter(([,ratios])=>ratios));
     const guard=[...this.guards.values()].reduce((sum,g)=>({ignored_heads:sum.ignored_heads+g.ignored_heads,shifted_entries:sum.shifted_entries+g.shifted_entries,head_probes:sum.head_probes+g.head_probes}),{ignored_heads:0,shifted_entries:0,head_probes:0});
     const referenceEvidence={payload_mismatch_incidents:[...this.payloadIncidents.values()].filter(i=>reference(i.mode)).length,
@@ -309,9 +309,9 @@ export class IntegritySummary {
   }
 }
 
-// nightRecord is what one job contributes to the night's verdict
-// (scripts/wintun-night.mjs).
-export function nightRecord(result, job) {
+// jobRecord is what one job contributes to the run's verdict
+// (scripts/wintun-verdict.mjs).
+export function jobRecord(result, job) {
   const detail=[...result.notes,...result.failed_tests_and_phases].slice(0,10);
   return {...job, verdict:result.verdict, passed:result.gate.passed, own_rejections:result.gate.own_rejections, recovery_failures:result.gate.recovery_failures,
     own_payload_mismatches:result.payload_mismatch_incidents-result.reference_evidence.payload_mismatch_incidents,
@@ -340,8 +340,8 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     const result=summary.result(code??1);
     console.log(`INTEGRITY_SUMMARY ${JSON.stringify(result)}`);
     const kinds=result.integrity_evidence_kinds.length ? ` (${result.integrity_evidence_kinds.join(', ')})` : '';
-    // The night job reads this file; it is the job's whole verdict.
-    if(process.env.INTEGRITY_RESULT_FILE) writeFileSync(process.env.INTEGRITY_RESULT_FILE,JSON.stringify(nightRecord(result,{
+    // The verdict job reads this file; it is the job's whole verdict.
+    if(process.env.INTEGRITY_RESULT_FILE) writeFileSync(process.env.INTEGRITY_RESULT_FILE,JSON.stringify(jobRecord(result,{
       arch:process.env.RUNNER_ARCH,scenario:process.env.INTEGRITY_SCENARIO,shard:process.env.INTEGRITY_SHARD})));
     writeSummary(
       `### Wintun integrity: ${result.verdict}${kinds}\n\nGate: **${result.gate.passed?'passed':'not passed'}**. Our own session: ${result.gate.own_rejections} ring rejections, ${result.gate.recovery_failures} recovery failures, ${result.payload_mismatch_incidents-result.reference_evidence.payload_mismatch_incidents} delivered mismatches. `+

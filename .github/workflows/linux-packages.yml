@@ -9,17 +9,16 @@ on:
     paths: ['packaging/linux/**','scripts/build-linux-packages.sh','scripts/linux-aur.sh','scripts/sign-linux-repo.sh','scripts/package-*.sh','.github/workflows/linux-packages.yml']
   pull_request:
     paths: ['packaging/linux/**','scripts/build-linux-packages.sh','scripts/linux-aur.sh','scripts/sign-linux-repo.sh','scripts/package-*.sh','.github/workflows/linux-packages.yml']
-  schedule:
-    - cron: '41 22 * * *'
   workflow_dispatch:
+  # release.yml passes a version and the signing key. nightly.yml passes
+  # neither and gets the test packages, signed with a throwaway key.
   workflow_call:
     inputs:
       version:
-        required: true
         type: string
     secrets:
       NETSWITCH_RPM_KEY:
-        required: true
+        required: false
 
 permissions:
   contents: read

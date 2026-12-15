@@ -249,10 +249,31 @@ test('suites left to the nightly run on a merge exactly when they would on a pul
     assert.deepEqual(push, pr, `${file}: a merge to main runs it for the same files as a pull request`);
     for (const path of ['internal/**', 'cmd/**', 'go.mod', 'vendor/**']) assert.ok(!pr.includes(path), `${file}: a change to ${path}`);
     assert.match(text, /^ {2}push:\n(?: {4}#.*\n)* {4}branches: \[main\]$/m, file);
-    assert.match(text, /^ {2}schedule:\n {4}- cron: '41 22 \* \* \*'$/m, file);
   }
-  assert.equal(expected.ci.wintun, 'nightly');
-  assert.match(readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8'), /^ {2}schedule:\n {4}- cron: '41 22 \* \* \*'$/m);
+});
+
+// Each suite reads the calling run's event, so a night's schedule gives it the
+// full set the tests above expect of a 'schedule'.
+test('the nightly runs every suite, unless this commit already passed one', () => {
+  const read = file => readFileSync(new URL(`../workflows/${file}.yml`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const text = read('nightly'), [unchanged, ...calls] = text.split('\njobs:\n')[1].split(/\n(?= {2}[\w-]+:\n)/);
+  assert.match(text, /^on:\n {2}schedule:\n {4}- cron: '41 22 \* \* \*'\n(?: {2}#.*\n)* {2}workflow_dispatch:$/m);
+  const suites = ['ci', 'control', 'lifecycle', 'linux-acceptance', 'linux-packages', 'native-service-contracts'];
+  assert.deepEqual(calls.map(job => /^ {4}uses: \.\/\.github\/workflows\/([\w-]+)\.yml$/m.exec(job)?.[1]).sort(), suites);
+  for (const file of suites) {
+    assert.match(read(file), /^ {2}workflow_call:$/m, `${file} can be called`);
+    assert.doesNotMatch(read(file), /^ {2}schedule:$/m, `${file}: one schedule, in nightly.yml`);
+  }
+  assert.match(calls.find(job => job.includes('/ci.yml')), /^ {4}with:\n {6}regular_jobs: true$/m, 'a manual CI run needs it');
+  // Only a lookup that worked and found a green run skips the suites: not a
+  // failed lookup, nor a manual run, which doesn't look.
+  assert.match(unchanged, /^ {2}unchanged:\n(?:.*\n)* {4}if: github\.event_name == 'schedule'$/m);
+  for (const job of calls) {
+    assert.match(job, /^ {4}needs: unchanged$/m);
+    const gate = /^ {4}if: \$\{\{ (.*) \}\}$/m.exec(job)[1];
+    const runs = (passed, cancelled = false) => truthy(evaluate(gate, { needs: { unchanged: { outputs: { passed } } }, functions: { cancelled: () => cancelled } }));
+    assert.deepEqual([runs('false'), runs(''), runs('true'), runs('false', true)], [true, true, false, false], gate);
+  }
 });
 
 // A job's own text: readWorkflow refuses native-service-contracts.yml's
@@ -318,10 +339,6 @@ test('pull requests and merges test x64; the nightly and manual runs add ARM64',
       const all = runners(file, id, event);
       assert.ok(all.some(arm) && pr.every(runner => all.includes(runner)), `${file} ${id} on ${event}: ${all}`);
     }
-  }
-  // Every workflow that leaves arm64 to the nightly has one.
-  for (const file of new Set(jobs.map(([file]) => file))) {
-    assert.match(readFileSync(new URL(`../workflows/${file}.yml`, import.meta.url), 'utf8').replace(/\r\n/g, '\n'), /^ {2}schedule:\n {4}- cron: '41 22 \* \* \*'$/m, file);
   }
 });
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {IntegritySummary, ratioSpread, diagnosticBudget, nightRecord} from '../../scripts/wintun-integrity-summary.mjs';
+import {IntegritySummary, ratioSpread, diagnosticBudget, jobRecord} from '../../scripts/wintun-integrity-summary.mjs';
 
 const emit=(s,r)=>s.line(`WINTUN_RESULT ${JSON.stringify(r)}`);
 const samples=ratios=>ratios.map((ratio,pair)=>({status:'valid',value:100*ratio,pair,metric:'test'}));
@@ -50,11 +50,11 @@ test('exact 20% bound stays valid and an incomplete calibration cannot be averag
  assert.equal(s.result(0).verdict,'diagnostic_incomplete');assert.equal(s.result(0).exit,1);
  assert.equal(s.result(0).overhead,null,'no aggregate from an incomplete job');
 });
-test('unrelated failures are summarized without failing or crediting the job, and nightRecord keeps their lines',()=>{
+test('unrelated failures are summarized without failing or crediting the job, and jobRecord keeps their lines',()=>{
  const s=fixture({scenario:'full'});s.line('--- FAIL: TestWintunRecoveryAndCancellation (2s)');
  const failed=s.result(1);
  assert.equal(failed.verdict,'test_failed');assert.equal(failed.exit,0);assert.equal(failed.clean_exposure_connections,0);
- assert.deepEqual(nightRecord(failed,{arch:'X64',scenario:'full',shard:'5'}).detail,['--- FAIL: TestWintunRecoveryAndCancellation (2s)']);
+ assert.deepEqual(jobRecord(failed,{arch:'X64',scenario:'full',shard:'5'}).detail,['--- FAIL: TestWintunRecoveryAndCancellation (2s)']);
  const missing=fixture({scenario:'full',omitPhase:true});missing.line('--- FAIL: TestWintunPerformance');
  assert.equal(missing.result(1).verdict,'diagnostic_incomplete');assert.equal(missing.result(1).exit,1);
 });
@@ -127,7 +127,7 @@ test('a DLL fault quoted with its UDP client output, or gathered in performance_
  quoted.line(`    performance_windows_test.go:685: WINTUN_RESULT ${JSON.stringify({test:'performance_samples',diagnostic:true,metric:'udp_8_MBps',ours:[sample('ours')],dll:[sample('dll',cause)]})}`);
  const r=quoted.result(0);
  assert.equal(r.verdict,'no_corruption_observed');assert.equal(r.gate.passed,true);
- assert.equal(nightRecord(r,{arch:'ARM64',scenario:'full',shard:'6'}).own_payload_mismatches,0);
+ assert.equal(jobRecord(r,{arch:'ARM64',scenario:'full',shard:'6'}).own_payload_mismatches,0);
  // The same gathered record charges our own failed sample to us, and failure
  // text outside any sample stays ours.
  for(const record of [{test:'performance_samples',metric:'udp_8_MBps',ours:[sample('ours',cause)],dll:[sample('dll')]},
@@ -234,7 +234,7 @@ test('what the signed DLL delivers wrong, rejects or leaves unfinished is eviden
  emit(extra,{test:'tcp_integrity',verdict:'ok',phase:'performance-dll',repeat:'1',connection:{transfer:'TestWintunPerformance/performance-dll/dll/extra',payload_id:99999,host_expected_sha256:'a'.repeat(64),host_actual_sha256:'a'.repeat(64),coverage:{host_receive:{bytes:67108864}}}});
  assert.equal(extra.result(0).verdict,'diagnostic_incomplete');
 });
-test('the writer guard counters are summed over our own sessions and reach the night record',()=>{
+test('the writer guard counters are summed over our own sessions and reach the job record',()=>{
  const s=fixture({scenario:'full'});
  const base={test:'integrity_session',phase:'performance-dll',repeat:'1',process_id:9};
  for(const [id,mode,ignored,shifted,probes] of [['9-1','ours',1,10,0],['9-1','ours',3,25,1],['9-2','ours',2,5,0],['9-3','dll',50,50,50]])
@@ -242,18 +242,18 @@ test('the writer guard counters are summed over our own sessions and reach the n
  const r=s.result(0);
  assert.deepEqual(r.guard,{ignored_heads:5,shifted_entries:30,head_probes:1});
  assert.equal(r.verdict,'no_corruption_observed');
- assert.deepEqual(nightRecord(r,{arch:'ARM64',scenario:'full',shard:'3'}),{arch:'ARM64',scenario:'full',shard:'3',verdict:'no_corruption_observed',passed:true,own_rejections:0,recovery_failures:0,
+ assert.deepEqual(jobRecord(r,{arch:'ARM64',scenario:'full',shard:'3'}),{arch:'ARM64',scenario:'full',shard:'3',verdict:'no_corruption_observed',passed:true,own_rejections:0,recovery_failures:0,
   own_payload_mismatches:0,guard:{ignored_heads:5,shifted_entries:30,head_probes:1},reference_evidence:{payload_mismatch_incidents:0,ring_rejection_incidents:0,missing_transfers:0},clean_exposure_connections:r.clean_exposure_connections,
   overhead_ratios:{'receive/ours':[1,1,1],'receive/inprocess':[1,1,1]}});
 });
 // Nights 11-18, 11-20, 11-23 and 11-26 each failed on ARM64 isolated ingress
 // jobs' three-pair medians of about 0.79. Since 2026-11-27 such a job is only a
-// warning in the night (scripts/wintun-night.mjs), with no clean transfers.
-test('a job short on overhead earns no clean transfers and hands its ratios, per boundary, to the night',()=>{
+// warning in the verdict (scripts/wintun-verdict.mjs), with no clean transfers.
+test('a job short on overhead earns no clean transfers and hands its ratios, per boundary, to the verdict',()=>{
  const slow=fixture({scenario:'isolated',modeRatios:{ours:.79}}).result(0);
  assert.equal(slow.verdict,'diagnostic_invalid');assert.equal(slow.exit,0);
  assert.equal(slow.mode_results.ours.clean_exposure_connections,0);
- const record=nightRecord(slow,{arch:'ARM64',scenario:'isolated',shard:'14'});
+ const record=jobRecord(slow,{arch:'ARM64',scenario:'isolated',shard:'14'});
  assert.equal(record.passed,false);
  assert.deepEqual(record.overhead_ratios,{'receive/ours':[.79,.79,.79]},'ratios carry the boundary they measured');
  // A proof job measures every boundary and keeps them apart.

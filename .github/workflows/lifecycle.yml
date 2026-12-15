@@ -9,9 +9,8 @@ on:
     paths: ['tests/lifecycle/**', '.github/workflows/lifecycle.yml']
   pull_request:
     paths: ['tests/lifecycle/**', '.github/workflows/lifecycle.yml']
-  # Every runner, every night, whatever changed.
-  schedule:
-    - cron: '41 22 * * *'
+  # nightly.yml: every runner.
+  workflow_call:
   workflow_dispatch:
 
 permissions:

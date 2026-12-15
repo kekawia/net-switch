@@ -8,10 +8,13 @@ on:
   # The ci:full label is read on the PR's next push. Label changes don't start
   # a run: they would share the PR's concurrency group and cancel its run.
   pull_request:
-  # Every job at full strength every night (pull requests repeat less and use
-  # fewer runners), after the Wintun nightly's queue has drained.
-  schedule:
-    - cron: '41 22 * * *'
+  # nightly.yml: every job at full strength (pull requests repeat less and use
+  # fewer runners).
+  workflow_call:
+    inputs:
+      regular_jobs:
+        type: boolean
+        default: false
   # A manual run starts only the investigation below unless regular_jobs is set.
   workflow_dispatch:
     inputs:
@@ -69,7 +72,7 @@ permissions:
 # (its changed files choose its jobs) but never two at once: two merges in a
 # row used to take about 40 of the 20 shared runners' places and left pull
 # requests waiting. Nightly and ordinary manual runs get their own groups.
-# Integrity dispatches share the nightly's queue across branches/workflows,
+# Integrity dispatches share wintun-integrity.yml's queue across branches,
 # leaving at least half the pool.
 concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && inputs.wintun_integrity && 'wintun-integrity-hunts' || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || github.event_name == 'push' && 'ci-main' || format('ci-run-{0}', github.run_id) }}
@@ -956,7 +959,7 @@ jobs:
       # ETIMEDOUT (actions/upload-artifact#569), which on 11-23 left a passing
       # job without a verdict. One more try after a pause; if that fails too,
       # the job fails.
-      - name: Hand this job's verdict to the night job
+      - name: Hand over this job's verdict
         id: verdict
         if: always()
         timeout-minutes: 2

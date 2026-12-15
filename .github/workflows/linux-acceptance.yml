@@ -9,9 +9,8 @@ on:
   # The ci:full label is read on the PR's next push. Label changes don't start
   # a run: they would share the PR's concurrency group and cancel its run.
   pull_request:
-  # Every runner, every night, after the Wintun nightly's queue has drained.
-  schedule:
-    - cron: '41 22 * * *'
+  # nightly.yml: every runner.
+  workflow_call:
   workflow_dispatch:
     inputs:
       release_gate:

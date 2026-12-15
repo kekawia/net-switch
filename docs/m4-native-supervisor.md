@@ -520,8 +520,8 @@ within 28 seconds. Held TCP survival is never required; OS give-up is recorded
 only with socket evidence, and fresh-flow recovery remains mandatory.
 
 CI requires named PASS lines for the installed cases and all launcher/registrar
-proofs, including the normal and nightly full Wintun sequence. A skipped or
-absent test fails. The breakaway guard scans the whole tracked Go tree except
+proofs, including the normal and the integrity check's full Wintun sequence. A
+skipped or absent test fails. The breakaway guard scans the whole tracked Go tree except
 test files and generated dependencies, including numeric mask spellings.
 
 Local validation uses only pure tests and low-priority builds. Hosted timings,
