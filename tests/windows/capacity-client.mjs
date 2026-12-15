@@ -103,8 +103,12 @@ process.on('message', async ({ id, command, host, ports, count, localPort = 4500
       process.send({ id, result: { ...(failure ?? { code: 'OK', ms }), localPort } });
     } else if (command === 'verify') {
       let maxMs = 0;
-      for (let n = 0; n < sockets.length; n += 128) {
-        const times = await Promise.all(sockets.slice(n, n + 128).map((socket) => echo(socket, 0x72)));
+      // 32 at a time, like every other step of this case. The eight apps sweep
+      // at once and the engine's queue towards Windows takes 896 data packets,
+      // then drops for TCP to resend. 128 each made 1,024 replies, so a slow
+      // runner failed the case's zero-drop check; 256 replies and their ACKs fit.
+      for (let n = 0; n < sockets.length; n += 32) {
+        const times = await Promise.all(sockets.slice(n, n + 32).map((socket) => echo(socket, 0x72)));
         maxMs = Math.max(maxMs, ...times);
       }
       process.send({ id, result: { ...status(), checked: sockets.length, maxMs } });
