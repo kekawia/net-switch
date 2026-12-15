@@ -13,15 +13,15 @@ const runner = fileURLToPath(new URL('../../scripts/test-wintun-integrity.ps1', 
 const pwsh = process.platform === 'win32' ? 'pwsh.exe' : 'pwsh';
 const pwshTimeoutMs = 60000;
 
-test('manual and nightly investigations share a noncancelling queue; PR runs keep their own policy', () => {
-  const nightly=readFileSync(new URL('../workflows/wintun-nightly.yml', import.meta.url),'utf8');
+test('the integrity check and manual investigations share a noncancelling queue; PR runs keep their own policy', () => {
+  const integrity=readFileSync(new URL('../workflows/wintun-integrity.yml', import.meta.url),'utf8');
   const block=workflowText.split('\nconcurrency:\n')[1].split('\njobs:')[0];
   const expr=key=>new RegExp(`  ${key}: \\$\\{\\{ (.*) \\}\\}`).exec(block)[1];
   const ctx={github:{event_name:'workflow_dispatch',ref:'refs/heads/proof',run_id:123},inputs:{wintun_integrity:true},functions:{format:(s,...args)=>s.replace(/\{(\d+)\}/g,(_,i)=>args[Number(i)])}};
   assert.equal(evaluate(expr('group'),ctx),'wintun-integrity-hunts');
   assert.equal(evaluate(expr('queue'),ctx),'max');
   assert.equal(evaluate(expr('cancel-in-progress'),ctx),false);
-  assert.match(nightly,/group: wintun-integrity-hunts\s+queue: max\s+cancel-in-progress: false/);
+  assert.match(integrity,/group: wintun-integrity-hunts\s+queue: max\s+cancel-in-progress: false/);
   ctx.github.event_name='pull_request';
   assert.equal(evaluate(expr('queue'),ctx),'single');
   assert.equal(evaluate(expr('cancel-in-progress'),ctx),true);
@@ -38,8 +38,8 @@ test('manual and nightly investigations share a noncancelling queue; PR runs kee
   ctx.github.event_name='schedule';
   assert.equal(evaluate(expr('group'),ctx),'ci-run-123');
   assert.equal(evaluate(expr('queue'),ctx),'single');
-  assert.match(nightly,/if: github\.repository_id == '1418987447'/);
-  assert.doesNotMatch(nightly,/github\.repository ==/);
+  assert.match(integrity,/if: github\.repository_id == '1418987447'/);
+  assert.doesNotMatch(integrity,/github\.repository ==/);
 });
 
 test('investigations leave time to report incomplete and scripts run in normal PR CI',()=>{
@@ -52,13 +52,18 @@ test('investigations leave time to report incomplete and scripts run in normal P
   assert.equal(pwsh,process.platform==='win32'?'pwsh.exe':'pwsh');
 });
 
-test('nightly uses the qualified sequence with one shared cap and no ordinary CI jobs', () => {
-  const text = readFileSync(new URL('../workflows/wintun-nightly.yml', import.meta.url), 'utf8');
-  const nightly = readWorkflow(text);
-  // The matrix, and the one job that reads its verdicts (the release gate).
-  assert.deepEqual([...nightly.jobs.keys()], ['wintun-integrity', 'night']);
-  assert.match(text, /  night:\n(?:    #.*\n)*    needs: wintun-integrity\n    if: \$\{\{ always\(\) && !inputs\.rejection_capture /);
-  assert.match(text, /cron: '17 3 \* \* \*'/);
+test('the integrity check uses the qualified sequence with one shared cap and no ordinary CI jobs', () => {
+  const text = readFileSync(new URL('../workflows/wintun-integrity.yml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const integrity = readWorkflow(text);
+  // The matrix, and the one job that reads its verdicts.
+  assert.deepEqual([...integrity.jobs.keys()], ['wintun-integrity', 'verdict']);
+  assert.match(text, /  verdict:\n(?:    #.*\n)*    needs: wintun-integrity\n    if: \$\{\{ always\(\) && !inputs\.rejection_capture /);
+  // Only a merge that changes what it tests starts it, or a person.
+  const triggers = text.split('\non:\n')[1].split('\npermissions:')[0];
+  assert.deepEqual([...triggers.matchAll(/^ {2}(\w+):/gm)].map(match => match[1]), ['push', 'workflow_dispatch']);
+  assert.match(triggers, /^ {2}push:\n {4}branches: \[main\]\n {4}paths:\n/);
+  assert.deepEqual([...triggers.matchAll(/^ {6}- '(.*)'$/gm)].map(match => match[1]),
+    ['internal/wintun/**', '!internal/wintun/README.md', 'scripts/*wintun*', 'packaging/versions.json', '.github/workflows/wintun-integrity.yml']);
   assert.match(text, /max-parallel: \$\{\{ inputs.rejection_capture && 2 \|\| 10 \}\}/);
   const matrix={};
   for (const field of ['scenario','runner','shard']) {
@@ -71,9 +76,9 @@ test('nightly uses the qualified sequence with one shared cap and no ordinary CI
   assert.match(text,/go test -tags=wintun_integrity -c/);
   assert.match(text, /INTEGRITY_REPEATS: '2'/);
   assert.match(text, /NETSWITCH_WINTUN_INTEGRITY_BOUNDARY: rotate/);
-  assert.deepEqual(nightly.jobs.get('wintun-integrity').steps, readWorkflow(workflowText).jobs.get('wintun-integrity').steps);
-  for (const job of nightly.jobs.values()) assertOneUploadRetry(job);
-  assert.equal(text.match(/continue-on-error/g).length, 2, 'the verdict and the night record, nothing else');
+  assert.deepEqual(integrity.jobs.get('wintun-integrity').steps, readWorkflow(workflowText).jobs.get('wintun-integrity').steps);
+  for (const job of integrity.jobs.values()) assertOneUploadRetry(job);
+  assert.equal(text.match(/continue-on-error/g).length, 1, "a job's verdict, nothing else");
 });
 
 // The artifact client gives up at once on a network error such as ETIMEDOUT

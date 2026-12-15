@@ -6,10 +6,8 @@ on:
   # The ci:full label is read on the PR's next push. Label changes don't start
   # a run: they would share the PR's concurrency group and cancel its run.
   pull_request:
-  # Every night too, with the other nightly suites: it tests arm64, which pull
-  # requests leave out.
-  schedule:
-    - cron: '41 22 * * *'
+  # nightly.yml: it adds arm64, which pull requests leave out.
+  workflow_call:
   workflow_dispatch:
 
 permissions:

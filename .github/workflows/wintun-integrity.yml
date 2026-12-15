@@ -1,24 +1,33 @@
-name: Nightly TCP integrity
+name: Wintun integrity
 
+# 72 jobs, over two hours: it runs on a merge that changes our packet session,
+# its test tools, or the pinned driver and Go they are built with. Until
+# 2026-12-15 it ran every night, and none of its 35 recorded nights found a
+# fault in our own engine. Run it by hand on a branch before a risky merge.
 on:
-  schedule:
-    - cron: '17 3 * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'internal/wintun/**'
+      - '!internal/wintun/README.md'
+      - 'scripts/*wintun*'
+      - 'packaging/versions.json'
+      - '.github/workflows/wintun-integrity.yml'
   workflow_dispatch:
     inputs:
       rejection_capture:
-        description: 'Two ARM64 full-sequence jobs only (no full nightly matrix)'
+        description: 'Two ARM64 full-sequence jobs only (not the full matrix)'
         type: boolean
         default: false
 
 permissions:
   contents: read
 
-# The release gate (internal/wintun/README.md, "Release gate"): every job
-# judges our own session and writes its verdict as an artifact; the night job
-# at the end reads them all, fails only on a finding in our own engine, and
-# reports how many of the last 14 nights the release would accept.
+# internal/wintun/README.md, "The integrity check": every job judges our own
+# session and writes its verdict as an artifact; the verdict job at the end
+# reads them all and fails only on a finding in our own engine.
 
-# One shared matrix; do not overlap two nightly/manual invocations of it.
+# One shared matrix; do not overlap two runs of it.
 concurrency:
   group: wintun-integrity-hunts
   queue: max
@@ -27,8 +36,8 @@ concurrency:
 jobs:
   wintun-integrity:
     # Run only in this repository, not in forks. Match the numeric repository
-    # id, which survives renames: a name match silently skipped every nightly
-    # hunt after the owner account was renamed.
+    # id, which survives renames: a name match silently skipped every run
+    # after the owner account was renamed.
     if: github.repository_id == '1418987447'
     name: TCP integrity / ${{ matrix.runner }} / ${{ matrix.scenario }} / ${{ matrix.shard }}
     runs-on: ${{ matrix.runner }}
@@ -125,7 +134,7 @@ jobs:
       # ETIMEDOUT (actions/upload-artifact#569), which on 11-23 left a passing
       # job without a verdict. One more try after a pause; if that fails too,
       # the job fails.
-      - name: Hand this job's verdict to the night job
+      - name: Hand over this job's verdict
         id: verdict
         if: always()
         timeout-minutes: 2
@@ -158,12 +167,12 @@ jobs:
           path: bin/wintun-*-cpu.pprof
           retention-days: 14
 
-  night:
-    # The whole matrix is the night. A job that left no verdict fails it. The
-    # small rejection capture is an investigation and has no night.
+  verdict:
+    # Over the whole matrix. The small rejection capture is an investigation
+    # and has none.
     needs: wintun-integrity
     if: ${{ always() && !inputs.rejection_capture && github.repository_id == '1418987447' }}
-    name: Night verdict
+    name: Verdict
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -179,36 +188,10 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Check the night's own rules
-        run: node --test .github/ci/wintun-night.test.mjs
+      - name: Check the verdict's own rules
+        run: node --test .github/ci/wintun-verdict.test.mjs
       - name: Collect every job's verdict
         # No verdict at all leaves the folder empty, which the next step fails.
-        run: gh run download "$GITHUB_RUN_ID" --pattern 'wintun-integrity-result-*' --dir night/results || mkdir -p night/results
-      - name: Judge the night against the gate and earlier nights
-        run: node scripts/wintun-night.mjs night/results night/wintun-night.json
-      # Later nights read this record; a night without one ends the streak.
-      # Same one retry as the verdicts above.
-      - name: Keep the night's record for the nights after it
-        id: record
-        if: always()
-        timeout-minutes: 2
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wintun-night
-          path: night/wintun-night.json
-          if-no-files-found: ignore
-          retention-days: 90
-      - name: Wait before keeping the record again
-        if: always() && steps.record.outcome == 'failure'
-        run: sleep 30
-      - name: Keep the record again after a network failure
-        if: always() && steps.record.outcome == 'failure'
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wintun-night
-          path: night/wintun-night.json
-          if-no-files-found: ignore
-          retention-days: 90
-          overwrite: true
+        run: gh run download "$GITHUB_RUN_ID" --pattern 'wintun-integrity-result-*' --dir results || mkdir -p results
+      - name: Judge the run
+        run: node scripts/wintun-verdict.mjs results

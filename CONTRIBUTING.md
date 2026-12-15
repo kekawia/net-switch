@@ -80,11 +80,11 @@ toolchains, and `./...` would walk into them. Modules come from `vendor/`.
 Some tests need what an everyday PC can't give: administrator rights, a
 second internet line, or a throwaway machine. Those skip and say why. GitHub's
 Windows and Linux runners run them. A pull request, and its merge to `main`,
-run a lighter set chosen from the files they change. The full set runs every
-night on `main`, and by hand from each workflow's Run workflow button (for CI,
-tick "Run every regular CI job"): tag a release only on a commit the full set
-passed. Before a tag, also run "Installed performance" by hand on that commit,
-on both architectures. A
+run a lighter set chosen from the files they change. The full set is the
+"Nightly" workflow: it runs on a night when `main` has a commit no earlier
+nightly passed, and by hand on any branch from its Run workflow button. Tag a
+release only on a commit the full set passed. Before a tag, also run "Installed
+performance" by hand on that commit, on both architectures. A
 pull request tests on x64 only and checks that every Go tree still vets and
 builds for ARM64. The Wintun session suite and the OS port limit case of
 Windows acceptance run only in the full set; the service lifecycle, native
@@ -92,6 +92,11 @@ service and Linux package suites run on a pull request or merge only when it
 changes their own tests or workflow. A pull request starts from the Go code
 `main` last compiled and the Ubuntu packages it downloaded, so it rebuilds only
 what changed; every test still runs.
+
+"Wintun integrity" checks every byte through our packet session for over two
+hours. It runs on a merge that changes `internal/wintun`, its test tools or the
+pinned driver and Go, and by hand; start it by hand on your branch before
+merging a risky change there.
 
 `npm test` runs the tests of the 0.3 reference. To compare its logic with the
 Go code:
@@ -135,9 +140,7 @@ publish unless all of these hold:
 
 - the changelog section exists;
 - every Linux acceptance gate is written;
-- the production update root is in place;
-- the last 14 scheduled Windows integrity nights have no finding in Net
-  Switch's own engine.
+- the production update root is in place.
 
 It then builds the installers and Linux packages, signs each update manifest
 with the release key, and checks it against the root built into the app

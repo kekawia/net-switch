@@ -64,42 +64,43 @@ the maximum counter per session, rather than counting warnings or repeated
 snapshots. The signed DLL's `ERROR_INVALID_DATA` is framing evidence, never a
 delivered-byte mismatch.
 
-The nightly's normal `wintun_integrity` build includes this failure-path capture;
-it does not need `wintun_boundaries`. A manual `rejection_capture=true` dispatch
-runs two full-sequence ARM64 jobs with concurrency capped at two. The scheduled
-matrix is unchanged. Only dispatch this small capture after the PR checks pass;
-it is an investigation, not a replacement for the release integrity gate.
+The integrity check's normal `wintun_integrity` build includes this failure-path
+capture; it does not need `wintun_boundaries`. A manual `rejection_capture=true`
+dispatch runs two full-sequence ARM64 jobs with concurrency capped at two. Only
+dispatch this small capture after the PR checks pass; it is an investigation,
+not a replacement for the full check.
 
-### Release gate
+### The integrity check
 
-The owner approved this gate on 2026-11-10, after choosing to harden our own
+`wintun-integrity.yml` runs on a merge to `main` that changes this package, its
+test tools, or the pinned driver and Go, and by hand on any branch. Run it by
+hand before merging a risky change here.
+
+The owner approved its rules on 2026-11-10, after choosing to harden our own
 session over shipping a self-signed driver. The signed 0.14.1 driver has
-defects no signed build fixes, so the gate judges what our session makes of
+defects no signed build fixes, so the check judges what our session makes of
 them, and treats the official library as a reference.
 
-On 2026-11-27 the owner replaced "14 passing nights in a row" with the rule
-below. Of the 17 recorded nights from 11-11 to 11-27, 9 failed and the longest
-run of passing nights was 2, yet every failure was the tests' own: overhead
-noise, a handle race in a test, lost uploads, DLL faults charged to us. Our own
-engine delivered no wrong byte and failed no recovery on any of them.
+Until 2026-12-15 it ran every night and a release needed the last 14 nights
+without a finding. The owner dropped both: in the 35 recorded nights our own
+engine delivered no wrong byte and failed no recovery, and most of those nights
+tested code that had not changed. The nights that failed did so on the tests
+themselves: overhead noise, a handle race in a test, lost uploads, DLL faults
+charged to us.
 
-A night has a finding when, in our own session mode on x64 or ARM64:
+A run has a finding when, in our own session mode on x64 or ARM64:
 
 1. a delivered byte differs from what was sent, for TCP or UDP;
 2. a ring rejection is not followed by a successful recovery;
-3. rejections number more than ten times the trailing median (a regression).
+3. rejections number more than 400, ten times the usual (a regression).
 
-What a night could not show is a warning, printed and never the verdict: a job
+What a run could not show is a warning, printed and never the verdict: a job
 that did not report or reported twice, a test that failed or did not finish
 (including a transfer of ours that did not finish, which looks the same as a
-harness that broke), and instrumentation too slow to qualify. A night without
+harness that broke), and instrumentation too slow to qualify. A run without
 one clean transfer shows nothing and does not pass.
 
-The release reads the last 14 scheduled nights on `main`
-(`tests/m6/night-gate.mjs`). Each must have left a record without a finding
-and with clean transfers. Older records are judged by their totals.
-
-How the nightly applies it:
+How the check applies them:
 
 - Each job's summary (`scripts/wintun-integrity-summary.mjs`) fails on a
   delivered mismatch in `ours` or `inprocess`, on a session whose
@@ -121,28 +122,25 @@ How the nightly applies it:
   logged in gathered samples and at teardown.
 - `TestWintunPerformance` leaves a pair out of its ratio when the DLL sample
   failed that way, and needs nine valid pairs of twelve for a ratio. The
-  instrumented nightly run has no ratio to defend and only asks that every
-  sample of ours ran.
+  instrumented run has no ratio to defend and only asks that every sample of
+  ours ran.
 - An isolated or full job measures one boundary, so its overhead median for a
   mode rests on three pairs, which a shared hosted runner's speed swings move
   by 10-20% on their own. Boundaries also cost differently: ARM64 isolated
   ingress pooled at 0.84, 0.86, 0.80 and 0.86 over nine pairs on 11-23 to
   11-26, against 0.87-1.0 for the other boundaries. A job under the 0.80 bound
-  earns no clean transfers and is a warning; the `Night verdict` prints the
+  earns no clean transfers and is a warning; the `Verdict` job prints the
   pooled medians per runner, scenario, boundary and mode, never pooling
   boundaries together, so a slowdown at one boundary shows.
-- Each job uploads its verdict; the `Night verdict` job
-  (`scripts/wintun-night.mjs`) fails on a finding or a night without clean
+- Each job uploads its verdict; the `Verdict` job
+  (`scripts/wintun-verdict.mjs`) fails on a finding or a run without clean
   transfers. The artifact client gives up at once on a network error
-  (`ETIMEDOUT`, actions/upload-artifact#569), so the verdict and the night's
-  own record are each uploaded once more after 30 seconds; a second failure
-  fails the job. Rule 3 starts once seven earlier nights have a record: it
-  compares the night's rejections in our own session with ten times the median
-  of the last fourteen recorded nights, with a floor of ten. The night prints
-  how many of the last 14 recorded nights the release would accept. Only
-  scheduled nights count.
+  (`ETIMEDOUT`, actions/upload-artifact#569), so a job's verdict is uploaded
+  once more after 30 seconds; a second failure fails the job. Rule 3 counts
+  the rejections in our own session over all 72 jobs. The 35 recorded nights
+  had 11 to 118 of them, median 39.
 - The writer guard's counters travel with it: `IgnoredHeads` is the number of
-  late `Receive.Head` stores the driver made that night and our writer refused.
+  late `Receive.Head` stores the driver made in that run and our writer refused.
 
 ### Receive.Head race in 0.14.1
 
@@ -225,7 +223,7 @@ empty, so the stale value only made it look fuller and no stream was damaged.
 That is the driver's own late store. The same harness runs against the model
 in `TestRingReceiveHeadReplay`, and `TestRingReceiveHeadAccountFollowsTheRing`
 checks that its account of the ring never drifts on healthy traffic. Neither
-hosted test is part of the nightly integrity sequence.
+hosted test is part of the integrity sequence.
 
 ## Registration owner
 
@@ -494,16 +492,15 @@ of this separate guard are reported as `capture_invalid` within a nonfatal
 The only capture bypass is a fixture field set by this hosted proof's baseline;
 normal CI has no environment switch that can silently disable the comparison.
 
-`wintun-nightly.yml` runs at 03:17 UTC once merged into the default branch.
-Eighteen shards per architecture/scenario, two cycles each, produce 72 jobs
-under one `max-parallel: 10` cap. Each boundary gets three shards per variant.
-Observed job durations predict roughly 2.5–3 hours with available runner slots;
-queue contention can extend this. Nightly and manual integrity dispatches share
-the workflow-level `wintun-integrity-hunts` group with `queue: max` and no
-cancellation. Only one diagnostic matrix runs at a time across either entry
+In `wintun-integrity.yml`, eighteen shards per architecture/scenario, two cycles
+each, produce 72 jobs under one `max-parallel: 10` cap. Each boundary gets three
+shards per variant. A run takes about 2 hours 20 minutes with available runner
+slots; queue contention can extend this. It shares the workflow-level
+`wintun-integrity-hunts` group with the manual integrity dispatches of `ci.yml`,
+with `queue: max` and no cancellation. Only one diagnostic matrix runs at a time across either entry
 point, so at most ten diagnostic runners are active. GitHub queues up to 100
 pending workflows; submissions beyond that provider limit can be rejected.
-The scheduled job runs only in `kekawia/net-switch`, not automatically in forks.
+It runs only in `kekawia/net-switch`, not in forks.
 
 The owner chose independent qualification **per implementation**: DLL, ours,
 and (in full jobs) inprocess each need a median paired diagnostic/clean ratio
