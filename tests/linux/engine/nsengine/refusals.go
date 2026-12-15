@@ -27,8 +27,8 @@ var refusals = map[string]engine.RefusalCode{
 	"notLine requires an app":                                        engine.RefusedSelector,
 	"outside connections are handled by Control":                     engine.RefusedSelector,
 	"shared apps reconnect only outside connections through Control": engine.RefusedSelector,
-	flows.ErrBudget.Error():  engine.RefusedCapacity,
-	flows.ErrStopped.Error(): engine.RefusedNotRunning,
+	flows.ErrBudget.Error():                                          engine.RefusedCapacity,
+	flows.ErrStopped.Error():                                         engine.RefusedNotRunning,
 }
 
 // classify turns an engine error into a refusal when the protocol defines

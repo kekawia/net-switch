@@ -6,6 +6,35 @@ change behavior.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-15
+
+To update, use **Update now** in Net Switch, or download the installer below
+and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
+
+- **A new look.** The window and the tray panel are redrawn: one card per
+  line with its speed and ping, one row per app, larger text, and small
+  movements that show what a click changed. If Windows' **Animation effects**
+  are off, nothing slides.
+- **Dark, light or like Windows.** Choose in **Settings → Theme**. The tray
+  panel follows it.
+- **Picking a line moves the app at once.** Net Switch closes the app's
+  connections on other lines, so the app opens them again on its new line.
+  There's no **Reconnect** to press anymore. A running download may start
+  again, and a call drops for a moment, so pick the line first.
+- **Cut an app off from the internet** with the button at the end of its row.
+  Press it again to turn the app's internet back on. It works while routing
+  is on, and the app can still reach your own network, like a printer.
+- **Type an exact share.** When you combine lines with **Manual**, click a
+  percentage and type it, or drag the slider.
+- **Small fixes.** Net Switch's taskbar button shows its logo. Hover texts in
+  the tray panel appear, and its clicks no longer get lost. A window opened
+  from the tray takes the keyboard. One slow check no longer leaves a wrong
+  ping on a busy line.
+
+The installers still aren't code-signed (see the
+[code signing policy](README.md#code-signing-policy)), so Windows SmartScreen
+may warn you: choose **More info**, then **Run anyway**.
+
 ## [1.0.2] - 2026-12-12
 
 To update, use **Update now** in Net Switch, or download the installer below

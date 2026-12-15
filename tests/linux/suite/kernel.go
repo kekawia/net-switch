@@ -662,7 +662,11 @@ func netemLine(e *Env) {
 		e.RunJSON(Run{App: "bravo", Args: args, Timeout: 2 * time.Minute}, &r)
 		e.T.Check(r.OK, "bravo 1 MiB %s over the lossy line arrives intact (%d bytes in %.0f ms, %s)", map[bool]string{false: "download", true: "upload"}[upload], r.Bytes, r.MS, r.Err)
 	}
-	tcp := e.TCP("bravo", AsUser, "--to", To(topo.Server4, wire.PortWhoami), "--count", "20", "--concurrency", "4", "--timeout", "15000")
+	// The server speaks first, so a lost last step of the handshake is repaired
+	// only when its kernel repeats its SYN-ACK: after 1, 3, 7, 15 and 31 s.
+	// About 1 connection in 6,000 needs more than 15 s here, and the waits are
+	// the same without the engine. One that really hangs still fails at 60.
+	tcp := e.TCP("bravo", AsUser, "--to", To(topo.Server4, wire.PortWhoami), "--count", "20", "--concurrency", "4", "--timeout", "60000")
 	e.T.Check(tcp.OK == 20 && Lines(tcp.Seen)["b"] == 20, "bravo's 20 connections over the lossy line all succeed on b (lines %s, errors %v, p95 %.0f ms)", Describe(Lines(tcp.Seen)), tcp.Errors, tcp.Total.P95)
 	u := e.UDP("bravo", AsUser, "--to", To(topo.Server4, wire.PortUDPEcho), "--count", "40", "--wait", "2000")
 	lines := Lines(u.Seen)
