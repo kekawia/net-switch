@@ -87,6 +87,7 @@ type lane struct {
 	generation    uint64
 	target        *string
 	delay         *float64
+	pingedAt      int64 // when a quick check last set delay; 0 if a full one did
 	probeAt       *int64
 	routeReadAt   *int64
 	routeSequence uint64

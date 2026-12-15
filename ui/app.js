@@ -2163,8 +2163,10 @@ function sortApps(apps) {
 }
 
 // While the pointer is over the list or the keyboard is in it, the rows hold
-// their places, so a row never moves under the mouse; new apps join at the
-// bottom meanwhile.
+// their places, so a row never moves under the mouse and a second click on the
+// cut-off button undoes the first; new apps join at the bottom meanwhile. A
+// clicked button keeps the focus after the pointer leaves, so only a focus the
+// keyboard put there, in the window in front, counts.
 let pointerInList = false;
 
 function startListHold() {
@@ -2181,13 +2183,8 @@ function renderApps() {
   const byKey = new Map(apps.map((app) => [app.key, app]));
   const now = Date.now();
   const unseen = apps.filter((app) => !order.includes(app.key));
-  // An app just cut off or turned back on moves at once.
-  const cutChanged = apps.some((app) => {
-    const row = rows.get(app.key);
-    return row && row.node.hasAttribute('data-blocked') !== Boolean(app.blocked);
-  });
-  const held = pointerInList || els.apps.contains(document.activeElement);
-  if (cutChanged || (!held && (unseen.length > 0 || now - lastSortAt > RESORT_MS))) {
+  const held = pointerInList || (document.hasFocus() && els.apps.querySelector(':focus-visible') !== null);
+  if (!held && (unseen.length > 0 || now - lastSortAt > RESORT_MS)) {
     order = sortApps(apps).map((app) => app.key);
     lastSortAt = now;
   } else if (unseen.length > 0) {

@@ -1744,12 +1744,24 @@ body[data-stale] .notices {
   width: 36px;
 }
 
+/* Every row's list is equally wide: the room right of the name makes up for
+   the mark left of it, which is a dot, a wider bar or nothing. */
 .choice .pick select {
   height: 26px;
+  padding-right: 37px;
   border: 0;
   border-radius: 7px;
   background: var(--chosen);
   box-shadow: var(--chosen-shadow);
+  font-weight: 600;
+}
+
+.choice .pick[data-look='shared'] select {
+  padding-right: 32px;
+}
+
+.choice .pick[data-look='plain'] select {
+  padding-right: 53px;
 }
 
 /* ------------------------------------------------------------ tooltip */

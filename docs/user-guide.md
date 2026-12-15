@@ -146,10 +146,10 @@ together.
 
 The last button in an app's row cuts its internet access. Net Switch closes
 its connections and refuses new ones, its places included. The row then says
-**Blocked** and moves to the bottom of the list. Pick a line or **Shared**, or
-press the button again, to turn its internet back on. Net Switch remembers the
-choice until you change it. **Add an app** has the same button, for an app
-that isn't running.
+**Blocked**, and moves to the bottom of the list once your mouse leaves the
+list. Pick a line or **Shared**, or press the button again, to turn its
+internet back on. Net Switch remembers the choice until you change it. **Add an
+app** has the same button, for an app that isn't running.
 
 This works while routing is on: with routing off, the app uses Windows' normal
 connection like every other app. It covers the internet, not your own network,

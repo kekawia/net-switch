@@ -94,28 +94,58 @@ func TestTestingEligibilityAndMissingRouteProbeFrequency(t *testing.T) {
 	}
 }
 
-func TestRealTrafficKeepsLastMeasuredPing(t *testing.T) {
+// A busy line's traffic stands in for its checks. Its ping still gets a new
+// quick reading every minute, and at the next check after a full one set it.
+func TestBusyLineRefreshesItsPing(t *testing.T) {
 	c, e, clock, _ := testCore(t, map[string]any{"lines": testLines()})
 	c.sampleLinesLocked(e.Snapshot())
 	if err := c.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	c.lanes["a1"].delay = ptr(37.0)
-	c.lanes["a1"].probeAt = nil
-	flows := []engine.Connection{}
-	for _, host := range []string{"one.example", "two.example"} {
-		flows = append(flows, engine.Connection{Connection: apps.Connection{Chains: []string{"line-a1"}, Download: 1, Start: clock.Now().Format(time.RFC3339Nano)}, Host: host})
-	}
+	lane := c.lanes["a1"]
+	probes := 0
+	answer := engine.ProbeResult{Outcome: engine.LineFailed}
 	e.probe = func(r engine.ProbeRequest) engine.ProbeResult {
-		if r.Line == "a1" {
-			t.Error("busy line sent a probe")
+		if r.Line != "a1" {
+			return engine.ProbeResult{Outcome: engine.Unavailable}
 		}
-		return engine.ProbeResult{Outcome: engine.Unavailable}
+		if !r.Quick {
+			t.Error("a busy line sent a full check")
+		}
+		probes++
+		return answer
 	}
-	c.scheduleProbes(context.Background(), flows)
-	if delay := c.lanes["a1"].delay; delay == nil || *delay != 37 {
-		t.Fatal("real traffic cleared the ping")
+	round := func(after time.Duration, wantProbes int, wantPing float64) {
+		t.Helper()
+		clock.advance(after.Milliseconds())
+		flows := []engine.Connection{}
+		for _, host := range []string{"one.example", "two.example"} {
+			flows = append(flows, engine.Connection{Connection: apps.Connection{Chains: []string{"line-a1"}, Download: 1, Start: clock.Now().Format(time.RFC3339Nano)}, Host: host})
+		}
+		probes = 0
+		c.scheduleProbes(context.Background(), flows)
+		if probes != wantProbes {
+			t.Fatalf("sent %d checks, want %d", probes, wantProbes)
+		}
+		if lane.delay == nil || *lane.delay != wantPing {
+			t.Fatalf("ping %v, want %v", lane.delay, wantPing)
+		}
+		if lane.health.Up == nil || !*lane.health.Up || lane.health.ProbeFails != 0 {
+			t.Fatal("a ping reading changed the line's health")
+		}
 	}
+
+	// A full check took 8 s: its reading goes at the next check that answers.
+	lane.delay, lane.pingedAt, lane.probeAt = ptr(7993.0), 0, nil
+	round(0, 1, 7993)
+	answer = engine.ProbeResult{Outcome: engine.OK, Delay: ptr(42.0)}
+	round(15*time.Second, 1, 42)
+	// A quick reading stays for a minute.
+	answer.Delay = ptr(45.0)
+	for range 3 {
+		round(15*time.Second, 0, 42)
+	}
+	round(15*time.Second, 1, 45)
 }
 
 func TestReconnectOnlyExcludesUnknownAndWindowsServices(t *testing.T) {
