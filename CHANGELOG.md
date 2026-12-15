@@ -29,7 +29,8 @@ and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
 - **Small fixes.** Net Switch's taskbar button shows its logo. Hover texts in
   the tray panel appear, and its clicks no longer get lost. A window opened
   from the tray takes the keyboard. One slow check no longer leaves a wrong
-  ping on a busy line.
+  ping on a busy line. On some networks the window stayed empty for about 20
+  seconds; it opens right away now.
 
 The installers still aren't code-signed (see the
 [code signing policy](README.md#code-signing-policy)), so Windows SmartScreen
