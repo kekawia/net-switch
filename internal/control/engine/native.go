@@ -29,6 +29,14 @@ func pinIdentity(value string, rules apppath.Rules) (string, bool) {
 	return apppath.Normalize(value, rules), true
 }
 
+// AppIdentity is the engine identity of an app saved by its path or
+// identity, as a pin to it binds; false when it names no app the engine can
+// tell apart.
+func AppIdentity(value string, rules apppath.Rules) (string, bool) {
+	id, ok := pinIdentity(value, rules)
+	return id, ok && id != "" && len(id) <= 512
+}
+
 // nativePlaces keys places by the engine identity a pin to the same path
 // would get. Control checks places as they are added; what reaches here is
 // filtered again so a damaged settings file costs its bad places, never the
@@ -142,6 +150,13 @@ func NativeRevision(r Revision, rules apppath.Rules) (policy.Revision, error) {
 		}
 	}
 	config.Places = nativePlaces(p.Places, known, rules)
+	cut := map[string]bool{}
+	for _, path := range p.BlockedApps {
+		if id, ok := AppIdentity(path, rules); ok && !cut[id] {
+			cut[id] = true
+			config.BlockedApps = append(config.BlockedApps, id)
+		}
+	}
 	blocked := map[string]bool{}
 	for _, id := range p.Blocked {
 		if known[id] && !blocked[id] {

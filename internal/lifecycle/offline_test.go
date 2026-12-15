@@ -68,15 +68,18 @@ func TestServiceAssetsDoNotPutCredentialsInURLs(t *testing.T) {
 	if !strings.Contains(result, "credentials: 'omit'") {
 		t.Fatal("browser still sends ambient credentials")
 	}
-	if !strings.Contains(string(source), "&token=") {
-		t.Fatal("test did not exercise legacy icon source")
+	if !strings.Contains(string(source), "location.hash.slice(1)") {
+		t.Fatal("test did not exercise the address handoff")
 	}
 	for _, want := range []string{
 		"function pinTarget(app) {\n  return app.identity ?? app.path;\n}",
 		"api('/api/app-line', { path: pinTarget(app), line })",
-		"api('/api/app-line', { path: appTarget, line: line.id })",
+		"api('/api/app-line', { path: pinTarget(app), block })",
+		"api('/api/app-line', { path: appTarget, ...change })",
+		"const appTarget = app.identity ?? app.path;",
 		"item.identity === path || item.key === path",
-		"map((app) => [app.key, app.line])",
+		"map((app) => [app.key, app.identity ?? null, app.line, Boolean(app.blocked)])",
+		"headers: { 'X-Token': token }",
 		"Saved data use was damaged and reset.",
 		"Can\u2019t save data use right now.",
 		"netswitch-session",
@@ -197,7 +200,25 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const appCode = fs.readFileSync(0, 'utf8');
 
-class Node {}
+// What a real window gives every element that the title bar uses.
+class Node {
+  getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; }
+  toggleAttribute(k, on) { if (on) this.setAttribute(k, ''); else this.removeAttribute(k); }
+}
+// A node is in one list at a time, and remove() takes it out, as in a page.
+function leave(node) {
+  const list = node.parentNode?.children;
+  const at = list ? list.indexOf(node) : -1;
+  if (at >= 0) list.splice(at, 1);
+  node.parentNode = null;
+}
+function adopt(parent, node) {
+  if (node && typeof node === 'object') {
+    leave(node);
+    node.parentNode = parent;
+  }
+  return node;
+}
 function matchesSimple(el, sel) {
   if (!el || !el.attributes) return false;
   const parts = sel.split(/\s+/).filter(Boolean);
@@ -235,7 +256,14 @@ function makeElement(tag) {
     dataset,
     attributes: attrs,
     children,
-    style: {},
+    style: (() => {
+      const props = {};
+      return { setProperty(k, v) { props[k] = String(v); }, getPropertyValue(k) { return props[k] ?? ''; }, removeProperty(k) { delete props[k]; } };
+    })(),
+    show() { el.open = true; },
+    select() {},
+    matches() { return false; },
+    isConnected: true,
     className: '',
     hidden: false,
     disabled: false,
@@ -272,8 +300,7 @@ function makeElement(tag) {
       for (const fn of listeners.get(type) ?? []) fn(ev);
     },
     insertBefore(node, ref) {
-      const idx = children.indexOf(node);
-      if (idx >= 0) children.splice(idx, 1);
+      adopt(el, node);
       if (!ref) { children.push(node); return node; }
       const refIdx = children.indexOf(ref);
       if (refIdx >= 0) children.splice(refIdx, 0, node);
@@ -281,11 +308,11 @@ function makeElement(tag) {
       return node;
     },
     append(...items) {
-      for (const item of items) children.push(item);
+      for (const item of items) children.push(adopt(el, item));
     },
-    appendChild(child) { children.push(child); return child; },
-    replaceChildren(...items) { children.splice(0, children.length, ...items); },
-    remove() {},
+    appendChild(child) { children.push(adopt(el, child)); return child; },
+    replaceChildren(...items) { children.splice(0, children.length, ...items.map((item) => adopt(el, item))); },
+    remove() { leave(el); },
     focus() {},
     contains() { return false; },
     closest() { return null; },
@@ -307,20 +334,27 @@ function makeElement(tag) {
 }
 
 const byId = new Map();
-for (const id of ['routing-status','routing-toggle','lines','combine','notices','apps','empty','list-message','footer-note','open-settings','add-app','quit','panel']) {
+for (const id of ['routing-status','mode-tag','routing-toggle','open-settings','page','lines','notices','apps-section','combine','toolbar-divider','add-app','shares','list-message','apps','empty','dim','panel','tip']) {
   const e = makeElement('div');
   e.id = id;
   byId.set(id, e);
 }
+const toggleLabel = makeElement('span');
+toggleLabel.className = 'label';
+byId.get('routing-toggle').append(toggleLabel);
 const document = {
+  title: '',
   body: makeElement('body'),
+  documentElement: makeElement('html'),
   activeElement: null,
+  hasFocus() { return true; },
   getElementById(id) { return byId.get(id) || makeElement('div'); },
   querySelector() { return makeElement('div'); },
   createElement(tag) { return makeElement(tag); },
   createElementNS(_ns, tag) { return makeElement(tag); },
   createDocumentFragment() { return makeElement('#fragment'); },
   createTextNode(t) { return Object.assign(new Node(), { nodeType: 3, textContent: String(t) }); },
+  addEventListener() {},
 };
 
 const posted = [];
@@ -386,6 +420,8 @@ const sandbox = {
   setTimeout(fn) { const id = nextTimer++; timers.set(id, fn); return id; },
   clearTimeout(id) { timers.delete(id); },
   Map, Set, Date, Math, Number, String, Boolean, Array, Object, JSON, Error, RegExp, Promise, console,
+  ResizeObserver: class { observe() {} }, devicePixelRatio: 1,
+  localStorage: (() => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; })(),
   fetch: async (path, opts = {}) => {
     assert.equal(opts.credentials, 'omit');
     if (path === '/api/quit') {
@@ -428,12 +464,22 @@ vm.runInNewContext(appCode, sandbox);
 
 (async () => {
   assert.equal(replacedUrl, null, 'WebView2 must not redirect to /pair immediately');
-  assert.deepEqual(posted, [{ type: 'netswitch-ready' }]);
+  // The page first draws its title bar, telling the window where Maximize
+  // is (nowhere yet here), then asks for its session.
+  assert.deepEqual(posted, [
+    { type: 'netswitch-window', action: 'ready' },
+    { type: 'netswitch-window', action: 'max-button', rect: { x: 0, y: 0, width: 0, height: 0 } },
+    { type: 'netswitch-ready' },
+  ]);
+  assert.equal(document.body.dataset.frame, 'custom');
   for (const fn of wvListeners) fn({ data: JSON.stringify({ type: 'netswitch-session', token: 'tok1' }) });
   await new Promise((r) => setTimeout(r, 20));
+  // The window paints its own frame in the page's theme: Windows' dark here.
+  assert(posted.some((m) => m.type === 'netswitch-theme' && m.theme === 'dark'), 'theme sent to the window');
   const noticesEl = byId.get('notices');
   assert.equal(noticesEl.children.length, 1);
-  assert.equal(noticesEl.children[0].dataset.kind, 'status');
+  // Each notice sits in a slot that opens and closes around it.
+  assert.equal(noticesEl.children[0].children[0].children[0].dataset.kind, 'status');
   const txt1 = collectText(noticesEl.children[0]);
   assert.match(txt1, /Saved data use was damaged and reset\./);
   assert.doesNotMatch(txt1, /corrupt-123/);
@@ -455,9 +501,14 @@ vm.runInNewContext(appCode, sandbox);
   for (const fn of wvListeners) fn({ data: { type: 'netswitch-session', token: 'tok2' } });
   await new Promise((r) => setTimeout(r, 20));
 
-  byId.get('quit').dispatchEvent('click');
+  // Quit lives in Settings.
+  byId.get('open-settings').dispatchEvent('click');
+  const quitButton = byId.get('panel').querySelector('[data-focus=quit]');
+  assert(quitButton, 'Settings offers Quit');
+  quitButton.dispatchEvent('click');
   await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(posted.slice(-1)[0], { type: 'netswitch-quit' });
+  assert.match(collectText(byId.get('page')), /Net Switch is closed/);
 })().catch((err) => { console.error(err); process.exit(1); });
 `
 	cmd := exec.Command("node", "--max-old-space-size=2048", "-e", harness)
@@ -482,7 +533,25 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const appCode = fs.readFileSync(0, 'utf8');
 
-class Node {}
+// What a real window gives every element that the title bar uses.
+class Node {
+  getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; }
+  toggleAttribute(k, on) { if (on) this.setAttribute(k, ''); else this.removeAttribute(k); }
+}
+// A node is in one list at a time, and remove() takes it out, as in a page.
+function leave(node) {
+  const list = node.parentNode?.children;
+  const at = list ? list.indexOf(node) : -1;
+  if (at >= 0) list.splice(at, 1);
+  node.parentNode = null;
+}
+function adopt(parent, node) {
+  if (node && typeof node === 'object') {
+    leave(node);
+    node.parentNode = parent;
+  }
+  return node;
+}
 function matchesSimple(el, sel) {
   if (!el || !el.attributes) return false;
   const parts = sel.split(/\s+/).filter(Boolean);
@@ -520,7 +589,14 @@ function makeElement(tag) {
     dataset,
     attributes: attrs,
     children,
-    style: { setProperty() {} },
+    style: (() => {
+      const props = {};
+      return { setProperty(k, v) { props[k] = String(v); }, getPropertyValue(k) { return props[k] ?? ''; }, removeProperty(k) { delete props[k]; } };
+    })(),
+    show() { el.open = true; },
+    select() {},
+    matches() { return false; },
+    isConnected: true,
     className: '',
     hidden: false,
     disabled: false,
@@ -557,18 +633,17 @@ function makeElement(tag) {
       for (const fn of listeners.get(type) ?? []) fn(ev);
     },
     insertBefore(node, ref) {
-      const idx = children.indexOf(node);
-      if (idx >= 0) children.splice(idx, 1);
+      adopt(el, node);
       if (!ref) { children.push(node); return node; }
       const refIdx = children.indexOf(ref);
       if (refIdx >= 0) children.splice(refIdx, 0, node);
       else children.push(node);
       return node;
     },
-    append(...items) { for (const item of items) children.push(item); },
-    appendChild(child) { children.push(child); return child; },
-    replaceChildren(...items) { children.splice(0, children.length, ...items); },
-    remove() {},
+    append(...items) { for (const item of items) children.push(adopt(el, item)); },
+    appendChild(child) { children.push(adopt(el, child)); return child; },
+    replaceChildren(...items) { children.splice(0, children.length, ...items.map((item) => adopt(el, item))); },
+    remove() { leave(el); },
     focus() {},
     contains() { return false; },
     closest() { return null; },
@@ -585,20 +660,27 @@ function makeElement(tag) {
 }
 
 const byId = new Map();
-for (const id of ['routing-status','routing-toggle','lines','combine','notices','apps','empty','list-message','footer-note','open-settings','add-app','quit','panel']) {
+for (const id of ['routing-status','mode-tag','routing-toggle','open-settings','page','lines','notices','apps-section','combine','toolbar-divider','add-app','shares','list-message','apps','empty','dim','panel','tip']) {
   const e = makeElement('div');
   e.id = id;
   byId.set(id, e);
 }
+const toggleLabel = makeElement('span');
+toggleLabel.className = 'label';
+byId.get('routing-toggle').append(toggleLabel);
 const document = {
+  title: '',
   body: makeElement('body'),
+  documentElement: makeElement('html'),
   activeElement: null,
+  hasFocus() { return true; },
   getElementById(id) { return byId.get(id) || makeElement('div'); },
   querySelector() { return makeElement('div'); },
   createElement(tag) { return makeElement(tag); },
   createElementNS(_ns, tag) { return makeElement(tag); },
   createDocumentFragment() { return makeElement('#fragment'); },
   createTextNode(t) { return Object.assign(new Node(), { nodeType: 3, textContent: String(t) }); },
+  addEventListener() {},
 };
 
 const wvListeners = [];
@@ -654,6 +736,8 @@ const sandbox = {
   setTimeout(fn) { const id = nextTimer++; timers.set(id, fn); return id; },
   clearTimeout(id) { timers.delete(id); },
   Map, Set, Date, Math, Number, String, Boolean, Array, Object, JSON, Error, RegExp, Promise, console,
+  ResizeObserver: class { observe() {} }, devicePixelRatio: 1,
+  localStorage: (() => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; })(),
   fetch: async (path) => {
     if (path === '/api/routing') {
       return { ok: false, status: 500, async json() { return { error: 'Something went wrong. Try again.' }; } };
@@ -715,7 +799,25 @@ const vm = require('vm');
 const assert = require('assert');
 const appCode = fs.readFileSync(0, 'utf8');
 
-class Node {}
+// What a real window gives every element that the title bar uses.
+class Node {
+  getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; }
+  toggleAttribute(k, on) { if (on) this.setAttribute(k, ''); else this.removeAttribute(k); }
+}
+// A node is in one list at a time, and remove() takes it out, as in a page.
+function leave(node) {
+  const list = node.parentNode?.children;
+  const at = list ? list.indexOf(node) : -1;
+  if (at >= 0) list.splice(at, 1);
+  node.parentNode = null;
+}
+function adopt(parent, node) {
+  if (node && typeof node === 'object') {
+    leave(node);
+    node.parentNode = parent;
+  }
+  return node;
+}
 function matchesSelector(el, sel) {
   const attrMatch = sel.match(/^([^\[]+)\[([^\]]+)\]$/);
   if (attrMatch) {
@@ -749,7 +851,14 @@ function makeElement(tag) {
     value: '',
     dataset,
     children,
-    style: { setProperty() {}, removeProperty() {} },
+    style: (() => {
+      const props = {};
+      return { setProperty(k, v) { props[k] = String(v); }, getPropertyValue(k) { return props[k] ?? ''; }, removeProperty(k) { delete props[k]; } };
+    })(),
+    show() { el.open = true; },
+    select() {},
+    matches() { return false; },
+    isConnected: true,
     classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
     get childElementCount() { return children.length; },
     get firstChild() { return children[0] || null; },
@@ -773,18 +882,17 @@ function makeElement(tag) {
       for (const fn of listeners.get(type) ?? []) fn(ev);
     },
     insertBefore(node, ref) {
-      const idx = children.indexOf(node);
-      if (idx >= 0) children.splice(idx, 1);
+      adopt(el, node);
       if (!ref) { children.push(node); return node; }
       const refIdx = children.indexOf(ref);
       if (refIdx >= 0) children.splice(refIdx, 0, node);
       else children.push(node);
       return node;
     },
-    append(...items) { for (const item of items) children.push(item); },
-    appendChild(child) { children.push(child); return child; },
-    replaceChildren(...items) { children.splice(0, children.length, ...items); },
-    remove() {},
+    append(...items) { for (const item of items) children.push(adopt(el, item)); },
+    appendChild(child) { children.push(adopt(el, child)); return child; },
+    replaceChildren(...items) { children.splice(0, children.length, ...items.map((item) => adopt(el, item))); },
+    remove() { leave(el); },
     focus() {},
     contains() { return false; },
     closest() { return null; },
@@ -801,20 +909,27 @@ function makeElement(tag) {
 }
 
 const byId = new Map();
-for (const id of ['routing-status','routing-toggle','lines','combine','notices','apps','empty','list-message','footer-note','open-settings','add-app','quit','panel']) {
+for (const id of ['routing-status','mode-tag','routing-toggle','open-settings','page','lines','notices','apps-section','combine','toolbar-divider','add-app','shares','list-message','apps','empty','dim','panel','tip']) {
   const e = makeElement('div');
   e.id = id;
   byId.set(id, e);
 }
+const toggleLabel = makeElement('span');
+toggleLabel.className = 'label';
+byId.get('routing-toggle').append(toggleLabel);
 const document = {
+  title: '',
   body: makeElement('body'),
+  documentElement: makeElement('html'),
   activeElement: null,
+  hasFocus() { return true; },
   getElementById(id) { return byId.get(id) || makeElement('div'); },
   querySelector() { return makeElement('div'); },
   createElement(tag) { return makeElement(tag); },
   createElementNS(_ns, tag) { return makeElement(tag); },
   createDocumentFragment() { return makeElement('#fragment'); },
   createTextNode(t) { return Object.assign(new Node(), { nodeType: 3, textContent: String(t) }); },
+  addEventListener() {},
 };
 
 const storage = new Map([['token', 'tok1']]);
@@ -884,6 +999,8 @@ const sandbox = {
   setTimeout(fn) { const id = nextTimer++; timers.set(id, fn); return id; },
   clearTimeout(id) { timers.delete(id); },
   Map, Set, Date, Math, Number, String, Boolean, Array, Object, JSON, Error, RegExp, Promise, console,
+  ResizeObserver: class { observe() {} }, devicePixelRatio: 1,
+  localStorage: (() => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; })(),
   fetch: async () => ({ ok: true, status: 200, async json() { return makeState(); } }),
 };
 
@@ -893,42 +1010,45 @@ vm.runInNewContext(appCode, sandbox);
   await new Promise((r) => setTimeout(r, 20));
   const combine = byId.get('combine');
   const text = combine.querySelector('.feature-text');
-  const shares = combine.querySelector('.shares');
+  const shares = byId.get('shares');
+  const shareValues = () => shares.querySelectorAll('.share-input').map((input) => input.value);
 
   // 1. Auto mode with two sharing lines: live free-speed copy, no fixed 50% share bars.
   assert.equal(text.textContent, 'Apps set to Shared use whichever line has free speed.');
   assert.equal(shares.hidden, true);
   assert.equal(shares.querySelectorAll('.share').length, 0);
 
-  // 2. Auto mode with a VPN line present: still no 50% share bars, but shows left-out note.
+  // 2. Auto mode with a VPN line present: still no share bars; the explanation names what is left out.
   currentLines = [cable, wifi, vpn];
   await tickPoll();
-  assert.equal(text.textContent, 'Apps set to Shared use whichever line has free speed.');
-  assert.equal(shares.hidden, false);
-  assert.equal(shares.querySelectorAll('.share').length, 0);
+  assert.equal(text.textContent, 'Apps set to Shared use whichever line has free speed. The Work VPN is left out.');
+  assert.equal(shares.hidden, true);
   assert.equal(shares.querySelectorAll('.share-range').length, 0);
-  assert.match(shares.textContent, /Work VPN/);
 
-  // 3. Manual mode: manual copy + interactive share sliders shown.
+  // 3. Manual mode: manual copy, a slider and a typed percentage per line.
   currentLines = [{ ...cable, weight: 70 }, { ...wifi, weight: 30 }];
   currentCombine = { on: true, active: true, mode: 'manual', shares: { l1: 0.7, l2: 0.3 } };
   await tickPoll();
   assert.equal(text.textContent, 'Apps set to Shared split new connections by your shares below.');
   assert.equal(shares.hidden, false);
   assert.equal(shares.querySelectorAll('.share-range').length, 2);
-  assert.match(shares.textContent, /70%/);
-  assert.match(shares.textContent, /30%/);
+  assert.deepEqual(shareValues(), ['70', '30']);
 
-  // 4. Switching back to Auto with a strict 3rd physical line hides share sliders while keeping the left-out item.
+  // 4. Manual with a strict 3rd physical line: it shows beside the shares, left out, with why.
   const strictLine = { ...wifi, id: 'l3', alias: 'Cellular', label: 'Phone hotspot', strict: true, share: null };
+  currentLines = [{ ...cable, weight: 70 }, { ...wifi, weight: 30 }, strictLine];
+  await tickPoll();
+  assert.equal(shares.hidden, false);
+  assert.equal(shares.querySelectorAll('.share-range').length, 2);
+  assert.match(shares.textContent, /Phone hotspot/);
+  assert.match(shares.textContent, /Chosen apps only/);
+
+  // 5. Back to Auto with that line: no share bars; the explanation names it instead.
   currentLines = [cable, wifi, strictLine];
   currentCombine = { on: true, active: true, mode: 'auto', shares: { l1: 0.5, l2: 0.5 } };
   await tickPoll();
-  assert.equal(text.textContent, 'Apps set to Shared use whichever line has free speed.');
-  assert.equal(shares.hidden, false);
-  assert.equal(shares.querySelectorAll('.share-range').length, 0);
-  assert.match(shares.textContent, /Phone hotspot/);
-  assert.match(shares.textContent, /Chosen apps only/);
+  assert.equal(text.textContent, 'Apps set to Shared use whichever line has free speed. The Phone hotspot is left out.');
+  assert.equal(shares.hidden, true);
 })().catch((err) => { console.error(err); process.exit(1); });
 `
 	cmd := exec.Command("node", "--max-old-space-size=2048", "-e", harness)

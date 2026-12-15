@@ -3,16 +3,16 @@
 package winui
 
 import (
-	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"image/png"
-	"math"
+	"image/color"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,7 +34,7 @@ func TestNotifyIconDataSize64(t *testing.T) {
 func TestIconHIconCreation(t *testing.T) {
 	views := []desktop.TrayView{
 		desktop.WaitingTray(),
-		desktop.TrayFromState(sampleFlyoutState("")),
+		desktop.TrayFromState(boardState()),
 		desktop.UnreachableTray(false),
 	}
 	for _, size := range []int{16, 20, 24, 32} {
@@ -51,51 +51,53 @@ func TestIconHIconCreation(t *testing.T) {
 	}
 }
 
-func TestFlyoutSnapshotsMultiDPI(t *testing.T) {
-	healthy := desktop.FlyoutFromState(sampleFlyoutState(""))
-	resetErr := desktop.FlyoutFromState(sampleFlyoutState("Corrupt usage history preserved as usage.json.corrupt-1; accounting continues: unexpected EOF"))
-	saveErr := desktop.FlyoutFromState(sampleFlyoutState("Usage history unavailable; routing continues: permission denied"))
-	vpnProxy := desktop.FlyoutFromState(sampleVPNProxyFlyoutState())
-	unavail := desktop.UnavailableFlyout("Net Switch isn\u2019t responding.")
-	outDir := os.Getenv("NETSWITCH_FLYOUT_SNAPSHOT_DIR")
-
-	for _, scale := range []float64{1.0, 1.5, 2.0} {
-		for name, view := range map[string]desktop.FlyoutView{
-			"healthy":     healthy,
-			"resetErr":    resetErr,
-			"saveErr":     saveErr,
-			"vpnProxy":    vpnProxy,
-			"unavailable": unavail,
-		} {
-			raw, err := SnapshotPNG(view, scale)
-			if err != nil {
-				t.Fatalf("SnapshotPNG(%s, %.1f): %v", name, scale, err)
-			}
-			img, err := png.Decode(bytes.NewReader(raw))
-			if err != nil {
-				t.Fatalf("decode PNG(%s, %.1f): %v", name, scale, err)
-			}
-			wantW := int(math.Round(float64(flyoutWidthDip) * scale))
-			if img.Bounds().Dx() != wantW {
-				t.Fatalf("%s@%.1fx width = %d, want %d", name, scale, img.Bounds().Dx(), wantW)
-			}
-			if img.Bounds().Dy() < int(math.Round(180*scale)) {
-				t.Fatalf("%s@%.1fx height %d unexpectedly small", name, scale, img.Bounds().Dy())
-			}
-			if outDir != "" {
-				p := filepath.Join(outDir, fmt.Sprintf("flyout-%s-%.1fx.png", name, scale))
-				if err := os.WriteFile(p, raw, 0o600); err != nil {
-					t.Fatalf("write snapshot %s: %v", p, err)
-				}
+// The window's taskbar button shows the same logo as the shortcuts, whose
+// picture is assets/net-switch.ico: one 256x256 drawing, bottom row first.
+func TestLogoIconMatchesTheShortcuts(t *testing.T) {
+	ico, err := os.ReadFile(filepath.Join("..", "..", "..", "assets", "net-switch.ico"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pixels := ico[binary.LittleEndian.Uint32(ico[18:])+40:]
+	logo := logoImage(256)
+	away := 0
+	for y := range 256 {
+		for x := range 256 {
+			at := ((255-y)*256 + x) * 4
+			want := color.NRGBA{R: pixels[at+2], G: pixels[at+1], B: pixels[at], A: pixels[at+3]}
+			got := logo.NRGBAAt(x, y)
+			if got != want && (got.A != 0 || want.A != 0) {
+				away++
 			}
 		}
 	}
-
-	if resetErr.Tone != "ok" || resetErr.HealthTone != "info" || resetErr.Health != "Saved data use was reset" {
-		t.Fatalf("unexpected reset usageError flyout model: %+v", resetErr)
+	// Edges and rounded corners are smoothed a little differently.
+	if away > 256*256/20 {
+		t.Errorf("%d of %d pixels differ from the shortcuts' logo", away, 256*256)
 	}
-	if saveErr.Tone != "ok" || saveErr.HealthTone != "info" || saveErr.Health != "Can\u2019t save data use right now" {
-		t.Fatalf("unexpected unavailable usageError flyout model: %+v", saveErr)
+
+	for _, size := range []int{16, 20, 24, 32, 40, 48} {
+		logo := logoImage(size)
+		if dir := os.Getenv("NETSWITCH_FLYOUT_SNAPSHOT_DIR"); dir != "" {
+			writePNG(t, filepath.Join(dir, fmt.Sprintf("logo-%d.png", size)), logo)
+		}
+		// Both bars show, apart from each other, in colors of their own.
+		column := size * 10 / 32
+		var seen []color.NRGBA
+		for y := range size {
+			if c := logo.NRGBAAt(column, y); c.A == 255 && (len(seen) == 0 || seen[len(seen)-1] != c) {
+				seen = append(seen, c)
+			}
+		}
+		tile, amber, blue := rgb(0x141619), rgb(0xf0b23e), rgb(0x4cc3e8)
+		if want := []color.NRGBA{tile, amber, tile, blue, tile}; !slices.Equal(seen, want) {
+			t.Errorf("logo at %d, top to bottom = %v, want %v", size, seen, want)
+		}
+		icon, err := createLogoIcon(size)
+		if err != nil {
+			t.Errorf("createLogoIcon(%d): %v", size, err)
+		}
+		DestroyHIcon(icon)
 	}
 }
 
@@ -121,8 +123,8 @@ func TestTrayAndFlyoutLoopTaskbarCreated(t *testing.T) {
 	}
 	defer flyout.Close()
 
-	flyout.SetView(desktop.FlyoutFromState(sampleFlyoutState("")))
-	if err := tray.Update(desktop.TrayFromState(sampleFlyoutState(""))); err != nil {
+	flyout.SetView(desktop.FlyoutFromState(boardState()))
+	if err := tray.Update(desktop.TrayFromState(boardState())); err != nil {
 		t.Fatalf("tray.Update: %v", err)
 	}
 
@@ -499,99 +501,5 @@ func (w *webViewBrowserExitWatch) close(t *testing.T) {
 			t.Errorf("WebView2 browser process group %d did not exit before profile cleanup", w.pid)
 			return
 		}
-	}
-}
-
-func sampleFlyoutState(usageErr string) map[string]any {
-	state := map[string]any{
-		"routing": map[string]any{"status": "on", "wanted": true},
-		"combine": map[string]any{"on": true, "active": true},
-		"lines": []any{
-			map[string]any{
-				"id":        "cable",
-				"label":     "Cable",
-				"alias":     "Ethernet",
-				"connected": true,
-				"ping":      14.0,
-				"rate":      map[string]any{"down": 420.0 * 1024, "up": 85.0 * 1024},
-			},
-			map[string]any{
-				"id":        "wifi",
-				"label":     "Wi-Fi stick",
-				"alias":     "Wi-Fi",
-				"ssid":      "Studio-5G",
-				"connected": true,
-				"metered":   true,
-				"ping":      28.0,
-				"usage":     map[string]any{"bytes": 1.4 * 1024 * 1024 * 1024},
-				"cap":       map[string]any{"bytes": 5.0 * 1024 * 1024 * 1024, "period": "month"},
-				"rate":      map[string]any{"down": 2.3 * 1024 * 1024, "up": 410.0 * 1024},
-			},
-		},
-		"apps": []any{
-			map[string]any{
-				"name":      "Discord",
-				"path":      `C:\Users\User\AppData\Local\Discord\Discord.exe`,
-				"line":      "cable",
-				"sortScore": 300.0,
-				"rate":      map[string]any{"down": 180.0 * 1024, "up": 32.0 * 1024},
-			},
-			map[string]any{
-				"name":      "Google Chrome",
-				"path":      `C:\Program Files\Google\Chrome\Application\chrome.exe`,
-				"sortScore": 200.0,
-				"rate":      map[string]any{"down": 1.8 * 1024 * 1024, "up": 120.0 * 1024},
-			},
-		},
-	}
-	if usageErr != "" {
-		state["usageError"] = usageErr
-	}
-	return state
-}
-
-func sampleVPNProxyFlyoutState() map[string]any {
-	return map[string]any{
-		"routing": map[string]any{"status": "on", "wanted": true},
-		"combine": map[string]any{"on": true, "active": true},
-		"lines": []any{
-			map[string]any{
-				"id": "cable", "label": "Cable", "alias": "Ethernet", "main": true,
-				"connected": true, "ping": 18.0,
-				"rate": map[string]any{"down": 840.0 * 1024, "up": 30.0 * 1024},
-			},
-			map[string]any{
-				"id": "wifi", "label": "Wi-Fi stick", "alias": "Wi-Fi", "main": false,
-				"connected": true, "metered": true, "ping": 24.0,
-				"usage": map[string]any{"bytes": 1.2 * 1024 * 1024 * 1024},
-				"cap":   map[string]any{"bytes": 10.0 * 1024 * 1024 * 1024, "period": "month"},
-				"rate":  map[string]any{"down": 120.0 * 1024, "up": 12.0 * 1024},
-			},
-			map[string]any{
-				"id": "vpn1", "label": "Proton VPN", "alias": "ProtonVPN", "main": false,
-				"vpn": true, "onlyChosen": true, "connected": true, "ping": 31.0,
-				"rate": map[string]any{"down": 410.0 * 1024, "up": 18.0 * 1024},
-			},
-			map[string]any{
-				"id": "px1", "label": "NL proxy", "alias": "proxy:px1", "main": false,
-				"onlyChosen": true, "connected": true, "ping": 19.0,
-				"proxy": map[string]any{"protocol": "socks5", "server": "127.0.0.1:1080", "carrier": "local", "udp": true},
-				"rate":  map[string]any{"down": 95.0 * 1024, "up": 8.0 * 1024},
-			},
-		},
-		"apps": []any{
-			map[string]any{
-				"name": "Claude", "path": `C:\Users\User\AppData\Local\Claude\Claude.exe`,
-				"sortScore": 612.0, "rate": map[string]any{"down": 612.0 * 1024, "up": 24.0 * 1024},
-			},
-			map[string]any{
-				"name": "qBittorrent", "path": `C:\Program Files\qBittorrent\qbittorrent.exe`,
-				"line": "vpn1", "sortScore": 410.0, "rate": map[string]any{"down": 410.0 * 1024, "up": 18.0 * 1024},
-			},
-			map[string]any{
-				"name": "Floorp", "path": `C:\Program Files\Floorp\floorp.exe`,
-				"line": "px1", "sortScore": 95.0, "rate": map[string]any{"down": 95.0 * 1024, "up": 8.0 * 1024},
-			},
-		},
 	}
 }

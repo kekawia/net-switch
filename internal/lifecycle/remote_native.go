@@ -326,6 +326,14 @@ func (r *Remote) nativeClose(ctx context.Context, request ce.CloseRequest) (ce.C
 			return ce.CloseResult{}, errors.New("line closure requires its apply-point cutoff")
 		}
 		fields["startedBefore"] = request.StartedBeforePoint
+	} else if request.App != "" {
+		// A cut-off app: every flow it has, whenever it was admitted, since
+		// the engine refuses its new ones from the policy this follows.
+		id, ok := ce.AppIdentity(request.App, appIdentityRules)
+		if !ok {
+			return ce.CloseResult{}, errors.New("closure selects nothing")
+		}
+		selector.App = id
 	} else {
 		for _, id := range request.ConnectionIDs {
 			n, err := strconv.ParseUint(id, 10, 64)

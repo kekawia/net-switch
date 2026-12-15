@@ -1,40 +1,61 @@
 'use strict';
 
+// Set before anything draws, so the window opens in the theme it closed in.
+applyTheme(localStorage.getItem('theme'));
+
+// Inside Net Switch's own window the key arrives in a message from the window
+// (netswitch-session) instead of the address.
+let webViewFallback = null;
+let webViewRefreshSent = false;
 let token = readToken();
-const MASTER_CELLS = 36;
-const ROW_CELLS = 12;
-// One cell per 5%, the step shares move in.
-const SHARE_CELLS = 20;
 const RESORT_MS = 3000;
 // Line colors, by position: the main line amber, the next cyan, then four more
 // hues (styles.css --line-0 to --line-5). A seventh line starts over.
 const PALETTE_SIZE = 6;
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
-// Up to this many choices per app show as keys; more become a list. A narrow
-// window has room for fewer.
+// Up to this many choices per app (Shared and the lines) sit side by side;
+// more become a list. A narrow window has room for fewer.
 const MAX_KEYS = 4;
 const MAX_KEYS_NARROW = 3;
 const narrowWindow = matchMedia('(max-width: 640px)');
 const compactWindow = matchMedia('(max-width: 480px)');
+const systemLight = matchMedia('(prefers-color-scheme: light)');
+// Windows' "Animation effects" off: things fade but don't move.
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+// Motion started from here, on one of the page's own curves (styles.css).
+// Skipped where nothing animates: Net Switch's own checks of this page run
+// it without a browser.
+function animateNode(node, keyframes, duration, curve) {
+  if (typeof node.animate !== 'function') return null;
+  const easing = getComputedStyle(document.documentElement).getPropertyValue(curve).trim() || 'ease';
+  return node.animate(keyframes, { duration, easing });
+}
+
+function canMove() {
+  return !reducedMotion.matches && typeof document.body.animate === 'function';
+}
 
 const els = {
   status: document.getElementById('routing-status'),
+  modeTag: document.getElementById('mode-tag'),
   toggle: document.getElementById('routing-toggle'),
+  page: document.getElementById('page'),
   lines: document.getElementById('lines'),
+  appsSection: document.getElementById('apps-section'),
   combine: document.getElementById('combine'),
+  divider: document.getElementById('toolbar-divider'),
+  shares: document.getElementById('shares'),
   notices: document.getElementById('notices'),
   apps: document.getElementById('apps'),
   empty: document.getElementById('empty'),
   listMessage: document.getElementById('list-message'),
-  legends: document.querySelector('.legends'),
-  channels: document.querySelector('.channels'),
-  footerNote: document.getElementById('footer-note'),
-  addProxy: document.getElementById('add-proxy'),
   openSettings: document.getElementById('open-settings'),
   addApp: document.getElementById('add-app'),
-  quit: document.getElementById('quit'),
+  dim: document.getElementById('dim'),
   panel: document.getElementById('panel'),
+  tip: document.getElementById('tip'),
 };
 
 let state = null;
@@ -54,16 +75,13 @@ const rows = new Map();
 // Line cards by line id, reused from poll to poll.
 const cards = new Map();
 let addCard = null;
-// After a reconnect, what the person should know for a short while.
-const reconnected = new Map();
-const RECONNECT_NOTE_MS = 15_000;
-// The app whose Reconnect is waiting for a second, confirming click.
-let confirmingReconnect = null;
 // After Quit only the closed screen is left: nothing polls or redraws any more.
 let closed = false;
+// The window's first screen just appears; motion answers what changes after it.
+let ready = false;
 
-// The side panel: { kind: 'line', id }, { kind: 'proxy-form', id }, { kind: 'settings' }, { kind: 'apps' }
-// or { kind: 'app', key }, or null.
+// The side panel: { kind: 'line', id }, { kind: 'proxy-form', id }, { kind: 'settings' }, { kind: 'apps' },
+// { kind: 'add-line' } or { kind: 'app', key }, or null.
 let panel = null;
 // The place being typed in an app's panel: { site, port, line }.
 let placeDraft = null;
@@ -91,9 +109,70 @@ let combineParts = null;
 
 // ------------------------------------------------------------ helpers
 
-// The key arrives in the address, and is moved out of it at once so it doesn't
-// stay in the address bar or the browser's history. The tab keeps it, so
-// reloading the window still works.
+// The theme saved in Settings: 'dark', 'light', or null to follow Windows.
+function applyTheme(choice) {
+  const theme = choice === 'dark' || choice === 'light' ? choice : null;
+  const root = document.documentElement;
+  if (theme) root.dataset.theme = theme;
+  else delete root.dataset.theme;
+  const light = theme ? theme === 'light' : matchMedia('(prefers-color-scheme: light)').matches;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', light ? '#f5f6f8' : '#0f1013');
+  if (theme) localStorage.setItem('theme', theme);
+  else localStorage.removeItem('theme');
+  return light ? 'light' : 'dark';
+}
+
+// The window paints its frame in the page's theme; it is told each change.
+// A theme picked in Settings crossfades into the other; Windows' own switch,
+// followed by "Like Windows", has already repainted the page by itself.
+let shownTheme = null;
+function syncTheme() {
+  const choice = state ? (state.settings?.theme ?? null) : localStorage.getItem('theme');
+  const picked = choice === 'dark' || choice === 'light' ? choice : null;
+  const next = picked ?? (systemLight.matches ? 'light' : 'dark');
+  const fade =
+    shownTheme !== null &&
+    next !== shownTheme &&
+    picked !== (document.documentElement.dataset.theme ?? null) &&
+    document.visibilityState === 'visible' &&
+    typeof document.startViewTransition === 'function';
+  if (fade) document.startViewTransition(() => applyTheme(choice));
+  else applyTheme(choice);
+  if (next === shownTheme) return;
+  shownTheme = next;
+  window.chrome?.webview?.postMessage(JSON.stringify({ type: 'netswitch-theme', theme: next }));
+}
+
+// Inside Net Switch's own window the window hands over the key, and a new one
+// when Net Switch restarts.
+function initWebViewSession() {
+  const wv = window.chrome && window.chrome.webview;
+  if (!wv || window.__netswitchWebViewBound) return Boolean(wv);
+  window.__netswitchWebViewBound = true;
+  wv.addEventListener('message', (event) => {
+    let msg = event && event.data;
+    if (typeof msg === 'string') {
+      try { msg = JSON.parse(msg); } catch { return; }
+    }
+    if (!msg || msg.type !== 'netswitch-session' || typeof msg.token !== 'string' || !msg.token) return;
+    if (webViewFallback) { clearTimeout(webViewFallback); webViewFallback = null; }
+    webViewRefreshSent = false;
+    sessionStorage.setItem('token', msg.token);
+    if (msg.token === token) return;
+    token = msg.token;
+    outdated = false;
+    unreachable = false;
+    clearTimeout(pollTimer);
+    poll();
+  });
+  return true;
+}
+
+// In a browser the key arrives in the address, and is moved out of it at once
+// so it doesn't stay in the address bar or the browser's history. The tab
+// keeps it, so reloading the window still works. Net Switch's service serves
+// a version that never takes it from the address and sends a browser without
+// one to pairing (lifecycle.ServiceAsset); this one is for the demo.
 function readToken() {
   const fromAddress = new URLSearchParams(location.hash.slice(1)).get('token');
   if (fromAddress) {
@@ -125,6 +204,7 @@ async function api(path, body) {
   let response;
   try {
     response = await fetch(path, {
+      credentials: 'omit',
       method: body ? 'POST' : 'GET',
       headers: { 'X-Token': token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
@@ -160,17 +240,6 @@ function formatData(bytes) {
   return `${gigabytes >= 100 ? Math.round(gigabytes) : Number(gigabytes.toFixed(1))} GB`;
 }
 
-// Log scale like an audio meter: 1 KB/s is the first cell, 10 MB/s fills it.
-function litCells(bytesPerSecond, cells) {
-  if (!bytesPerSecond || bytesPerSecond < 1) return 0;
-  const level = Math.log10(bytesPerSecond / 1024) / Math.log10(10 * 1024);
-  return Math.max(1, Math.min(cells, Math.round(level * cells)));
-}
-
-function connectionWord(count) {
-  return count === 1 ? '1 connection is' : `${count} connections are`;
-}
-
 function connectionCount(count) {
   return count === 1 ? '1 connection' : `${count} connections`;
 }
@@ -181,20 +250,75 @@ function listText(items) {
   return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 }
 
-// Splits total into 5% steps that add up to it, in proportion to the weights.
+// Splits total into whole percents that add up to it, in proportion to the weights.
 function percentSteps(weights, total = 100) {
-  const units = Math.round(total / 5);
   const sum = weights.reduce((a, b) => a + b, 0);
-  const exact = weights.map((weight) => (sum > 0 ? (weight / sum) * units : units / weights.length));
+  const exact = weights.map((weight) => (sum > 0 ? (weight / sum) * total : total / weights.length));
   const counts = exact.map(Math.floor);
-  let left = units - counts.reduce((a, b) => a + b, 0);
+  let left = total - counts.reduce((a, b) => a + b, 0);
   const byRemainder = exact.map((value, index) => [value - Math.floor(value), index]).sort((a, b) => b[0] - a[0]);
   for (const [, index] of byRemainder) {
     if (left <= 0) break;
     counts[index] += 1;
     left -= 1;
   }
-  return counts.map((count) => count * 5);
+  return counts;
+}
+
+// A short name shown after a pause over a control, and to the keyboard as
+// it reaches the control. One shared popover, so it sits above the side panel.
+let tipTimer = null;
+let tipFor = null;
+let tipHiddenAt = 0;
+// A name marked data-tip-cut shows itself in full, only while its end is cut off.
+function showTip(target) {
+  const cut = 'tipCut' in target.dataset && target.scrollWidth > target.clientWidth;
+  const text = target.dataset.tip ?? (cut ? target.textContent : '');
+  if (!text || !els.tip?.showPopover || !target.isConnected) return;
+  tipFor = target;
+  els.tip.textContent = text;
+  if (!els.tip.matches(':popover-open')) els.tip.showPopover();
+  const box = target.getBoundingClientRect();
+  // Its size before it grows in: a box measure would catch it still shrunk.
+  const tip = { width: els.tip.offsetWidth, height: els.tip.offsetHeight };
+  const left = Math.min(Math.max(8, box.left + box.width / 2 - tip.width / 2), innerWidth - tip.width - 8);
+  const above = box.top - tip.height - 8;
+  els.tip.style.left = `${left}px`;
+  els.tip.style.top = `${above >= 8 ? above : box.bottom + 8}px`;
+  // It grows from the side facing the control, at the control's middle.
+  els.tip.style.setProperty('transform-origin', `${Math.round(box.left + box.width / 2 - left)}px ${above >= 8 ? '100%' : '0'}`);
+}
+
+function hideTip() {
+  clearTimeout(tipTimer);
+  tipTimer = null;
+  tipFor = null;
+  if (els.tip?.matches?.(':popover-open')) {
+    els.tip.hidePopover();
+    tipHiddenAt = Date.now();
+  }
+}
+
+function startTips() {
+  if (!els.tip?.showPopover) return;
+  document.addEventListener('pointerover', (event) => {
+    const target = event.target.closest?.('[data-tip], [data-tip-cut]');
+    if (target === tipFor) return;
+    hideTip();
+    if (!target) return;
+    // Once one name has shown, the next shows at once while the pointer moves along.
+    const warm = Date.now() - tipHiddenAt < 300;
+    tipTimer = setTimeout(() => showTip(target), warm ? 0 : 500);
+  });
+  document.addEventListener('focusin', (event) => {
+    const target = event.target.closest?.('[data-tip], [data-tip-cut]');
+    if (target && target.matches(':focus-visible')) showTip(target);
+  });
+  document.addEventListener('focusout', hideTip);
+  document.addEventListener('pointerdown', hideTip);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') hideTip();
+  });
 }
 
 // ------------------------------------------------------------ lines
@@ -287,17 +411,19 @@ function lineHealth(line) {
   if (line.problem === 'no internet') return ['No internet', 'warn'];
   if (line.problem) return [line.problem === 'no address' ? 'No address' : 'No route', 'down'];
   if (!line.connected) return ['Not connected', 'down'];
-  if (line.exhausted) return ['Cap reached', 'warn'];
+  if (line.exhausted) return ['Cap reached', 'down'];
   if (routingOn() && Number.isFinite(line.ping)) return [`${line.ping} ms`, 'ok'];
   return ['Online', 'ok'];
 }
 
-// The line under a line's meter: what it is doing right now. A slim card
-// leaves out the "until": its health beside it already says why.
-function lineFoot(line, compact = false) {
-  if (!routingOn()) return 'Routing is off';
+// What a line is doing that its card and panel should say, beside its speed
+// and health: its apps moved to another line, paused, or a VPN or proxy's
+// reach. Nothing for a line simply carrying its apps. A card leaves out the
+// "until": its health beside it already says why.
+function lineNote(line, short = false) {
+  if (!routingOn()) return '';
   const other = standIn(line);
-  if (other && compact) return `Its apps use the ${other.label}`;
+  if (other && short) return `Its apps use the ${other.label}`;
   if (other && line.exhausted) return `Its apps use the ${other.label} until the cap resets`;
   // Out of data with no other line to take its apps.
   if (line.exhausted && line.blocked) return 'Its apps are paused until the cap resets';
@@ -308,17 +434,18 @@ function lineFoot(line, compact = false) {
       const count = blockedAppsCount(line);
       return count > 0 ? (count === 1 ? '1 app blocked' : `${count} apps blocked`) : 'Apps blocked';
     }
-    if (line.vpn) {
-      const scope = line.onlyChosen === false ? 'All apps unless pinned' : 'Only chosen apps';
-      return line.connections > 0 ? `${scope} · ${connectionCount(line.connections)}` : scope;
-    }
-    if (line.proxy) {
-      const srv = line.proxy.server;
-      return line.connections > 0 ? `${srv} · ${connectionCount(line.connections)}` : srv;
-    }
+    if (line.vpn) return line.onlyChosen === false ? 'All apps unless put on a line' : 'Only apps you choose';
+    if (line.proxy) return line.proxy.server;
   }
-  if (Number.isFinite(line.connections)) return `Carrying ${connectionCount(line.connections)}`;
   return '';
+}
+
+// "7.9 of 10 GB": the unit once when both amounts share it.
+function capShort(line) {
+  const used = formatData(line.usage?.bytes ?? 0);
+  const cap = formatData(line.cap.bytes);
+  const [usedNumber, usedUnit] = used.split(/\s/);
+  return usedUnit === cap.split(/\s/)[1] ? `${usedNumber} of ${cap}` : `${used} of ${cap}`;
 }
 
 // The pill in the top bar: [text, tone].
@@ -403,61 +530,27 @@ function lineOptions() {
   return options;
 }
 
-// The Shared mark: a short pill with a stripe per sharing line, wide enough
-// that the stripes don't blend.
-function sharedLook(node) {
+// The Shared mark, a short bar with a stripe per sharing line, is drawn from
+// one value on the page: set it once per redraw. Set through the style object:
+// the page's security policy allows that, not style attributes.
+function paintSharedMark() {
   const colors = sharingLines().map((line) => `var(--line-${colorOf(line.id)})`);
   const step = 100 / Math.max(colors.length, 1);
   const stripes = colors.map((color, index) => `${color} ${(index * step).toFixed(2)}% ${((index + 1) * step).toFixed(2)}%`);
-  node.dataset.look = 'shared';
-  // Set through the style object: the page's security policy allows that, not style attributes.
-  node.style.setProperty('--lane', colors.length > 1 ? `linear-gradient(90deg, ${stripes.join(', ')})` : (colors[0] ?? 'var(--line-0)'));
-  node.style.setProperty('--pill', `${Math.max(12, colors.length * 5)}px`);
-  return node;
-}
-
-// ------------------------------------------------------------ meters
-
-function createMeter(count, kind) {
-  const meter = h('div', { class: `meter meter-${kind}`, 'aria-hidden': 'true' });
-  for (let i = 0; i < count; i += 1) meter.append(h('span', { class: 'cell' }));
-  return meter;
-}
-
-// segments: [[color, cells], ...], lit in order from the left.
-function setMeter(meter, segments) {
-  const values = [];
-  for (const [color, count] of segments) for (let i = 0; i < count; i += 1) values.push(String(color));
-  const cells = meter.children;
-  for (let i = 0; i < cells.length; i += 1) {
-    const value = values[i] ?? null;
-    if (cells[i].dataset.lit !== value) {
-      if (value) cells[i].dataset.lit = value;
-      else delete cells[i].dataset.lit;
-    }
-  }
-}
-
-// An app's lit cells split over its lines by how much it downloads on each,
-// in line order, so the colors show where its traffic really goes.
-function rowSegments(app, lit) {
-  if (!lit) return [];
-  const parts = allLines().map((line, index) => [index % PALETTE_SIZE, Math.max(0, app.lineDown?.[line.id] ?? 0)]);
-  const total = parts.reduce((sum, [, value]) => sum + value, 0);
-  if (total <= 0) return [[colorOf(homeLine(app)?.id), lit]];
-  const exact = parts.map(([, value]) => (value / total) * lit);
-  const counts = exact.map(Math.floor);
-  let left = lit - counts.reduce((a, b) => a + b, 0);
-  const byRemainder = exact.map((value, index) => [value - Math.floor(value), index]).sort((a, b) => b[0] - a[0]);
-  for (const [, index] of byRemainder) {
-    if (left <= 0) break;
-    counts[index] += 1;
-    left -= 1;
-  }
-  return parts.map(([color], index) => [color, counts[index]]).filter(([, count]) => count > 0);
+  const value = colors.length > 1 ? `linear-gradient(90deg, ${stripes.join(', ')})` : (colors[0] ?? 'var(--line-0)');
+  if (document.body.style.getPropertyValue('--shared') !== value) document.body.style.setProperty('--shared', value);
 }
 
 // ------------------------------------------------------------ actions
+
+// The state an action answered with. A reading of the state that was already
+// on its way when it arrived is older, and is dropped: it would put the old
+// state back for a second, and rows would slide away and back.
+let stateVersion = 0;
+function takeState(next) {
+  state = next;
+  stateVersion += 1;
+}
 
 // Resolves true when the action worked.
 async function run(name, task) {
@@ -469,7 +562,7 @@ async function run(name, task) {
   let ok = false;
   try {
     const result = await task();
-    if (result?.lines) state = result;
+    if (result?.lines) takeState(result);
     ok = true;
   } catch (error) {
     actionError = error.message;
@@ -495,8 +588,9 @@ function clearResolvedActionError() {
   }
 }
 
+// Picking a line, or Shared, for an app that is cut off also lets it back on.
 async function chooseLine(app, value) {
-  if (choiceOf(app) === value || pendingLine.has(app.key)) return;
+  if ((!app.blocked && choiceOf(app) === value) || pendingLine.has(app.key)) return;
   pendingLine.set(app.key, value ?? '');
   actionError = null;
   failedAction = null;
@@ -504,7 +598,7 @@ async function chooseLine(app, value) {
   // Without combining the main line is the default, so choosing it clears the app's choice.
   const line = !combining() && value === mainLine()?.id ? null : value;
   try {
-    state = await api('/api/app-line', { path: pinTarget(app), line });
+    takeState(await api('/api/app-line', { path: pinTarget(app), line }));
   } catch (error) {
     actionError = error.message;
   } finally {
@@ -513,35 +607,21 @@ async function chooseLine(app, value) {
   }
 }
 
-// Closes the app's connections that aren't on its chosen line, so the app opens new ones there.
-async function reconnect(app) {
-  const name = `reconnect:${app.key}`;
-  if (busyAction) return;
-  busyAction = name;
-  confirmingReconnect = null;
+// Cuts the app off the internet, or lets it back on through the line it had.
+async function setBlocked(app, block) {
+  if (pendingLine.has(app.key) || Boolean(app.blocked) === block) return;
+  pendingLine.set(app.key, { block });
   actionError = null;
   failedAction = null;
   render();
   try {
-    const result = await api('/api/reconnect', { key: app.key });
-    if (result.state) state = result.state;
-    reconnected.set(app.key, { closed: result.closed, failed: result.failed, at: Date.now() });
+    takeState(await api('/api/app-line', { path: pinTarget(app), block }));
   } catch (error) {
     actionError = error.message;
   } finally {
-    busyAction = null;
+    pendingLine.delete(app.key);
     render();
   }
-}
-
-function askToReconnect(app) {
-  confirmingReconnect = app.key;
-  render();
-}
-
-function cancelReconnect() {
-  confirmingReconnect = null;
-  render();
 }
 
 // Routing the person wants on: on, starting, or failing and about to be tried
@@ -557,29 +637,45 @@ function toggleRouting() {
   run(on ? 'routing-on' : 'routing-off', () => api('/api/routing', { on }));
 }
 
-// The closed screen only appears once Net Switch confirmed it is shutting down.
+// The closed screen only appears once Net Switch confirmed it is shutting
+// down. The title bar stays, so the window can still be moved and closed.
 async function quit() {
-  els.quit.disabled = true;
-  els.quit.textContent = 'Quitting…';
+  if (busyAction) return;
+  busyAction = 'quit';
+  actionError = null;
+  failedAction = null;
+  render();
   try {
     await api('/api/quit', {});
   } catch (error) {
+    busyAction = null;
     if (error.outdated) outdated = true;
-    else actionError = `Net Switch couldn’t quit. ${error.message}`;
-    els.quit.disabled = false;
-    els.quit.textContent = 'Quit Net Switch';
+    else {
+      actionError = `Net Switch couldn’t quit. ${error.message}`;
+      failedAction = 'quit';
+    }
     render();
     return;
   }
+  busyAction = null;
   closed = true;
   clearTimeout(pollTimer);
+  if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(JSON.stringify({ type: 'netswitch-quit' }));
+  hideTip();
+  panel = null;
   if (els.panel.open) els.panel.close();
+  els.dim.hidden = true;
   document.title = 'Net Switch (closed)';
-  document.body.replaceChildren(
+  els.openSettings.hidden = true;
+  els.toggle.hidden = true;
+  els.modeTag.hidden = true;
+  els.status.textContent = 'Net Switch is closed';
+  delete document.body.dataset.stale;
+  els.page.replaceChildren(
     h(
       'div',
       { class: 'closed' },
-      h('h1', { text: 'Net Switch is closed' }),
+      h('h2', { text: 'Net Switch is closed' }),
       h('p', { text: 'Every app uses Windows’ normal connection again. You can close this window.' }),
     ),
   );
@@ -598,44 +694,49 @@ function renderTopbar() {
   const status = state?.routing.status;
   const stale = unreachable || outdated;
   document.title = windowTitle();
-  let [text, tone] = stale ? ['Not connected to Net Switch', 'down'] : state ? routingSummary() : ['Connecting…', 'idle'];
-  // Test mode only routes traffic sent through its local proxy, so say where that is.
-  if (state?.mode === 'proxy' && !stale) {
-    text += state.routing.proxyPort ? ` (test mode, proxy 127.0.0.1:${state.routing.proxyPort})` : ' (test mode)';
-  }
+  // The bar shows no status line: the cards and notices say it. Screen readers
+  // still hear it change.
+  const text = stale ? 'Not connected to Net Switch' : state ? routingSummary()[0] : 'Connecting…';
   if (els.status.textContent !== text) els.status.textContent = text;
-  els.status.dataset.tone = tone;
+  // Test mode only routes traffic sent through its local proxy, so say where that is.
+  const test = state?.mode === 'proxy' && !stale;
+  els.modeTag.hidden = !test;
+  if (test) {
+    const tag = state.routing.proxyPort ? `Test mode · proxy 127.0.0.1:${state.routing.proxyPort}` : 'Test mode';
+    if (els.modeTag.textContent !== tag) els.modeTag.textContent = tag;
+  }
   // Keep the last known screen visible, but clearly out of date and not clickable.
   if (stale) document.body.dataset.stale = '';
   else delete document.body.dataset.stale;
+  // Out of the keyboard's reach too: nothing there works until Net Switch is back.
+  els.lines.inert = stale;
+  els.appsSection.inert = stale;
 
-  // Quit and the settings need a working connection to the server; without one they would only pretend.
-  els.quit.hidden = stale || !token;
+  // The settings need a working connection to Net Switch; without one they would only pretend.
   els.openSettings.hidden = stale || !state;
-  // Only a server that can list the Start menu's apps offers this.
-  els.addApp.hidden = stale || !state?.features?.installedApps;
-  if (els.addProxy) els.addProxy.hidden = stale || !state || state.mode === 'proxy' || allLines().length >= 8;
-  renderFooter();
+  // Only a server that can list the Start menu's apps offers this. Without a
+  // connection it stays, faded and out of reach like the rest of the list.
+  els.addApp.hidden = !state?.features?.installedApps;
 
   const toggle = els.toggle;
   toggle.hidden = !state || stale;
+  const label = toggle.querySelector('.label');
+  let buttonText;
+  let unavailable = Boolean(busyAction);
   if (busyAction === 'routing-on' || busyAction === 'routing-off') {
-    toggle.textContent = busyAction === 'routing-on' ? 'Starting…' : 'Turning off…';
-    toggle.disabled = true;
+    buttonText = busyAction === 'routing-on' ? 'Starting…' : 'Turning off…';
+    unavailable = true;
   } else if (status === 'stopping') {
-    toggle.textContent = 'Turning off…';
-    toggle.disabled = true;
+    buttonText = 'Turning off…';
+    unavailable = true;
   } else {
     // Also while starting or retrying: Turn off is how the person stops it.
-    toggle.textContent = routingWanted() ? 'Turn off' : 'Turn on';
-    toggle.disabled = Boolean(busyAction);
+    buttonText = routingWanted() ? 'Turn off' : 'Turn on';
   }
-}
-
-function renderFooter() {
-  const version = state?.version;
-  const note = `${version ? `Net Switch ${version}. ` : ''}Closing this window keeps routing on.`;
-  if (els.footerNote.textContent !== note) els.footerNote.textContent = note;
+  if (label.textContent !== buttonText) label.textContent = buttonText;
+  // Off, turning it on is the one thing to do, so it stands out.
+  toggle.classList.toggle('button-primary', !routingWanted() && status !== 'stopping');
+  toggle.disabled = unavailable;
 }
 
 // ------------------------------------------------------------ line cards
@@ -656,163 +757,125 @@ function lineWhereText(line) {
   return [line.alias, line.ssid].filter(Boolean).join(' · ');
 }
 
-// A card's parts. A compact card (three lines and more) puts the speed beside
-// the name and the health in the foot, and leaves the adapter to the tooltip
-// and the settings, so two rows of cards still leave the app list its room.
-function buildCard(line, index, compact) {
+// Sets a node's text only when it changed, so a poll doesn't disturb a
+// selection or a screen reader.
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+// A card's parts: the line's icon, name and tags; its download speed and
+// health; and at the foot its data cap, or what its apps are doing instead.
+function buildCard(line, index) {
   const isMain = Boolean(line.main ?? index === 0);
-  const where = lineWhereText(line);
-  const protoBadge = line.proxy ? String(line.proxy.protocol || 'proxy').toUpperCase() : null;
-  const name = h(
-    'div',
-    { class: 'bus-name' },
-    h(
-      'strong',
-      {},
-      h('span', { class: 'bus-label', text: line.label, title: compact && where ? `${line.label} (${where})` : line.label }),
-      // "Main" only means something next to other lines.
-      isMain && allLines().length > 1 ? h('span', { class: 'badge', text: 'Main' }) : null,
-      line.vpn && !isMain ? h('span', { class: 'badge', text: 'VPN' }) : null,
-      protoBadge ? h('span', { class: 'badge', text: protoBadge }) : null,
-      line.metered ? h('span', { class: 'badge', text: 'Metered' }) : null,
-    ),
-    where && !compact ? h('span', { text: where, title: where }) : null,
-  );
-  const icon = h('span', { class: 'line-icon', 'data-icon': lineIcon(line.kind, line), 'aria-hidden': 'true' });
-  const health = h('div', { class: 'health' }, h('i', { class: 'dot' }), h('span'));
-  const down = h('div', { class: 'reading-down' }, h('span', { class: 'reading-value' }), h('span', { class: 'reading-unit' }));
-  const up = h('span', { class: 'reading-up' });
-  const usage =
-    line.cap || line.metered
-      ? h('div', { class: 'bus-usage' }, h('span', { class: 'usage-bar', 'aria-hidden': 'true' }, h('i')), h('span', { class: 'usage-text' }))
-      : null;
-  const settings = h('button', {
-    class: 'button button-quiet',
-    type: 'button',
-    text: 'Settings',
-    'aria-label': `Settings for ${line.label}`,
-    'aria-haspopup': 'dialog',
-    onclick: () => openLinePanel(line.id),
-  });
-  const note = h('span', { class: 'bus-note' });
-  const meter = createMeter(MASTER_CELLS, 'master');
-  if (compact) {
-    // The data used takes the note's place in the foot rather than a row of its own.
-    return [
-      h('div', { class: 'bus-head' }, icon, name, h('div', { class: 'bus-reading' }, down, up)),
-      meter,
-      h('div', { class: 'bus-foot' }, health, note, usage, settings),
-    ].filter(Boolean);
-  }
-  return [
-    h('div', { class: 'bus-head' }, icon, name, health),
-    h('div', { class: 'bus-reading' }, down, up),
-    meter,
-    usage,
-    h('div', { class: 'bus-foot' }, note, settings),
+  const tags = [
+    // "Main" only means something next to other lines.
+    isMain && allLines().length > 1 ? 'Main' : null,
+    line.vpn && !isMain ? 'VPN' : null,
+    line.proxy ? String(line.proxy.protocol || 'proxy').toUpperCase() : null,
+    line.metered ? 'Metered' : null,
   ].filter(Boolean);
+  return [
+    h(
+      'span',
+      { class: 'card-name' },
+      h('span', { class: 'tile', 'aria-hidden': 'true' }, h('span', { class: 'ico', 'data-icon': lineIcon(line.kind, line) })),
+      h('span', { class: 'card-label', 'data-tip-cut': '', text: line.label }),
+      tags.map((tag) => h('span', { class: 'tag', text: tag })),
+    ),
+    h(
+      'span',
+      { class: 'card-speed' },
+      h('span', { class: 'speed-value' }),
+      h('span', { class: 'speed-unit' }),
+      h('span', { class: 'health' }, h('i', { class: 'dot', 'aria-hidden': 'true' }), h('span', { class: 'health-text' })),
+    ),
+    h(
+      'span',
+      { class: 'card-foot' },
+      h('span', { class: 'usage-bar', 'aria-hidden': 'true' }, h('i')),
+      h('span', { class: 'usage-text', 'data-tip-cut': '' }),
+      h('span', { class: 'card-note', 'data-tip-cut': '' }),
+    ),
+  ];
 }
 
 // Built when what it shows changes; the values change in place every second.
-function updateCard(card, line, index, compact) {
+function updateCard(card, line, index) {
   const node = card.node;
-  const showUsage = Boolean(line.cap || line.metered);
   const isMain = Boolean(line.main ?? index === 0);
   const signature = JSON.stringify([
     index,
     isMain,
     allLines().length > 1,
     line.label,
-    line.alias,
-    line.ssid,
     line.kind,
     Boolean(line.vpn),
     line.proxy?.protocol ?? null,
-    line.proxy?.server ?? null,
     line.metered,
-    showUsage,
-    compact,
   ]);
   if (card.signature !== signature) {
     node.dataset.color = String(index % PALETTE_SIZE);
-    rebuildKeepingFocus(node, () => buildCard(line, index, compact), `card:${line.id}`);
+    rebuildKeepingFocus(node, () => buildCard(line, index), `card:${line.id}`);
     card.signature = signature;
   }
-
-  const rate = line.rate;
-  setMeter(node.querySelector('.meter'), rate ? [[index % PALETTE_SIZE, litCells(rate.down, MASTER_CELLS)]] : []);
-  const [number, unit] = rate ? rateParts(rate.down) : ['—', ''];
-  node.querySelector('.reading-value').textContent = number;
-  node.querySelector('.reading-unit').textContent = rate ? `${unit} ↓` : '';
-  node.querySelector('.reading-up').textContent = rate ? `↑ ${formatRate(rate.up)}` : 'Speed isn’t available right now';
+  const rate = routingOn() ? line.rate : null;
+  // A line that doesn't work and carries nothing shows a dash, not a speed of 0.
+  const idle = !lineUp(line) && !(rate?.down > 0);
+  const [number, unit] = rate && !idle ? rateParts(rate.down) : ['—', ''];
+  setText(node.querySelector('.speed-value'), number);
+  setText(node.querySelector('.speed-unit'), unit);
   const [healthText, tone] = lineHealth(line);
-  const health = node.querySelector('.health');
-  health.dataset.tone = tone;
-  health.querySelector('span').textContent = healthText;
-  const note = node.querySelector('.bus-note');
-  const foot = lineFoot(line, compact);
-  if (note.textContent !== foot) {
-    note.textContent = foot;
-    note.title = foot;
-  }
-  if (tone === 'ok') delete node.dataset.down;
-  else node.dataset.down = tone;
+  node.querySelector('.health').dataset.tone = tone;
+  setText(node.querySelector('.health-text'), healthText);
+  node.dataset.tone = tone;
+  if (routingOn()) delete node.dataset.off;
+  else node.dataset.off = '';
 
-  if (showUsage) {
-    const usage = node.querySelector('.bus-usage');
-    const bar = usage.querySelector('.usage-bar');
-    const used = line.usage?.bytes ?? 0;
-    const fraction = line.cap ? Math.min(1, used / line.cap.bytes) : 0;
-    bar.hidden = !line.cap;
+  // The foot: the cap while the line carries its own apps or has used it up
+  // (the message above says where its apps went), else what they do instead.
+  // With routing off the count so far still stands.
+  const note = lineNote(line, true);
+  const showCap = Boolean(line.cap) && (line.exhausted || !(routingOn() && standIn(line)));
+  const bar = node.querySelector('.usage-bar');
+  const usage = node.querySelector('.usage-text');
+  bar.hidden = !showCap;
+  usage.hidden = !showCap && !(line.metered && !note);
+  if (showCap) {
+    const fraction = Math.min(1, (line.usage?.bytes ?? 0) / line.cap.bytes);
     bar.style.setProperty('--used', String(fraction));
-    bar.dataset.level = line.exhausted || fraction >= 1 ? 'full' : fraction >= 0.9 ? 'high' : 'ok';
-    const text = usageText(line);
-    const label = usage.querySelector('.usage-text');
-    if (label.textContent !== text) {
-      label.textContent = text;
-      label.title = text;
-    }
-    // In a slim card the foot shows the data used on a capped line, unless
-    // its apps are on another line: that matters more.
-    if (compact) {
-      const instead = Boolean(line.cap) && routingOn() && !standIn(line);
-      usage.hidden = !instead;
-      note.hidden = instead;
-    }
-  } else {
-    note.hidden = false;
+    bar.dataset.level = line.exhausted || fraction >= 1 ? 'full' : 'ok';
+    setText(usage, capShort(line));
+    usage.dataset.tip = usageText(line);
+  } else if (!usage.hidden) {
+    setText(usage, usageText(line));
+    delete usage.dataset.tip;
   }
+  const noteNode = node.querySelector('.card-note');
+  noteNode.hidden = showCap || !note;
+  setText(noteNode, note);
 }
 
 function renderLines() {
   const list = allLines();
-  // More than one row of cards: the cards get shorter so the app list keeps its room.
-  const compact = list.length > 2;
-  els.lines.dataset.density = compact ? 'compact' : 'roomy';
-  // Past two rows they scroll in their own area (the add card counts when it takes a cell).
-  const columns = narrowWindow.matches ? 1 : 2;
-  const adding = (state.candidates?.length ?? 0) > 0 || list.length === 1;
-  const cells = list.length + (adding && (columns === 1 || list.length % 2 === 1) ? 1 : 0);
-  els.lines.dataset.rows = Math.ceil(cells / columns) > 2 ? 'many' : 'few';
   list.forEach((line, index) => {
     let card = cards.get(line.id);
     if (!card) {
       const id = line.id;
       card = {
         signature: '',
-        // A click anywhere on the card opens its settings; the Settings button
-        // is the same thing for the keyboard.
-        node: h('div', {
-          class: 'bus',
+        // The whole card opens the line's settings.
+        node: h('button', {
+          class: 'card',
+          type: 'button',
           'data-id': id,
-          onclick: (event) => {
-            if (!event.target.closest('button, a, input, select')) openLinePanel(id);
-          },
+          'data-focus': `card:${id}`,
+          'aria-haspopup': 'dialog',
+          onclick: () => openLinePanel(id),
         }),
       };
       cards.set(id, card);
     }
-    updateCard(card, line, index, compact);
+    updateCard(card, line, index);
     if (els.lines.children[index] !== card.node) els.lines.insertBefore(card.node, els.lines.children[index] ?? null);
   });
   for (const [id, card] of cards) {
@@ -822,88 +885,156 @@ function renderLines() {
     }
   }
   renderAddCard(list.length);
+  spreadCards();
 }
 
-// Adapters that could become a line, or with one line and none found, how to
-// get one. Beside the last card when it has room, else a strip under them.
+// When the cards take more than one row, each row gets about as many, so a
+// fifth line doesn't stretch over a row of its own. Widths include the gap
+// after each tile; the last row also holds the add tile.
+let linesWidth = 0;
+const CARD_GAP = 12;
+const CARD_MIN = 180 + CARD_GAP;
+const ADD_TILE = 114 + CARD_GAP;
+
+function spreadCards() {
+  const count = cards.size;
+  const room = linesWidth + CARD_GAP;
+  if (room < CARD_MIN + ADD_TILE) return;
+  const lastRoom = room - (addCard ? ADD_TILE : 0);
+  for (let rows = 1; ; rows += 1) {
+    const across = Math.ceil(count / rows);
+    const last = Math.max(1, count - across * (rows - 1));
+    const width = Math.min(room / across, lastRoom / last);
+    if (width < CARD_MIN) continue;
+    if (rows === 1) els.lines.style.removeProperty('--card');
+    else els.lines.style.setProperty('--card', `${Math.floor(width) - CARD_GAP}px`);
+    return;
+  }
+}
+
+if (typeof ResizeObserver === 'function') {
+  new ResizeObserver(([entry]) => {
+    linesWidth = entry.contentRect.width;
+    spreadCards();
+  }).observe(els.lines);
+}
+
+// Lines can be added: adapters found on this PC, or a proxy (not in test
+// mode, and up to eight lines).
+function canAddProxy() {
+  return state.mode !== 'proxy' && allLines().length < 8;
+}
+
+// The dashed tile after the cards. With only one line it fills the row and
+// says how to get another.
 function renderAddCard(lineCount) {
   const candidates = state.candidates ?? [];
-  const show = candidates.length > 0 || lineCount === 1;
+  const show = candidates.length > 0 || lineCount === 1 || canAddProxy();
   if (!show) {
     addCard?.remove();
     addCard = null;
     return;
   }
-  if (!addCard) addCard = h('div', { class: 'bus bus-add' });
+  if (!addCard) {
+    addCard = h('button', {
+      class: 'add-line',
+      type: 'button',
+      'data-focus': 'add-line',
+      'aria-haspopup': 'dialog',
+      onclick: openAddLinePanel,
+    });
+  }
   if (addCard.parentNode !== els.lines || addCard.nextSibling) els.lines.append(addCard);
-  const wide = lineCount % 2 === 0;
-  const canAddProxy = state.mode !== 'proxy' && lineCount < 8;
-  const signature = JSON.stringify([candidates, busyAction, routingOn(), wide, canAddProxy]);
+  const wide = lineCount === 1;
+  const signature = String(wide);
   if (addCard.dataset.signature === signature) return;
   addCard.dataset.signature = signature;
-  addCard.dataset.wide = String(wide);
-  addCard.classList.toggle('bus-add-empty', candidates.length === 0 && canAddProxy);
-
-  let detail = canAddProxy ? 'Second adapter or proxy' : 'None found yet';
-  if (candidates.length) detail = routingOn() ? 'Routing restarts for a moment' : 'Found on this PC';
-  // The detail sits beside the title, so the card is no taller than a slim line card.
-  const head = h(
-    'div',
-    { class: 'bus-head' },
-    h('span', { class: 'line-icon', 'data-icon': 'add', 'aria-hidden': 'true' }),
-    h('div', { class: 'bus-name add-name' }, h('strong', { text: 'Add a line' }), h('span', { text: detail })),
-  );
-  if (candidates.length === 0) {
-    if (canAddProxy) {
-      addCard.replaceChildren(
-        head,
-        h('button', {
-          class: 'button',
-          type: 'button',
-          text: 'Add proxy…',
-          'aria-haspopup': 'dialog',
-          disabled: Boolean(busyAction),
-          onclick: () => openProxyForm(null),
-        }),
-      );
-      return;
-    }
-    addCard.replaceChildren(
-      head,
-      h('p', {
-        class: 'bus-note',
+  addCard.toggleAttribute('data-wide', wide);
+  const parts = [h('span', { class: 'ico', 'data-icon': 'add', 'aria-hidden': 'true' }), h('span', { text: 'Add a line' })];
+  if (wide) {
+    parts.push(
+      h('span', {
+        class: 'add-line-text',
         text: 'Plug in a Wi-Fi stick or another network cable, or connect a phone with USB tethering. It shows up here.',
       }),
     );
-    return;
   }
-  const list = h('div', { class: 'candidates' });
-  for (const candidate of candidates) {
-    const adding = busyAction === `add:${candidate.alias}`;
-    const where = [candidate.alias, candidate.ssid].filter(Boolean).join(' · ');
-    list.append(
+  addCard.replaceChildren(...parts);
+}
+
+function openAddLinePanel() {
+  panel = { kind: 'add-line' };
+  actionError = null;
+  failedAction = null;
+  render();
+}
+
+// Add a line: what Windows has that could become one, and a proxy.
+function buildAddLinePanel() {
+  const candidates = state.candidates ?? [];
+  const busy = Boolean(busyAction);
+  const found = candidates.length
+    ? candidates.map((candidate) => {
+        const adding = busyAction === `add:${candidate.alias}`;
+        const where = [candidate.alias, candidate.ssid].filter(Boolean).join(' · ');
+        return h(
+          'div',
+          { class: 'candidate' },
+          h(
+            'span',
+            { class: 'tile neutral', 'aria-hidden': 'true' },
+            h('span', { class: 'ico', 'data-icon': lineIcon(candidate.kind) }),
+          ),
+          h('span', { class: 'candidate-name' }, h('strong', { text: candidate.label }), h('span', { text: where })),
+          h('button', {
+            class: 'button button-primary',
+            type: 'button',
+            text: adding ? 'Adding…' : 'Add',
+            'aria-label': `Add ${candidate.label} (${where})`,
+            'aria-disabled': busy ? 'true' : null,
+            'data-focus': `add:${candidate.alias}`,
+            onclick: async () => {
+              if (busyAction) return;
+              if (await run(`add:${candidate.alias}`, () => api('/api/lines/add', { alias: candidate.alias }))) closePanel();
+            },
+          }),
+        );
+      })
+    : [
+        h('p', {
+          class: 'setting-help',
+          text: 'Nothing new right now. Plug in a Wi-Fi stick or another network cable, or connect a phone with USB tethering. It shows up here.',
+        }),
+      ];
+  const sections = [h('section', { class: 'panel-section' }, h('h3', { class: 'field-label', text: 'Found on this PC' }), found)];
+  if (canAddProxy()) {
+    sections.push(
       h(
-        'div',
-        { class: 'candidate' },
-        h('span', { class: 'line-icon line-icon-small', 'data-icon': lineIcon(candidate.kind), 'aria-hidden': 'true' }),
+        'section',
+        { class: 'panel-section' },
+        h('h3', { class: 'field-label', text: 'Proxy' }),
         h(
           'div',
-          { class: 'candidate-name' },
-          h('strong', { text: candidate.label, title: candidate.label }),
-          h('span', { text: where, title: where }),
+          { class: 'setting' },
+          h('div', { class: 'setting-text' }, h('span', { class: 'setting-name', text: 'SOCKS5, HTTP or HTTPS' })),
+          h('button', {
+            class: 'button',
+            type: 'button',
+            text: 'Add proxy…',
+            'data-focus': 'add-proxy',
+            'aria-disabled': busy ? 'true' : null,
+            onclick: () => {
+              if (!busyAction) openProxyForm(null);
+            },
+          }),
         ),
-        h('button', {
-          class: 'button',
-          type: 'button',
-          text: adding ? 'Adding…' : 'Add',
-          'aria-label': `Add ${candidate.label} (${where})`,
-          disabled: Boolean(busyAction),
-          onclick: () => run(`add:${candidate.alias}`, () => api('/api/lines/add', { alias: candidate.alias })),
-        }),
       ),
     );
   }
-  addCard.replaceChildren(head, list);
+  return [
+    panelHead('Add a line', routingOn() && candidates.length ? 'Routing restarts for a moment' : null, 'add'),
+    h('div', { class: 'panel-body' }, panelError(), sections),
+  ];
 }
 
 // ------------------------------------------------------------ combining
@@ -925,7 +1056,7 @@ function chooseMode(mode) {
   run('combine-mode', () => api('/api/combine', { mode }));
 }
 
-// The shares set by hand, in 5% steps adding up to 100, by line id.
+// The shares set by hand, in whole percents adding up to 100, by line id.
 function manualShares(lines) {
   if (shareDraft && lines.every((line) => line.id in shareDraft)) return shareDraft;
   const percents = percentSteps(lines.map((line) => Math.max(0, Number(line.weight) || 0)));
@@ -933,7 +1064,8 @@ function manualShares(lines) {
 }
 
 // One slider moved: the others share what is left, keeping their proportions.
-function moveShare(lines, id, value) {
+// A typed share glides the sliders there; a dragged one moves them with it.
+function moveShare(lines, id, value, glide = false) {
   const current = manualShares(lines);
   const others = lines.filter((line) => line.id !== id);
   const rest = percentSteps(
@@ -941,7 +1073,7 @@ function moveShare(lines, id, value) {
     100 - value,
   );
   shareDraft = { [id]: value, ...Object.fromEntries(others.map((line, index) => [line.id, rest[index]])) };
-  renderShareValues();
+  renderShareValues(false, glide);
 }
 
 // Sends the latest shares; a newer drag while one is on its way follows it.
@@ -956,7 +1088,7 @@ async function sendShares() {
       sharesQueued = false;
       const weights = { ...shareDraft };
       try {
-        state = await api('/api/combine', { weights });
+        takeState(await api('/api/combine', { weights }));
         actionError = null;
       } catch (error) {
         actionError = error.message;
@@ -970,25 +1102,41 @@ async function sendShares() {
   }
 }
 
+// The Combine switch and Auto or Manual sit in the apps' toolbar; the
+// explanation shows over the name and is read with the switch.
 function ensureCombine() {
   if (combineParts) return combineParts;
   const parts = {
-    cells: h('span', { class: 'feature-cells', 'aria-hidden': 'true' }),
-    name: h('strong', { class: 'feature-name', id: 'combine-name' }),
-    text: h('p', { class: 'feature-text', 'aria-live': 'polite' }),
-    modes: h('div', { class: 'keys keys-plain mode-keys', role: 'group', 'aria-label': 'How the lines are shared' }),
-    button: h('button', { class: 'switch', type: 'button', role: 'switch', 'aria-labelledby': 'combine-name', onclick: toggleCombine }),
+    what: h(
+      'span',
+      { class: 'combine-what' },
+      h('span', { class: 'shared-mark', 'aria-hidden': 'true' }),
+      h('span', { class: 'combine-label', id: 'combine-name', text: 'Combine lines' }),
+    ),
+    text: h('p', { class: 'feature-text sr-only', id: 'combine-text', 'aria-live': 'polite' }),
+    modes: h('div', { class: 'segmented', role: 'group', 'aria-label': 'How Shared apps use the lines' }),
+    button: h('button', {
+      class: 'switch',
+      type: 'button',
+      role: 'switch',
+      'aria-labelledby': 'combine-name',
+      'aria-describedby': 'combine-text',
+      'data-focus': 'combine',
+      onclick: toggleCombine,
+    }),
     shares: h('div', { class: 'shares' }),
   };
+  els.shares.append(h('div', { class: 'shares-clip' }, parts.shares));
   for (const [mode, label] of [
     ['auto', 'Auto'],
     ['manual', 'Manual'],
   ]) {
     parts.modes.append(
       h('button', {
-        class: 'key',
+        class: 'seg',
         type: 'button',
         'data-mode': mode,
+        'data-focus': `mode:${mode}`,
         text: label,
         onclick: (event) => {
           if (event.currentTarget.getAttribute('aria-pressed') !== 'true') chooseMode(mode);
@@ -996,17 +1144,7 @@ function ensureCombine() {
       }),
     );
   }
-  els.combine.append(
-    h(
-      'div',
-      { class: 'feature-row' },
-      parts.cells,
-      h('div', { class: 'feature-body' }, parts.name, parts.text),
-      parts.modes,
-      parts.button,
-    ),
-    parts.shares,
-  );
+  els.combine.append(parts.what, parts.text, parts.button, parts.modes);
   combineParts = parts;
   return parts;
 }
@@ -1041,12 +1179,22 @@ function combineMessage(on, sharers) {
     : 'Apps set to Shared use whichever line has free speed.';
 }
 
-// The row under the line cards: the switch, Auto or Manual, and each line's share.
+// Lines combining leaves alone: kept for chosen apps, over their cap, or a VPN or proxy.
+function leftOutLines() {
+  return allLines().filter((line) => isVirtualLine(line) || line.strict || line.exhausted);
+}
+
+// In the apps' toolbar: the switch, then Auto or Manual while it is on. Under
+// the toolbar in Manual: each line's share, dragged or typed.
 function renderCombine() {
   const list = allLines();
   const physicalCount = list.filter((line) => !isVirtualLine(line)).length;
   els.combine.hidden = physicalCount < 2 || state.features?.combine === false;
-  if (els.combine.hidden) return;
+  els.divider.hidden = els.combine.hidden || els.addApp.hidden;
+  if (els.combine.hidden) {
+    els.shares.hidden = true;
+    return;
+  }
   const parts = ensureCombine();
   const on = combining();
   const manual = state.combine?.mode === 'manual';
@@ -1054,30 +1202,14 @@ function renderCombine() {
   const waiting = on && routingOn() && !active;
   const sharers = sharingLines();
 
-  const title = list.length === 2 || physicalCount === 2 ? 'Combine both lines' : 'Combine lines';
-  if (parts.name.textContent !== title) parts.name.textContent = title;
-  const message = combineMessage(on, sharers);
-  if (parts.text.textContent !== message) parts.text.textContent = message;
+  // Lines left out are named in the explanation; in Manual they show beside the shares too.
+  const left = leftOutLines();
+  const leftNames = listText(left.map((line) => `the ${line.label}`)).replace(/^t/, 'T');
+  const leftText = left.length && on && !manual && sharers.length > 1 ? ` ${leftNames} ${left.length === 1 ? 'is' : 'are'} left out.` : '';
+  const message = combineMessage(on, sharers) + leftText;
+  setText(parts.text, message);
+  parts.what.dataset.tip = message;
   els.combine.dataset.state = active ? 'active' : waiting ? 'waiting' : on ? 'on' : 'off';
-
-  // A short meter of which lines combining is using right now: all that
-  // share while it works, only the one carrying everything while it waits.
-  if (parts.cells.childElementCount !== sharers.length) {
-    parts.cells.replaceChildren(...sharers.map(() => h('span', { class: 'cell' })));
-    // The shares line up with the text beside the cells.
-    els.combine.style.setProperty('--count', String(Math.max(sharers.length, 1)));
-  }
-  const main = mainLine();
-  const carrier = waiting ? (standIn(main) ?? main) : null;
-  sharers.forEach((line, index) => {
-    const cell = parts.cells.children[index];
-    const lit = (active && lineUp(line)) || carrier?.id === line.id;
-    const value = lit ? String(colorOf(line.id)) : null;
-    if (cell.dataset.lit !== (value ?? undefined)) {
-      if (value) cell.dataset.lit = value;
-      else delete cell.dataset.lit;
-    }
-  });
 
   // The switch moves at once and says it is busy until the server agrees.
   // Busy controls are marked unavailable rather than disabled, so the
@@ -1098,122 +1230,195 @@ function renderCombine() {
     markUnavailable(key, Boolean(busyAction));
   }
 
-  const left = list.filter((line) => !isVirtualLine(line) && (line.strict || line.exhausted));
-  const virtualLeft = list.filter(isVirtualLine);
-  // In Auto mode, combining balances live by free speed rather than fixed percentages,
-  // so only show the lower row when Manual sliders are active or lines are left out.
-  const showShares = on && (manual || left.length > 0 || virtualLeft.length > 0);
-  parts.shares.hidden = !showShares;
+  // Auto balances live by free speed, so fixed shares only show in Manual.
+  const showShares = on && manual && sharers.length > 1;
+  els.shares.hidden = !showShares;
   if (!showShares) return;
   const signature = JSON.stringify([
-    manual,
-    manual ? sharers.map((line) => [line.id, line.label, colorOf(line.id)]) : [],
-    left.map((line) => [line.id, line.label, colorOf(line.id), line.strict]),
-    virtualLeft.map((line) => [line.id, line.label, colorOf(line.id)]),
+    sharers.map((line) => [line.id, line.label, colorOf(line.id)]),
+    left.map((line) => [line.id, line.label, colorOf(line.id), Boolean(line.exhausted)]),
   ]);
   if (parts.shares.dataset.signature !== signature) {
     parts.shares.dataset.signature = signature;
     rebuildKeepingFocus(parts.shares, () => [
-      ...(manual ? sharers.map((line) => shareItem(line, sharers)) : []),
+      ...sharers.map((line) => shareItem(line, sharers)),
       ...left.map((line) => leftOutItem(line)),
-      virtualLeft.length ? virtualLeftOutItem(virtualLeft) : null,
     ]);
   }
-  if (manual) renderShareValues();
+  renderShareValues();
+}
+
+// A typed share: whole numbers from 0 to 100. Enter or leaving the box sets
+// it, Escape puts the last value back; the other lines share the rest.
+function commitTypedShare(input, sharers, id) {
+  const typed = input.value.trim();
+  const value = Number.parseInt(typed, 10);
+  if (typed === '' || !Number.isFinite(value)) {
+    renderShareValues(true);
+    return;
+  }
+  const clamped = Math.min(100, Math.max(0, value));
+  if (manualShares(sharers)[id] === clamped) {
+    renderShareValues(true);
+    return;
+  }
+  moveShare(sharers, id, clamped, true);
+  renderShareValues(true);
+  sendShares();
 }
 
 function shareItem(line, sharers) {
-  const item = h(
-    'div',
-    { class: 'share', 'data-color': String(colorOf(line.id)), 'data-id': line.id },
-    h('span', { class: 'share-name', text: line.label, title: line.label }),
-    h('div', { class: 'share-track' }, createMeter(SHARE_CELLS, 'share')),
-    h('span', { class: 'share-value' }),
-  );
   const slider = h('input', {
     class: 'share-range',
     type: 'range',
     min: '0',
     max: '100',
-    step: '5',
+    step: '1',
     'data-focus': `share:${line.id}`,
     'aria-label': `${line.label}’s share`,
     oninput: (event) => moveShare(sharers, line.id, Number(event.target.value)),
     onchange: () => sendShares(),
   });
-  item.querySelector('.share-track').append(slider);
-  return item;
+  const input = h('input', {
+    class: 'share-input',
+    type: 'text',
+    inputmode: 'numeric',
+    maxlength: '3',
+    autocomplete: 'off',
+    spellcheck: 'false',
+    'data-focus': `share-value:${line.id}`,
+    'aria-label': `${line.label}’s share in percent`,
+    onfocus: (event) => event.target.select(),
+    oninput: (event) => {
+      const digits = event.target.value.replace(/\D/g, '').slice(0, 3);
+      if (digits !== event.target.value) event.target.value = digits;
+    },
+    onkeydown: (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        commitTypedShare(event.target, sharers, line.id);
+        event.target.select();
+      } else if (event.key === 'Escape') {
+        // Puts the number back without closing a panel or anything else.
+        event.preventDefault();
+        event.stopPropagation();
+        renderShareValues(true);
+        event.target.select();
+      }
+    },
+    onblur: (event) => commitTypedShare(event.target, sharers, line.id),
+  });
+  return h(
+    'div',
+    { class: 'share', 'data-color': String(colorOf(line.id)), 'data-id': line.id },
+    h('span', { class: 'share-name', text: line.label }),
+    slider,
+    // A click anywhere on the box puts the cursor in it.
+    h('label', { class: 'share-value' }, input, h('span', { class: 'share-unit', 'aria-hidden': 'true', text: '%' })),
+  );
 }
 
 // A line that combining leaves alone, and why.
 function leftOutItem(line) {
+  let why = 'Chosen apps only';
+  if (line.exhausted) why = 'Cap reached';
+  else if (isVirtualLine(line)) why = line.vpn ? 'VPN, kept apart' : 'Proxy, kept apart';
   return h(
     'div',
     {
       class: 'share',
       'data-color': String(colorOf(line.id)),
       'data-off': '',
-      title: line.exhausted
+      'data-tip': line.exhausted
         ? `The ${line.label} has used its data cap, so combining leaves it out until the cap resets.`
-        : `Only apps you put on the ${line.label} use it, so combining leaves it out.`,
+        : isVirtualLine(line)
+          ? `Combining shares physical lines only, so it leaves the ${line.label} out.`
+          : `Only apps you put on the ${line.label} use it, so combining leaves it out.`,
     },
     h('span', { class: 'share-name', text: line.label }),
-    h('span', { class: 'share-value', text: line.exhausted ? 'Cap reached' : 'Chosen apps only' }),
+    h('span', { text: why }),
   );
 }
 
-function virtualLeftOutItem(virtualLines) {
-  const parts = [];
-  virtualLines.forEach((line, index) => {
-    if (index > 0) parts.push(h('span', { 'aria-hidden': 'true', text: '·' }));
-    parts.push(h('span', { class: 'virtual-chip', 'data-color': String(colorOf(line.id)), text: line.label }));
-  });
-  parts.push(h('span', { text: 'left out of combining' }));
-  return h('div', { class: 'shares-virtual' }, parts);
-}
-
-// Each share's number and cells in Manual mode.
-function renderShareValues() {
+// Each share's number and slider in Manual mode. A box being typed in keeps
+// what is typed until it is set, unless force says to show the value.
+function renderShareValues(force = false, glide = false) {
   if (!combineParts || !state || state.combine?.mode !== 'manual') return;
   const sharers = sharingLines();
   const set = manualShares(sharers);
-  for (const item of combineParts.shares.querySelectorAll('.share[data-id]')) {
+  for (const item of combineParts.shares.querySelectorAll('.share')) {
     const line = lineById(item.dataset.id);
-    if (!line) continue;
+    if (!line || !item.dataset.id) continue;
     const percent = set[line.id] ?? 0;
-    const text = `${percent}%`;
-    const value = item.querySelector('.share-value');
-    if (value.textContent !== text) value.textContent = text;
-    setMeter(item.querySelector('.meter'), percent ? [[colorOf(line.id), Math.round(percent / 5)]] : []);
+    const input = item.querySelector('.share-input');
+    if (input && (force || document.activeElement !== input) && input.value !== String(percent)) input.value = String(percent);
     const slider = item.querySelector('.share-range');
     if (slider) {
-      if (slider.value !== String(percent)) slider.value = String(percent);
-      slider.setAttribute('aria-valuetext', text);
+      slider.setAttribute('aria-valuetext', `${percent}%`);
+      if (glide) glideSlider(slider, percent);
+      else if (slider.glideTo !== percent) placeSlider(slider, percent);
     }
   }
 }
 
+function placeSlider(slider, value) {
+  if (slider.glideFrame) cancelAnimationFrame(slider.glideFrame);
+  slider.glideFrame = 0;
+  slider.glideTo = undefined;
+  if (slider.value !== String(value)) slider.value = String(value);
+  slider.style.setProperty('--value', String(value));
+}
+
+// 200 ms on the page's ease-out curve (--ease-out, 0.23 1 0.32 1), which
+// 1 - (1 - t)^5 follows closely; a range input has no transition of its own.
+function glideSlider(slider, to) {
+  const from = Number(slider.style.getPropertyValue('--value'));
+  if (!canMove() || !Number.isFinite(from) || from === to) {
+    placeSlider(slider, to);
+    return;
+  }
+  if (slider.glideFrame) cancelAnimationFrame(slider.glideFrame);
+  slider.glideTo = to;
+  const start = performance.now();
+  const step = (now) => {
+    const t = Math.min(1, Math.max(0, (now - start) / 200));
+    const value = from + (to - from) * (1 - (1 - t) ** 5);
+    slider.value = String(Math.round(value));
+    slider.style.setProperty('--value', String(value));
+    if (t < 1) slider.glideFrame = requestAnimationFrame(step);
+    else placeSlider(slider, to);
+  };
+  slider.glideFrame = requestAnimationFrame(step);
+}
+
 // ------------------------------------------------------------ notices
 
-function notice(kind, text, actions = [], details = null, subtext = null) {
+// One look for every notice; its icon says what kind it is. A Windows
+// setting to change is "setup", a data cap "cap", done "done".
+const NOTICE_ICONS = { error: 'alert', update: 'download', setup: 'setup', cap: 'gauge', done: 'check', status: 'info' };
+
+function notice(kind, text, actions = [], details = null) {
+  const icon = NOTICE_ICONS[kind] ?? 'info';
   return h(
     'div',
     { class: 'notice', 'data-kind': kind, role: kind === 'error' ? 'alert' : null },
-    h('span', { class: 'notice-icon', 'aria-hidden': 'true' }),
+    h('span', { class: 'ico', 'data-icon': icon, 'aria-hidden': 'true' }),
     h(
       'div',
       { class: 'notice-body' },
-      subtext ? h('p', {}, h('strong', { text })) : h('p', { text }),
-      subtext ? h('p', { class: 'notice-sub', text: subtext }) : null,
+      h('p', { text }),
       details ? h('details', {}, h('summary', { text: 'Details' }), h('pre', { text: details })) : null,
     ),
     actions.length ? h('div', { class: 'notice-actions' }, actions) : null,
   );
 }
 
-function actionButton(label, busyLabel, name, task, { quiet = false } = {}) {
+function actionButton(label, busyLabel, name, task, { quiet = false, primary = false } = {}) {
+  let look = 'button';
+  if (quiet) look = 'button button-quiet';
+  else if (primary) look = 'button button-primary';
   return h('button', {
-    class: quiet ? 'button button-quiet' : 'button',
+    class: look,
     type: 'button',
     text: busyAction === name ? busyLabel : label,
     'data-focus': name,
@@ -1230,14 +1435,14 @@ function updateBusy() {
 
 function applyUpdateButton(version, retry = false) {
   return actionButton(retry ? 'Try again' : 'Update now', 'Starting…', 'update-apply',
-    () => api('/api/update/apply', { version }));
+    () => api('/api/update/apply', { version }), { primary: !retry });
 }
 
 function availableUpdateAction(offer) {
   if (state.features?.signedUpdates) return applyUpdateButton(offer.version);
   // The same UI is retained by the frozen 0.3.x reference server. It does not
   // advertise the native installer capability, so preserve its manual flow.
-  return h('a', { class: 'button', href: offer.installer, target: '_blank', rel: 'noopener noreferrer', text: 'Download', 'data-focus': 'update-download' });
+  return h('a', { class: 'button button-primary', href: offer.installer, target: '_blank', rel: 'noopener noreferrer', text: 'Download', 'data-focus': 'update-download' });
 }
 
 function updateNotice() {
@@ -1250,15 +1455,16 @@ function updateNotice() {
   let node;
   switch (status?.phase) {
     case 'downloading':
-      node = notice('update', `Downloading Net Switch ${version}…`, [
+      node = notice('update', `Downloading Net Switch ${version}…`);
+      // The bar runs under the message, how much has come in at its end.
+      node.querySelector('.notice-body').append(
         h('div', { class: 'update-download' },
-          h('span', { class: 'update-size' }),
-          h('progress', { class: 'update-progress', 'aria-label': `Downloading Net Switch ${version}` })),
-      ]);
+          h('progress', { class: 'update-progress', 'aria-label': `Downloading Net Switch ${version}` }),
+          h('span', { class: 'update-size' })),
+      );
       break;
     case 'verifying':
       node = notice('update', `Checking signature for Net Switch ${version}…`, [h('span', { class: 'update-size' })]);
-      node.dataset.icon = 'verified';
       break;
     case 'ready':
     case 'preparing':
@@ -1282,7 +1488,7 @@ function updateNotice() {
       node = notice('error', `Couldn’t install Net Switch ${version}.`, [dismiss()], status.error);
       break;
     case 'reboot-required':
-      node = notice('status', `Updated to ${version}. Restart Windows when convenient to finish.`, [dismiss()]);
+      node = notice('done', `Updated to ${version}. Restart Windows when convenient to finish.`, [dismiss()]);
       break;
     default:
       if (!offer) return null;
@@ -1297,6 +1503,8 @@ function updateNotice() {
       ]);
   }
   node.dataset.update = status?.phase ?? 'available';
+  // One update notice through all its steps: it changes in place, never closes and reopens.
+  node.dataset.slot = 'update';
   // Byte progress is updated in place below. It must not replace the buttons,
   // collapse Details or repeatedly announce an unchanged status sentence.
   node.dataset.noticeKey = JSON.stringify([status?.phase, status?.operation, version, status?.previousVersion, status?.error, offer?.page, offer?.packageManager, state.features?.signedUpdates]);
@@ -1305,7 +1513,7 @@ function updateNotice() {
 }
 
 function renderUpdateProgress() {
-  const node = els.notices.querySelector('[data-update]');
+  const node = els.notices.querySelector('.notice-slot:not([data-leaving]) [data-update]');
   const status = state?.updateStatus;
   if (!node || !status) return;
   const size = Math.max(0, Number(status.size) || 0);
@@ -1348,21 +1556,23 @@ function renderNotices() {
     const { routing, setup } = state;
     if (routing.status === 'error' && routing.error) {
       const [first, ...rest] = routing.error.split('\n');
-      const canRetry = state.elevated || state.mode === 'proxy';
+      // Once Net Switch has stopped trying, Turn on in the top bar is the retry.
+      const canRetry = (state.elevated || state.mode === 'proxy') && routingWanted();
       // Routing that should be on is started again by itself after a while. The
       // time is given to the minute: text that changed every second would
       // rebuild the notice, and its button, under the pointer.
       const when = routing.retryAt
         ? ` Net Switch tries again by itself${routing.retryAt - Date.now() > 60_000 ? ` at ${new Date(routing.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ' shortly'}.`
         : '';
-      list.push(
-        notice(
-          'error',
-          first + when,
-          canRetry ? [actionButton('Try again', 'Starting…', 'retry', () => api('/api/routing', { on: true }))] : [],
-          rest.join('\n') || null,
-        ),
+      const failed = notice(
+        'error',
+        first + when,
+        canRetry ? [actionButton('Try again', 'Starting…', 'retry', () => api('/api/routing', { on: true }))] : [],
+        rest.join('\n') || null,
       );
+      // Its retry time changes; the notice stays open meanwhile.
+      failed.dataset.slot = 'routing-error';
+      list.push(failed);
     }
     if (routing.status === 'on' && !routing.measuring) {
       list.push(
@@ -1376,14 +1586,13 @@ function renderNotices() {
     }
     // A line that used up its data cap: its apps moved, and the person may want to raise it.
     if (routing.vpnFirewall?.steppedOut) {
-      const blocker = routing.vpnFirewall.blocker || 'Your VPN';
+      // "VPN firewall" is the engine's word when it can't tell which VPN it is.
+      const named = routing.vpnFirewall.blocker;
+      const blocker = named && named !== 'VPN firewall' ? named : 'Your VPN';
       list.push(
         notice(
           'setup',
-          `${blocker}’s kill switch blocks Net Switch. Routing paused so your VPN still works.`,
-          [],
-          null,
-          `Turn off Kill Switch in ${blocker}, or use WireGuard with Table = off.`,
+          `${blocker}’s kill switch blocks Net Switch. Routing paused so your VPN still works. Turn off its kill switch, or use WireGuard with Table = off.`,
         ),
       );
     }
@@ -1412,18 +1621,22 @@ function renderNotices() {
         if (!line.exhausted || !line.cap) continue;
         const other = standIn(line);
         const where = other ? ` Its apps use the ${other.label} until the cap resets ${resetText(line)}.` : ` It is used again ${resetText(line)}.`;
-        list.push(
-          notice('setup', `The ${line.label} has used its ${formatData(line.cap.bytes)} for ${periodWord(line.cap)}.${where}`, [
+        const used = notice('cap', `The ${line.label} has used its ${formatData(line.cap.bytes)} for ${periodWord(line.cap)}.${where}`, [
             h('button', {
               class: 'button',
               type: 'button',
               text: 'Change the cap',
               'aria-haspopup': 'dialog',
-              disabled: Boolean(busyAction),
-              onclick: () => openLinePanel(line.id),
+              'data-focus': `cap:${line.id}`,
+              'aria-disabled': busyAction ? 'true' : null,
+              onclick: () => {
+                if (!busyAction) openLinePanel(line.id);
+              },
             }),
-          ]),
-        );
+          ]);
+        // Which line its apps use can change; the notice stays open meanwhile.
+        used.dataset.slot = `cap:${line.id}`;
+        list.push(used);
       }
     }
     const main = mainLine();
@@ -1455,9 +1668,17 @@ function renderNotices() {
     if (setup.changed.keepBoth) changed.push('Wi-Fi stays connected while a cable is plugged in');
     if (changed.length) {
       list.push(
-        notice('status', `Net Switch changed Windows settings: ${changed.join(', and ')}.`, [
+        notice('done', `Net Switch changed Windows settings: ${changed.join(', and ')}.`, [
           actionButton('Undo', 'Undoing…', 'undo', () => api('/api/setup/undo', {})),
         ]),
+      );
+    }
+    if (state.usageError) {
+      list.push(
+        notice(
+          'status',
+          String(state.usageError).startsWith('Corrupt usage history') ? 'Saved data use was damaged and reset.' : 'Can’t save data use right now.',
+        ),
       );
     }
   }
@@ -1471,56 +1692,122 @@ function renderNotices() {
 
   const signature = JSON.stringify([list.map((item) => item.dataset.noticeKey ?? item.textContent), busyAction]);
   if (els.notices.dataset.signature !== signature) {
-    rebuildKeepingFocus(els.notices, () => list);
+    placeNotices(list);
     els.notices.dataset.signature = signature;
   }
   renderUpdateProgress();
 }
 
-// ------------------------------------------------------------ channel strips
-
-// A steady hue per app, so a letter avatar keeps its color from poll to poll.
-function nameHue(name) {
-  let hash = 0;
-  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return hash % 360;
+// Each notice sits in a slot kept by what it says, which opens when it comes
+// and closes when it goes; one whose buttons change is redrawn in its slot.
+// The window's first notices are just there, like the rest of the window.
+function placeNotices(list) {
+  const slots = new Map();
+  for (const slot of els.notices.children) {
+    if (!('leaving' in slot.dataset)) slots.set(slot.dataset.key, slot);
+  }
+  const kept = new Set();
+  let before = null;
+  for (const item of list) {
+    const key = item.dataset.slot ?? item.dataset.noticeKey ?? item.textContent;
+    let slot = kept.has(key) ? null : slots.get(key);
+    if (slot) rebuildKeepingFocus(slot.children[0], () => [item]);
+    else slot = h('div', { class: 'notice-slot', 'data-key': key, 'data-new': ready ? '' : null }, h('div', { class: 'notice-clip' }, item));
+    kept.add(key);
+    const next = els.notices.children[before ? [...els.notices.children].indexOf(before) + 1 : 0] ?? null;
+    if (next !== slot) {
+      if (slot.isConnected && els.notices.moveBefore) els.notices.moveBefore(slot, next);
+      else els.notices.insertBefore(slot, next);
+    }
+    before = slot;
+  }
+  for (const [key, slot] of slots) {
+    if (!kept.has(key)) closeNotice(slot);
+  }
 }
 
-function appIcon(app) {
-  if (app.hasIcon) {
-    const src = `/api/icon?key=${encodeURIComponent(app.key)}&token=${encodeURIComponent(token)}`;
-    return h('span', { class: 'app-icon has-image' }, h('img', { src, alt: '', width: 18, height: 18 }));
+function closeNotice(slot) {
+  if (typeof slot.animate !== 'function') {
+    slot.remove();
+    return;
   }
-  const avatar = h('span', { class: 'app-icon', 'aria-hidden': 'true', text: (app.name || '?').charAt(0).toUpperCase() });
-  // Set through the style object: the page's security policy allows that, not style attributes.
-  avatar.style.setProperty('--hue', String(nameHue(app.name || '?')));
-  return avatar;
+  slot.inert = true;
+  slot.dataset.leaving = '';
+  // Gone once it has closed, or soon anyway where nothing is drawn (a hidden window).
+  const remove = () => slot.remove();
+  slot.addEventListener('transitionend', (event) => {
+    if (event.target === slot && event.propertyName === 'opacity') remove();
+  });
+  setTimeout(remove, 400);
+}
+
+// ------------------------------------------------------------ apps
+
+// Icons are asked for with the window's key in a header, never in the
+// address, and kept for the window's life: one picture per app.
+const iconUrls = new Map();
+function iconUrl(key) {
+  if (!iconUrls.has(key)) {
+    iconUrls.set(
+      key,
+      fetch('/api/icon?key=' + encodeURIComponent(key), { headers: { 'X-Token': token }, credentials: 'omit' })
+        .then((response) => {
+          if (!response.ok) throw new Error('Icon unavailable');
+          return response.blob();
+        })
+        .then((blob) => URL.createObjectURL(blob))
+        .catch(() => {
+          // Asked again next time the app's row or panel is drawn.
+          iconUrls.delete(key);
+          return null;
+        }),
+    );
+  }
+  return iconUrls.get(key);
+}
+
+// An app's own icon, or the first letter of its name on a tile.
+function appIcon(app) {
+  const letter = h('span', { class: 'app-icon letter', 'aria-hidden': 'true', text: (app.name || '?').charAt(0).toUpperCase() });
+  if (!app.hasIcon || !token) return letter;
+  const image = h('img', { alt: '', width: 22, height: 22 });
+  const holder = h('span', { class: 'app-icon', 'aria-hidden': 'true' }, image);
+  iconUrl(app.key).then((url) => {
+    if (url) image.src = url;
+    else holder.replaceWith(letter);
+  });
+  return holder;
 }
 
 function createRow(app) {
   const parts = {
-    icon: h('span', { class: 'icon-slot' }),
-    name: h('span', { class: 'app-name' }),
-    badge: h('span', { class: 'badge badge-warn', text: 'Skips VPN', hidden: true }),
-    sub: h('span', { class: 'app-sub', hidden: true }),
-    meter: createMeter(ROW_CELLS, 'row'),
-    down: h('span', { class: 'rate rate-down' }),
-    up: h('span', { class: 'rate rate-up' }),
-    route: h('div', { class: 'route' }),
-    note: h('p', { class: 'strip-note', hidden: true }),
+    icon: h('span', { class: 'row-icon' }),
+    name: h('span', { class: 'row-label' }),
+    badge: h('span', { class: 'badge', text: 'Skips VPN', hidden: true }),
+    sub: h('span', { class: 'row-sub', hidden: true }),
+    rate: h('span', { class: 'row-rate' }),
+    route: h('div', { class: 'row-control' }),
   };
   // The name opens the app's panel.
   parts.open = h(
     'button',
-    { class: 'app-open', type: 'button', 'aria-haspopup': 'dialog', 'data-focus': `open:${app.key}`, onclick: () => openAppPanel(app.key) },
+    {
+      class: 'row-open',
+      type: 'button',
+      'aria-haspopup': 'dialog',
+      'data-focus': `open:${app.key}`,
+      'data-tip-cut': '',
+      onclick: () => openAppPanel(app.key),
+    },
     parts.name,
   );
-  const meta = h('div', { class: 'app-meta' }, h('div', { class: 'app-title' }, parts.open, parts.badge), parts.sub);
   const node = h(
     'li',
-    { class: 'strip' },
-    h('div', { class: 'strip-main' }, parts.icon, meta, parts.meter, parts.down, parts.up, parts.route),
-    parts.note,
+    { class: 'row', 'data-key': app.key },
+    parts.icon,
+    h('div', { class: 'row-name' }, h('div', { class: 'row-title' }, parts.open, parts.badge), parts.sub),
+    parts.rate,
+    parts.route,
   );
   const row = { node, parts, signature: {} };
   rows.set(app.key, row);
@@ -1534,217 +1821,194 @@ function maxKeys() {
   return narrowWindow.matches ? MAX_KEYS_NARROW : MAX_KEYS;
 }
 
-// One key of the segmented control. Pressing the shown choice changes nothing.
-// While a move is on its way the keys are marked unavailable rather than
-// disabled, so the keyboard focus stays on the key that was pressed.
-function lineKey(app, option, routeBlocked = false) {
-  const pending = pendingLine.has(app.key);
-  const value = option.value ?? '';
-  const pressed = !pending && (choiceOf(app) ?? '') === value;
-  const blockedHere = pressed && routeBlocked;
-  const labelText = blockedHere ? `${option.label} · Blocked` : option.label;
-  // No line changes for this app while its reconnect is running.
-  const locked = pending || busyAction === `reconnect:${app.key}`;
-  const key = h('button', {
-    class: 'key',
-    type: 'button',
-    'data-focus': `key:${app.key}:${value}`,
-    'data-blocked': blockedHere ? 'true' : null,
-    'aria-pressed': String(pressed),
-    'aria-busy': pending && pendingLine.get(app.key) === value ? 'true' : null,
-    'aria-disabled': locked ? 'true' : null,
-    title: labelText.length > 12 ? labelText : null,
-    onclick: () => {
-      if (!pressed && !locked) chooseLine(app, option.value);
-    },
-  }, h('span', { class: 'key-label', text: labelText }));
-  if (option.shared) sharedLook(key);
-  else key.dataset.color = String(option.color);
-  return key;
+// The chosen line can't carry the app right now, and why, for the tooltip
+// over its red dot; null while it can.
+function chosenLineTrouble(app) {
+  if (!routingOn() || app.blocked || sharesLines(app)) return null;
+  const home = homeLine(app);
+  if (!home) return null;
+  if (routeBlockedFor(app)) return `${home.label} is off. This app is blocked so nothing leaks.`;
+  const other = standIn(home);
+  if (other) {
+    return home.exhausted
+      ? `The ${home.label} has used its data cap, so this app uses the ${other.label} until the cap resets.`
+      : `The ${home.label} isn’t connected, so this app uses the ${other.label} until it’s back.`;
+  }
+  if (!lineUp(home)) return `The ${home.label} isn’t connected.`;
+  return null;
 }
 
-// More choices than keys fit: one list, its mark in the chosen line's color.
-function linePicker(app, options, routeBlocked = false) {
+// The app as Net Switch last reported it; a panel's app that has left the list
+// stays as it was last seen.
+function currentApp(app) {
+  return state?.apps.find((item) => item.key === app.key) ?? app;
+}
+
+// Sets an attribute, or removes it for null, only when that changes something.
+function setAttr(node, name, value) {
+  if (value === null) {
+    if (node.hasAttribute(name)) node.removeAttribute(name);
+  } else if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+}
+
+// One choice on an app's track. Built once per set of lines; paintChoices
+// marks which one is chosen. Pressing the chosen one changes nothing.
+function lineKey(app, option) {
+  const value = option.value ?? '';
+  return h(
+    'button',
+    {
+      class: 'seg',
+      type: 'button',
+      'data-focus': `key:${app.key}:${value}`,
+      'data-value': value,
+      'data-look': option.shared ? 'shared' : null,
+      'data-color': option.shared ? null : String(option.color),
+      onclick: () => chooseLine(currentApp(app), option.value),
+    },
+    // The name keeps the width of its bold form, so choosing never nudges its neighbours.
+    h('span', { class: 'seg-label', 'data-label': option.label, text: option.label }),
+  );
+}
+
+// More choices than fit side by side: one list, its dot in the chosen line's color.
+function linePicker(app, options, trouble) {
   const pending = pendingLine.has(app.key);
-  const shown = pending ? pendingLine.get(app.key) : (choiceOf(app) ?? '');
-  const chosen = options.find((option) => (option.value ?? '') === shown) ?? options[0];
-  const locked = pending || busyAction === `reconnect:${app.key}`;
+  const waiting = pending ? pendingLine.get(app.key) : null;
+  const shown = typeof waiting === 'string' ? waiting : app.blocked ? null : (choiceOf(app) ?? '');
+  const chosen = options.find((option) => (option.value ?? '') === shown) ?? null;
   const select = h(
     'select',
     {
       'aria-label': `Line for ${app.name}`,
       'data-focus': `pick:${app.key}`,
       'aria-busy': pending ? 'true' : null,
-      'aria-disabled': locked ? 'true' : null,
+      'aria-disabled': pending ? 'true' : null,
       onchange: (event) => {
-        if (locked) return;
+        if (pending) return;
         chooseLine(app, event.target.value || null);
       },
     },
-    options.map((option) => {
-      const selected = (option.value ?? '') === shown;
-      const text = selected && routeBlocked ? `${option.label} · Blocked` : option.label;
-      return h('option', { value: option.value ?? '', text, selected });
-    }),
+    // A cut-off app has no line chosen: the list says so until one is picked.
+    chosen ? null : h('option', { value: '', text: 'Blocked', disabled: true, selected: true }),
+    options.map((option) => h('option', { value: option.value ?? '', text: option.label, selected: chosen === option })),
   );
-  const pick = h('div', { class: 'pick', 'data-blocked': routeBlocked ? 'true' : null }, select);
-  if (chosen?.shared) sharedLook(pick);
-  else pick.dataset.color = String(chosen?.color ?? 0);
+  const pick = h('div', { class: 'pick', 'data-tip': trouble }, select);
+  if (!chosen) pick.dataset.look = 'plain';
+  else if (chosen.shared) pick.dataset.look = 'shared';
+  else pick.dataset.color = String(chosen.color);
+  // As on the keys: the line keeps its color, its dot turns red.
+  if (trouble) pick.dataset.down = '';
   return pick;
 }
 
-function rowNote(app) {
-  // Moving notes offer to reconnect, when the running Net Switch supports it.
-  const canReconnect = state.features?.reconnect !== false && Boolean(app.reconnectable);
-  const note = baseRowNote(app, canReconnect ? ', or press Reconnect' : '');
-  if (note && note.movable && canReconnect) note.reconnect = true;
-  return note;
+// Cuts the app off the internet, or turns it back on. paintChoices sets which.
+function banButton(app) {
+  return h(
+    'button',
+    {
+      class: 'ban',
+      type: 'button',
+      'data-focus': `ban:${app.key}`,
+      onclick: () => {
+        const now = currentApp(app);
+        setBlocked(now, !now.blocked);
+      },
+    },
+    h('span', { class: 'ico', 'data-icon': 'ban', 'aria-hidden': 'true' }),
+  );
 }
 
-// The lines an app's places send connections to now: each place's line, or
-// the line standing in for it.
-function placeLineIds(app) {
-  const ids = new Set();
-  for (const place of app.places ?? []) {
-    const line = lineById(place.line);
-    if (line) ids.add((standIn(line) ?? line).id);
+// Marks an app's track: the chosen line, a move or cut on its way, the chosen
+// line's trouble. While a move is on its way the choices are marked
+// unavailable rather than disabled, so the keyboard focus stays on the one
+// that was pressed; the highlight already goes where the app is headed.
+function paintChoices(group, app, trouble) {
+  const pending = pendingLine.has(app.key);
+  const waiting = pending ? pendingLine.get(app.key) : null;
+  const cutting = waiting !== null && typeof waiting === 'object' ? waiting.block : null;
+  let shown = app.blocked ? null : (choiceOf(app) ?? '');
+  if (typeof waiting === 'string') shown = waiting;
+  else if (cutting !== null) shown = cutting ? null : (choiceOf(app) ?? '');
+  let shownSeg = null;
+  for (const seg of group.querySelectorAll(':scope > .seg')) {
+    const value = seg.dataset.value;
+    const pressed = !pending && !app.blocked && shown === value;
+    if (shown === value) shownSeg = seg;
+    setAttr(seg, 'data-shown', shown === value ? '' : null);
+    setAttr(seg, 'aria-pressed', String(pressed));
+    setAttr(seg, 'data-down', pressed && trouble ? '' : null);
+    setAttr(seg, 'data-tip', pressed && trouble ? trouble : null);
+    setAttr(seg, 'aria-busy', pending && waiting === value ? 'true' : null);
+    setAttr(seg, 'aria-disabled', pending ? 'true' : null);
   }
-  return ids;
-}
-
-// An app's connections on lines other than the ones it belongs on (its own,
-// and those its places use, as Reconnect sees it): [[line, count], ...].
-function strayConnections(app, withOutside = false) {
-  const home = homeLine(app);
-  const placed = placeLineIds(app);
-  return allLines()
-    .filter((line) => line.id !== home?.id && !placed.has(line.id))
-    .map((line) => [line, (app.connections?.[line.id] ?? 0) + (withOutside ? (app.outside?.byLine?.[line.id] ?? 0) : 0)])
-    .filter(([, count]) => count > 0);
-}
-
-function placeText(entries) {
-  return entries.length === 1 ? `the ${entries[0][0].label}` : 'other lines';
-}
-
-// What a reconnect would interrupt: the app's connections on other lines.
-// While combining splits traffic, every sharing line is right for an app that
-// shares them, so only the connections that go around Net Switch are
-// interrupted (where is null then).
-function reconnectSummary(app) {
-  if (sharesLines(app)) return { count: app.outside?.connections ?? 0, where: null };
-  const entries = strayConnections(app, true);
-  return { count: entries.reduce((sum, [, count]) => sum + count, 0), where: placeText(entries) };
-}
-
-function baseRowNote(app, orReconnect) {
-  const done = reconnected.get(app.key);
-  if (done && Date.now() - done.at < RECONNECT_NOTE_MS) {
-    if (done.failed > 0 && done.closed === 0) {
-      return {
-        kind: 'failed',
-        text: `Couldn’t close ${app.name}’s connections. Try pausing and resuming the download in ${app.name} instead.`,
-      };
-    }
-    if (done.closed > 0) {
-      const partly = done.failed > 0 ? ` ${connectionCount(done.failed)} couldn’t be closed.` : '';
-      return { kind: 'done', text: `Connections closed. If ${app.name} stopped, press resume in ${app.name}.${partly}` };
-    }
-    return { kind: 'done', text: 'Nothing left to close: those connections had already ended.' };
+  const ban = group.querySelector(':scope > .ban');
+  if (ban) {
+    setAttr(ban, 'data-on', (cutting ?? Boolean(app.blocked)) ? '' : null);
+    setAttr(ban, 'aria-pressed', String(Boolean(app.blocked)));
+    setAttr(ban, 'aria-label', app.blocked ? `Turn internet access back on for ${app.name}` : `Cut internet access for ${app.name}`);
+    setAttr(ban, 'data-tip', app.blocked ? 'Internet access is cut. Pick a line to turn it back on.' : 'Cut internet access for this app');
+    setAttr(ban, 'aria-busy', cutting !== null ? 'true' : null);
+    setAttr(ban, 'aria-disabled', pending ? 'true' : null);
   }
-  if (!routingOn()) return null;
-  const home = homeLine(app);
-  if (!home) return null;
-  // Its line is down or over its cap, and another stands in: where the app is
-  // now is right for the moment, so nothing is offered to move.
-  const other = sharesLines(app) ? null : standIn(home);
-  if (other) {
-    const leftBehind = app.connections?.[home.id] ?? 0;
-    const why = home.exhausted ? `The ${home.label} has used its data cap` : `The ${home.label} isn’t connected`;
-    const until = home.exhausted ? 'until the cap resets' : 'until it’s back';
-    const text =
-      leftBehind > 0
-        ? `${why}, so new connections use the ${other.label}. ${connectionWord(leftBehind)} still on the ${home.label}.`
-        : `${why}, so new connections use the ${other.label} ${until}.`;
-    return { kind: 'waiting', text, color: colorOf(other.id) };
+  // Tab comes back to the chosen line, unless the keyboard is on the track now.
+  if (!group.contains(document.activeElement)) {
+    const controls = choiceControls(group);
+    setChoiceStop(group, shownSeg ?? controls.find((control) => control.tagName === 'SELECT') ?? controls[0]);
   }
-  // Connections that go around routing, usually because they were already open
-  // when routing started. Worth a note while they carry data, or when the
-  // person put this app on a line of its own.
-  const extra = app.outside;
-  if (extra && extra.connections > 0) {
-    const active = extra.rate.down + extra.rate.up >= 1024 || !extra.measured;
-    const placed = pinnedLine(app) && pinnedLine(app).id !== mainLine()?.id;
-    if (active || placed) {
-      const count = extra.connections;
-      const text = extra.beforeRouting
-        ? `${connectionCount(count)} started before routing was on, so Net Switch can’t move ${count === 1 ? 'it' : 'them'}. Try pausing and resuming the download in ${app.name}${orReconnect}.`
-        : `${connectionCount(count)} ${count === 1 ? 'goes' : 'go'} around Net Switch, so ${count === 1 ? 'it' : 'they'} can’t be moved.`;
-      return { kind: 'outside', text, movable: true };
-    }
-  }
-  // While combining splits traffic, connections on any sharing line are where
-  // they belong for an app that shares them.
-  if (!sharesLines(app)) {
-    const stray = strayConnections(app);
-    const count = stray.reduce((sum, [, n]) => sum + n, 0);
-    if (count > 0) {
-      return {
-        kind: 'moving',
-        text: `${connectionWord(count)} still on ${placeText(stray)}. To move a running download, try pausing and resuming it in ${app.name}${orReconnect}.`,
-        movable: true,
-      };
-    }
-  }
-  return null;
+  placeThumb(group);
 }
 
-function reconnectButton(app) {
-  const home = homeLine(app);
-  const title = sharesLines(app)
-    ? `Closes ${app.name}’s connections that go around Net Switch, so new ones are shared.`
-    : `Closes ${app.name}’s connections that aren’t on the ${home?.label ?? 'main line'}, so new ones use the ${home?.label ?? 'main line'}.`;
-  return h('button', {
-    class: 'button',
-    type: 'button',
-    text: 'Reconnect',
-    disabled: Boolean(busyAction),
-    title,
-    onclick: () => askToReconnect(app),
-  });
+// The chosen line's highlight is one layer under the track that slides from
+// the last choice to the new one, its color changing on the way. It is
+// placed without moving when it first shows, and when the track changes size.
+function placeThumb(group, instant = false) {
+  const thumb = group.querySelector(':scope > .choice-thumb');
+  const fill = thumb?.firstElementChild;
+  if (!fill || !group.isConnected) return;
+  const seg = group.querySelector(':scope > .seg[data-shown]');
+  if (!seg) {
+    if (instant) thumb.style.transition = 'none';
+    thumb.dataset.hidden = '';
+    if (instant) restoreTransition(thumb);
+    return;
+  }
+  // Measured against the layer, which spans the track inside its padding.
+  const left = seg.offsetLeft - thumb.offsetLeft;
+  const right = thumb.offsetWidth - left - seg.offsetWidth;
+  const clip = `inset(0 ${right}px 0 ${left}px round 7px)`;
+  const look = `${clip}|${seg.dataset.look ?? ''}|${seg.dataset.color ?? ''}`;
+  const hidden = 'hidden' in thumb.dataset;
+  if (thumb.dataset.place === look && !hidden) return;
+  const jump = instant || hidden || !thumb.dataset.place;
+  if (jump) {
+    thumb.style.transition = 'none';
+    fill.style.transition = 'none';
+  }
+  fill.style.setProperty('clip-path', clip);
+  setAttr(thumb, 'data-look', seg.dataset.look ?? null);
+  setAttr(thumb, 'data-color', seg.dataset.color ?? null);
+  thumb.dataset.place = look;
+  if (instant) delete thumb.dataset.hidden;
+  if (jump) restoreTransition(thumb, fill);
+  // Shown again after a cut: placed at once, then faded in.
+  delete thumb.dataset.hidden;
 }
 
-// The second step: say exactly what will be interrupted before doing it.
-function reconnectConfirmation(app) {
-  const { count, where } = reconnectSummary(app);
-  const busy = busyAction === `reconnect:${app.key}`;
-  const what = where
-    ? `the ${connectionCount(count)} ${app.name} has on ${where}`
-    : `${app.name}’s ${connectionCount(count)} that ${count === 1 ? 'goes' : 'go'} around Net Switch`;
-  return [
-    h('span', {
-      text: `This interrupts ${what}. A download may need you to press resume, or may start over.`,
-    }),
-    h(
-      'span',
-      { class: 'note-actions' },
-      h('button', {
-        class: 'button',
-        type: 'button',
-        text: busy ? 'Closing…' : 'Close connections',
-        disabled: Boolean(busyAction),
-        onclick: () => reconnect(app),
-      }),
-      h('button', {
-        class: 'button button-quiet',
-        type: 'button',
-        text: 'Cancel',
-        disabled: busy,
-        onclick: cancelReconnect,
-      }),
-    ),
-  ];
+// Applies what was just set without a transition, then gives the transitions back.
+function restoreTransition(...nodes) {
+  void nodes[0].offsetWidth;
+  for (const node of nodes) node.style.removeProperty('transition');
 }
+
+const choiceSizes = typeof ResizeObserver === 'function'
+  ? new ResizeObserver((entries) => {
+      for (const { target } of entries) {
+        if (target.isConnected) placeThumb(target, true);
+        else choiceSizes.unobserve(target);
+      }
+    })
+  : null;
 
 // The app's own line is a VPN or proxy line that is blocked right now.
 function routeBlockedFor(app) {
@@ -1752,15 +2016,56 @@ function routeBlockedFor(app) {
   return Boolean(routingOn() && home && isVirtualLine(home) && home.blocked && !home.exhausted);
 }
 
-// The app's line choice: keys, or a list when more choices than keys fit.
-function lineControl(app, options, useList, routeBlocked) {
-  if (!app.switchable) return h('div', { class: 'keys' }, h('span', { class: 'key-placeholder', text: 'Can’t be moved' }));
-  if (useList || routeBlocked) return linePicker(app, options, routeBlocked);
-  return h(
-    'div',
-    { class: 'keys', role: 'group', 'aria-label': `Line for ${app.name}` },
-    options.map((option) => lineKey(app, option, routeBlocked)),
-  );
+// The app's line choice: Shared and each line side by side (or a list when
+// more choices than that fit), then the cut-off button. An app Net Switch
+// can't close connections for, such as a Windows service, can't be cut off:
+// it keeps the button's room, so the choices line up with the other rows.
+function lineControl(app, options, useList) {
+  if (!app.switchable) return [h('span', { class: 'cant-move', text: 'Can’t be moved' })];
+  const trouble = chosenLineTrouble(app);
+  const canCut = Boolean(app.reconnectable);
+  const choices = useList
+    ? [linePicker(app, options, trouble)]
+    : [h('span', { class: 'choice-thumb', 'aria-hidden': 'true', 'data-hidden': '' }, h('i')), ...options.map((option) => lineKey(app, option))];
+  const group = h('div', { class: 'choice', role: 'toolbar', 'aria-label': `Line for ${app.name}` }, choices, canCut ? banButton(app) : null);
+  paintChoices(group, app, trouble);
+  choiceSizes?.observe(group);
+  return [group, canCut ? null : h('span', { class: 'ban-space', 'aria-hidden': 'true' })];
+}
+
+// Each row's choices are one Tab stop, so 30 apps don't take 150 presses to
+// get past: Tab lands on the chosen line, the arrow keys move between the
+// lines and the cut-off button, and Enter or Space picks. Moving never picks,
+// since a pick moves the app's connections.
+function choiceControls(group) {
+  return [...group.querySelectorAll(':scope > .seg, :scope > .pick > select, :scope > .ban')];
+}
+
+function setChoiceStop(group, stop) {
+  for (const control of choiceControls(group)) {
+    const index = control === stop ? 0 : -1;
+    if (control.tabIndex !== index) control.tabIndex = index;
+  }
+}
+
+// On every track: the app rows and an app's panel.
+function startChoiceKeys() {
+  document.addEventListener('keydown', (event) => {
+    const group = event.target.closest?.('.choice');
+    const step = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity }[event.key];
+    if (!group || step === undefined || event.altKey || event.ctrlKey || event.metaKey) return;
+    const controls = choiceControls(group);
+    const at = controls.indexOf(event.target);
+    if (at === -1) return;
+    event.preventDefault();
+    const next = Number.isFinite(step) ? controls[Math.min(Math.max(at + step, 0), controls.length - 1)] : controls.at(step < 0 ? 0 : -1);
+    next.focus();
+  });
+  // The control last moved to stays the stop, until the keyboard leaves the track.
+  document.addEventListener('focusin', (event) => {
+    const group = event.target.closest?.('.choice');
+    if (group && choiceControls(group).includes(event.target)) setChoiceStop(group, event.target);
+  });
 }
 
 // An app Net Switch can tell apart has a panel for its line and places.
@@ -1797,9 +2102,10 @@ function updateRow(row, app, options, useList) {
     parts.icon.replaceChildren(appIcon(app));
     row.signature.icon = iconSignature;
   }
-  if (parts.name.textContent !== app.name) parts.name.textContent = app.name;
-  parts.name.title = app.path || 'This app could not be identified';
+  setText(parts.name, app.name);
   parts.open.disabled = !hasPanel(app);
+  if (app.blocked) row.node.dataset.blocked = '';
+  else delete row.node.dataset.blocked;
 
   const main = mainLine();
   const pinned = pinnedLine(app);
@@ -1820,76 +2126,82 @@ function updateRow(row, app, options, useList) {
     row.signature.sub = subSignature;
   }
 
-  // Without current measurements show nothing rather than a false zero.
+  // Its speed, or "Blocked" while it is cut off. Without current measurements
+  // show nothing rather than a false zero.
   const current = measuring();
-  const lit = current ? litCells(app.rate.down, ROW_CELLS) : 0;
-  setMeter(parts.meter, rowSegments(app, lit));
-
-  parts.down.textContent = current ? formatRate(app.rate.down) : '';
-  parts.up.textContent = current ? formatRate(app.rate.up) : '';
-  if (app.rate.down < 1) parts.down.dataset.idle = '';
-  else delete parts.down.dataset.idle;
-  if (app.rate.up < 1) parts.up.dataset.idle = '';
-  else delete parts.up.dataset.idle;
-
-  const routeBlocked = routeBlockedFor(app);
-
-  const keysSignature = JSON.stringify([
-    app.switchable,
-    choiceOf(app),
-    routeBlocked,
-    pendingLine.get(app.key) ?? null,
-    busyAction === `reconnect:${app.key}`,
-    options,
-    useList,
-    app.name,
-    combining() ? sharingLines().map((line) => line.id) : null,
-  ]);
-  if (row.signature.keys !== keysSignature) {
-    const control = lineControl(app, options, useList, routeBlocked);
-    rebuildKeepingFocus(parts.route, () => [control], `route:${app.key}`);
-    row.signature.keys = keysSignature;
-  }
-
+  setText(parts.rate, app.blocked ? 'Blocked' : current ? formatRate(app.rate.down) : '');
   const idle = !current || (app.rate.down < 1 && app.rate.up < 1);
   if (idle) row.node.dataset.idle = '';
   else delete row.node.dataset.idle;
 
-  const note = rowNote(app);
-  // A confirmation only makes sense while there is still something to reconnect.
-  if (confirmingReconnect === app.key && !note?.reconnect) confirmingReconnect = null;
-  const confirming = confirmingReconnect === app.key;
-  parts.note.hidden = !note;
-  const noteSignature = note
-    ? `${note.kind}|${note.text}|${note.color ?? ''}|${Boolean(note.reconnect)}|${confirming}|${confirming ? reconnectSummary(app).count : ''}|${busyAction}|${sharing()}`
-    : '';
-  if (note && row.signature.note !== noteSignature) {
-    parts.note.dataset.kind = confirming ? 'confirm' : note.kind;
-    if (note.color !== undefined && !confirming) parts.note.dataset.color = String(note.color);
-    else delete parts.note.dataset.color;
-    if (confirming) {
-      parts.note.replaceChildren(...reconnectConfirmation(app));
-    } else {
-      const content = [h('span', { text: note.text })];
-      if (note.reconnect) content.push(reconnectButton(app));
-      parts.note.replaceChildren(...content);
-    }
+  // The track is built once per set of lines and marked in place, so its
+  // highlight can slide; the list (when the choices don't fit) is rebuilt.
+  const inPlace = app.switchable && !useList;
+  const trouble = chosenLineTrouble(app);
+  const keysSignature = JSON.stringify([
+    app.switchable,
+    app.reconnectable,
+    options,
+    useList,
+    app.name,
+    ...(inPlace ? [] : [Boolean(app.blocked), choiceOf(app), trouble, pendingLine.get(app.key) ?? null]),
+  ]);
+  if (row.signature.keys !== keysSignature) {
+    rebuildKeepingFocus(parts.route, () => lineControl(app, options, useList), `key:${app.key}:${choiceOf(app) ?? ''}`);
+    row.signature.keys = keysSignature;
+  } else if (inPlace) {
+    const group = parts.route.querySelector(':scope > .choice');
+    if (group) paintChoices(group, app, trouble);
   }
-  row.signature.note = noteSignature;
+}
+
+// Cut-off apps sit at the bottom; the rest by how much they use, busiest first.
+function sortApps(apps) {
+  return [...apps].sort(
+    (a, b) => Number(Boolean(a.blocked)) - Number(Boolean(b.blocked)) || b.sortScore - a.sortScore || a.name.localeCompare(b.name),
+  );
+}
+
+// While the pointer is over the list or the keyboard is in it, the rows hold
+// their places, so a row never moves under the mouse and a second click on the
+// cut-off button undoes the first; new apps join at the bottom meanwhile. A
+// clicked button keeps the focus after the pointer leaves, so only a focus the
+// keyboard put there, in the window in front, counts.
+let pointerInList = false;
+
+function startListHold() {
+  els.apps.addEventListener('pointerenter', () => {
+    pointerInList = true;
+  });
+  els.apps.addEventListener('pointerleave', () => {
+    pointerInList = false;
+  });
 }
 
 function renderApps() {
   const apps = state.apps;
   const byKey = new Map(apps.map((app) => [app.key, app]));
   const now = Date.now();
-  const unseen = apps.some((app) => !order.includes(app.key));
-  if (unseen || now - lastSortAt > RESORT_MS) {
-    order = [...apps]
-      .sort((a, b) => b.sortScore - a.sortScore || a.name.localeCompare(b.name))
-      .map((app) => app.key);
+  const unseen = apps.filter((app) => !order.includes(app.key));
+  const held = pointerInList || (document.hasFocus() && els.apps.querySelector(':focus-visible') !== null);
+  if (!held && (unseen.length > 0 || now - lastSortAt > RESORT_MS)) {
+    order = sortApps(apps).map((app) => app.key);
     lastSortAt = now;
+  } else if (unseen.length > 0) {
+    order = [...order, ...sortApps(unseen).map((app) => app.key)];
   }
   order = order.filter((key) => byKey.has(key));
+
+  // Rows that change places glide there (FLIP): where each one is now, then
+  // from there to its new place. Gone rows go at once; the rest close up.
+  const placed = [...els.apps.children].map((node) => node.dataset.key);
+  const moving = placed.some((key) => !byKey.has(key)) || placed.join('\n') !== order.filter((key) => rows.has(key)).join('\n');
+  const glide = ready && moving && canMove() && !els.apps.hidden;
+  const before = new Map();
+  if (glide) {
+    for (const [key, row] of rows) before.set(key, row.node.getBoundingClientRect().top);
+    for (const row of rows.values()) row.glide?.cancel();
+  }
 
   for (const [key, row] of rows) {
     if (!byKey.has(key)) {
@@ -1899,47 +2211,64 @@ function renderApps() {
   }
   const options = lineOptions();
   const useList = options.length > maxKeys();
+  const added = [];
   order.forEach((key, index) => {
     const app = byKey.get(key);
-    const row = rows.get(key) ?? createRow(app);
+    let row = rows.get(key);
+    if (!row) {
+      row = createRow(app);
+      added.push(row);
+    }
     updateRow(row, app, options, useList);
-    if (els.apps.children[index] !== row.node) els.apps.insertBefore(row.node, els.apps.children[index] ?? null);
+    const next = els.apps.children[index] ?? null;
+    if (next === row.node) return;
+    // A move keeps the row's focus and running transitions where the browser can.
+    if (row.node.isConnected && els.apps.moveBefore) els.apps.moveBefore(row.node, next);
+    else els.apps.insertBefore(row.node, next);
   });
 
-  els.legends.hidden = apps.length === 0;
-  // The route column widens with the number of keys; a list takes a fixed width.
-  els.channels.dataset.keys = useList ? 'list' : String(options.length);
+  if (glide) {
+    for (const [key, top] of before) {
+      const row = rows.get(key);
+      const shift = row ? top - row.node.getBoundingClientRect().top : 0;
+      if (Math.abs(shift) < 1) continue;
+      row.glide = animateNode(row.node, [{ transform: `translateY(${shift}px)` }, { transform: 'none' }], 250, '--ease-in-out');
+    }
+  }
+  // A new app fades in; the list's first apps just appear with the window.
+  if (ready) {
+    for (const row of added) animateNode(row.node, [{ opacity: 0 }, { opacity: 1 }], 150, '--ease-out');
+  }
   renderEmpty(apps.length === 0);
 }
 
+// What the list says instead of apps: routing off, starting or stopping, or no app online.
 function renderEmpty(isEmpty) {
-  const status = state.routing.status;
+  // Stopped for good after failing reads as off: every app uses Windows' connection.
+  const status = state.routing.status === 'error' && !routingWanted() ? 'off' : state.routing.status;
+  let signature = '';
+  let text = '';
+  if (status === 'off') {
+    signature = 'off';
+    text = 'Routing is off. Every app uses Windows’ normal connection.';
+  } else if (status === 'starting') {
+    signature = 'starting';
+    text = 'Starting routing…';
+  } else if (status === 'stopping') {
+    signature = 'stopping';
+    text = 'Turning off routing…';
+  }
+  els.listMessage.hidden = signature === '';
+  if (els.listMessage.dataset.signature !== signature) {
+    els.listMessage.replaceChildren(...(text ? [h('p', { text })] : []));
+    els.listMessage.dataset.signature = signature;
+  }
+  // While routing is off the apps' choices still count, but the list makes way for why nothing moves.
+  els.apps.hidden = status === 'off' || isEmpty;
   const showEmpty = isEmpty && status === 'on';
   els.empty.hidden = !showEmpty;
   if (showEmpty && !els.empty.hasChildNodes()) {
     els.empty.append(h('p', { text: 'No app is using the internet right now.' }));
-  }
-
-  // Above the strips: what happens to every app while routing isn't on.
-  let signature = '';
-  let content = [];
-  if (status === 'off') {
-    signature = `off|${busyAction}`;
-    content = [
-      h('p', { text: 'Routing is off. Every app uses Windows’ normal connection.' }),
-      actionButton('Turn on routing', 'Starting…', 'routing-on', () => api('/api/routing', { on: true })),
-    ];
-  } else if (status === 'starting') {
-    signature = 'starting';
-    content = [h('p', { text: 'Starting routing…' })];
-  } else if (status === 'stopping') {
-    signature = 'stopping';
-    content = [h('p', { text: 'Turning off routing…' })];
-  }
-  els.listMessage.hidden = signature === '';
-  if (els.listMessage.dataset.signature !== signature) {
-    els.listMessage.replaceChildren(...content);
-    els.listMessage.dataset.signature = signature;
   }
 }
 
@@ -2016,31 +2345,52 @@ async function loadInstalled() {
   }
 }
 
-// The line an app is on already, by its program path.
+// The app Net Switch already knows by this name or program path. Windows
+// paths ignore case; a Linux app's own name doesn't.
+function knownApp(path) {
+  return state.apps.find(
+    (item) => item.identity === path || item.key === path || (path.includes('\\') ? item.path.toLowerCase() === path.toLowerCase() : item.path === path),
+  );
+}
+
+// The line an app is on already: null for none, 'blocked' while it is cut off.
 function lineOfPath(path) {
-  const app = state.apps.find((item) => item.path.toLowerCase() === path.toLowerCase());
+  const app = knownApp(path);
+  if (app?.blocked) return 'blocked';
   return app?.line ? lineById(app.line) : null;
+}
+
+// Puts an app from the Start menu on a line, or cuts it off, before it runs.
+async function pickInstalledLine(appTarget, change) {
+  if (busyAction) return;
+  const ok = await run('add-app', () => api('/api/app-line', { path: appTarget, ...change }));
+  if (ok) closePanel();
 }
 
 function buildAppsPanel() {
   const busy = Boolean(busyAction);
   const query = appQuery.trim().toLowerCase();
-  const search = h('input', {
-    id: 'app-search',
-    class: 'input',
-    type: 'search',
-    placeholder: 'Search',
-    autocomplete: 'off',
-    spellcheck: 'false',
-    'aria-label': 'Search the apps',
-    'aria-controls': 'app-choices',
-    'data-focus': 'app-search',
-    value: appQuery,
-    oninput: (event) => {
-      appQuery = event.target.value;
-      render();
-    },
-  });
+  const search = h(
+    'div',
+    { class: 'search' },
+    h('span', { class: 'ico', 'data-icon': 'search', 'aria-hidden': 'true' }),
+    h('input', {
+      id: 'app-search',
+      class: 'input',
+      type: 'search',
+      placeholder: 'Search',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      'aria-label': 'Search the apps',
+      'aria-controls': 'app-choices',
+      'data-focus': 'app-search',
+      value: appQuery,
+      oninput: (event) => {
+        appQuery = event.target.value;
+        render();
+      },
+    }),
+  );
 
   let body;
   if (installedError) {
@@ -2065,8 +2415,12 @@ function buildAppsPanel() {
           'ul',
           { id: 'app-choices', class: 'app-choices', 'aria-label': 'Apps in the Start menu' },
           shown.map((app) => {
-            const picked = pickedApp === app.path;
-            const current = lineOfPath(app.path);
+            // A sandboxed Linux app goes by its own name; any other by its program path.
+            const appTarget = app.identity ?? app.path;
+            const picked = pickedApp === appTarget;
+            const current = lineOfPath(appTarget);
+            const cut = current === 'blocked';
+            const where = cut ? 'Blocked' : current ? `On the ${current.label}` : null;
             return h(
               'li',
               { class: 'app-choice', 'data-picked': picked ? '' : null },
@@ -2075,43 +2429,53 @@ function buildAppsPanel() {
                 {
                   class: 'app-choice-name',
                   type: 'button',
-                  'data-focus': `app-choice:${app.path}`,
+                  'data-focus': `app-choice:${appTarget}`,
                   'aria-expanded': String(picked),
-                  title: app.path,
                   onclick: () => {
-                    pickedApp = picked ? null : app.path;
+                    pickedApp = picked ? null : appTarget;
                     render();
                   },
                 },
                 // The icon endpoint takes the program path as its key too.
                 appIcon({ name: app.name, key: app.key ?? app.path, hasIcon: Boolean(app.hasIcon) }),
                 h('span', { class: 'app-choice-label', text: app.name }),
-                current ? h('span', { class: 'app-choice-line', text: `On the ${current.label}` }) : null,
+                where ? h('span', { class: 'app-choice-line', text: where }) : null,
               ),
               picked
                 ? h(
                     'div',
-                    { class: 'keys', role: 'group', 'aria-label': `Line for ${app.name}` },
-                    allLines().map((line, index) => {
-                      const key = h(
+                    { class: 'choice', role: 'group', 'aria-label': `Line for ${app.name}` },
+                    allLines().map((line, index) =>
+                      h(
                         'button',
                         {
-                          class: 'key',
+                          class: 'seg',
                           type: 'button',
-                          'data-focus': `app-line:${app.path}:${line.id}`,
-                          'aria-pressed': String(current?.id === line.id),
+                          'data-color': String(index % PALETTE_SIZE),
+                          'data-focus': `app-line:${appTarget}:${line.id}`,
+                          'aria-pressed': String(!cut && current?.id === line.id),
                           'aria-disabled': busy ? 'true' : null,
-                          onclick: async () => {
-                            if (busyAction || current?.id === line.id) return;
-                            const ok = await run('add-app', () => api('/api/app-line', { path: app.path, line: line.id }));
-                            if (ok) closePanel();
+                          onclick: () => {
+                            if (cut || current?.id !== line.id) pickInstalledLine(appTarget, { line: line.id });
                           },
                         },
-                        h('span', { class: 'key-label', text: line.label }),
-                      );
-                      key.dataset.color = String(index % PALETTE_SIZE);
-                      return key;
-                    }),
+                        h('span', { class: 'seg-label', text: line.label }),
+                      ),
+                    ),
+                    h(
+                      'button',
+                      {
+                        class: 'ban',
+                        type: 'button',
+                        'data-focus': `app-line:${appTarget}:block`,
+                        'data-tip': cut ? 'Internet access is cut. Pick a line to turn it back on.' : 'Cut internet access for this app',
+                        'aria-label': cut ? `Turn internet access back on for ${app.name}` : `Cut internet access for ${app.name}`,
+                        'aria-pressed': String(cut),
+                        'aria-disabled': busy ? 'true' : null,
+                        onclick: () => pickInstalledLine(appTarget, { block: !cut }),
+                      },
+                      h('span', { class: 'ico', 'data-icon': 'ban', 'aria-hidden': 'true' }),
+                    ),
                   )
                 : null,
             );
@@ -2121,7 +2485,7 @@ function buildAppsPanel() {
   }
 
   return [
-    panelHead('Add an app', 'Choose its line before it starts'),
+    panelHead('Add an app', 'Choose its line before it starts', 'add'),
     h('div', { class: 'panel-body' }, panelError(), h('section', { class: 'panel-section apps-section' }, search, body)),
   ];
 }
@@ -2162,7 +2526,7 @@ function placeRow(app, place, index) {
   const label = placeLabel(place);
   const pick = h(
     'div',
-    { class: 'pick pick-small', 'data-color': String(colorOf(place.line)) },
+    { class: 'pick', 'data-color': String(colorOf(place.line)) },
     h(
       'select',
       {
@@ -2181,24 +2545,28 @@ function placeRow(app, place, index) {
       allLines().map((line) => h('option', { value: line.id, text: line.label, selected: line.id === place.line })),
     ),
   );
-  const remove = h('button', {
-    class: 'icon-button icon-close',
-    type: 'button',
-    'aria-label': `Remove ${label}`,
-    title: 'Remove',
-    'data-focus': `place-remove:${index}`,
-    'aria-disabled': busy ? 'true' : null,
-    onclick: async () => {
-      if (busyAction) return;
-      await changePlace(app, place, index, { remove: true });
-      // The last place is gone: the keyboard goes on to the box for a new one.
-      if (document.activeElement === els.panel.querySelector('[data-focus="close"]')) focusField('place');
+  const remove = h(
+    'button',
+    {
+      class: 'icon-button',
+      type: 'button',
+      'aria-label': `Remove ${label}`,
+      'data-tip': 'Remove',
+      'data-focus': `place-remove:${index}`,
+      'aria-disabled': busy ? 'true' : null,
+      onclick: async () => {
+        if (busyAction) return;
+        await changePlace(app, place, index, { remove: true });
+        // The last place is gone: the keyboard goes on to the box for a new one.
+        if (document.activeElement === els.panel.querySelector('[data-focus="close"]')) focusField('place');
+      },
     },
-  });
+    h('span', { class: 'ico', 'data-icon': 'close', 'aria-hidden': 'true' }),
+  );
   // The site, and its ports under it, so a long name never hides them.
   const where = h(
     'span',
-    { class: 'place-where', title: label },
+    { class: 'place-where' },
     h('span', { class: place.site ? 'place-site' : 'place-site place-any', translate: place.site ? 'no' : null, text: place.site || 'Any site' }),
     place.port ? h('span', { class: 'place-port', text: portText(place) }) : null,
   );
@@ -2208,11 +2576,17 @@ function placeRow(app, place, index) {
 function buildAppPanel(app) {
   const busy = Boolean(busyAction);
   const options = lineOptions();
+  const trouble = chosenLineTrouble(app);
   const lineSection = h(
     'section',
     { class: 'panel-section' },
     h('span', { class: 'field-label', text: 'Line' }),
-    lineControl(app, options, options.length > MAX_KEYS, routeBlockedFor(app)),
+    h('div', { class: 'panel-choice' }, lineControl(app, options, options.length > MAX_KEYS)),
+    app.blocked
+      ? h('p', { class: 'setting-help', text: 'Internet access is cut. Pick a line to turn it back on.' })
+      : trouble
+        ? h('p', { class: 'setting-help', text: trouble })
+        : null,
   );
 
   const places = app.places ?? [];
@@ -2260,7 +2634,7 @@ function buildAppPanel(app) {
   });
   const linePick = h(
     'div',
-    { class: 'pick pick-small place-line', 'data-color': String(colorOf(chosen?.id)) },
+    { class: 'pick place-line', 'data-color': String(colorOf(chosen?.id)) },
     h(
       'select',
       {
@@ -2289,7 +2663,7 @@ function buildAppPanel(app) {
       h('div', { class: 'place-col' }, h('label', { class: 'place-label', for: 'place-site', text: 'Site or address' }), site),
       h('div', { class: 'place-col' }, h('label', { class: 'place-label', for: 'place-port', text: 'Port' }), port),
     ),
-    fieldError('place') ?? h('p', { class: 'field-help', id: 'place-help', text: 'A site also covers the names under it, like www.callofduty.com.' }),
+    fieldError('place') ?? h('p', { class: 'field-help', id: 'place-help', text: 'A site also covers the names under it.' }),
     h(
       'div',
       { class: 'place-actions' },
@@ -2311,42 +2685,61 @@ function buildAppPanel(app) {
     form,
   );
 
-  return [panelHead(app.name, null, appIcon(app)), h('div', { class: 'panel-body' }, panelError(), lineSection, placesSection)];
+  // Under its name: what it does right now, kept up to date in place (renderPanel).
+  const head = panelHead(app.name, null, appIcon(app));
+  head.querySelector('.panel-title').append(h('p', { class: 'panel-detail', 'data-live': 'rate', hidden: true }));
+  return [head, h('div', { class: 'panel-body' }, panelError(), lineSection, placesSection)];
+}
+
+function appRateText(app) {
+  return `${formatRate(app.rate.down)} down · ${formatRate(app.rate.up)} up`;
 }
 
 function closePanel() {
   if (els.panel.open) els.panel.close();
 }
 
-function panelHead(title, detail, icon = null) {
+// A panel's head: its picture (a line's icon on a tile, Net Switch's mark, an
+// app's icon), title and one line under it, and Close.
+function panelHead(title, detail, icon = null, color = null) {
+  let picture = icon;
+  if (icon === 'mark') {
+    picture = h('span', { class: 'mark', 'aria-hidden': 'true' }, h('i'), h('i'));
+  } else if (typeof icon === 'string') {
+    picture = h(
+      'span',
+      { class: color === null ? 'tile neutral' : 'tile', 'data-color': color === null ? null : String(color), 'aria-hidden': 'true' },
+      h('span', { class: 'ico', 'data-icon': icon }),
+    );
+  }
   return h(
     'header',
     { class: 'panel-head' },
-    icon,
+    picture,
+    h('div', { class: 'panel-title' }, h('h2', { id: 'panel-title', text: title }), detail ? h('p', { class: 'panel-detail', text: detail }) : null),
     h(
-      'div',
-      { class: 'panel-title' },
-      h('h2', { id: 'panel-title', text: title, title }),
-      detail ? h('p', { text: detail, title: detail }) : null,
+      'button',
+      {
+        class: 'icon-button',
+        type: 'button',
+        'aria-label': 'Close',
+        'data-tip': 'Close (Esc)',
+        'data-focus': 'close',
+        onclick: closePanel,
+      },
+      h('span', { class: 'ico', 'data-icon': 'close', 'aria-hidden': 'true' }),
     ),
-    h('button', {
-      class: 'icon-button icon-close',
-      type: 'button',
-      'aria-label': 'Close',
-      title: 'Close (Esc)',
-      'data-focus': 'close',
-      onclick: closePanel,
-    }),
   );
 }
 
 // An on/off setting: its name and what it does on the left, the switch on the
 // right. While something else is saving it is marked unavailable, not
 // disabled, so the keyboard focus stays on it.
-function switchRow({ id, name, help, checked, busy, disabled, onToggle }) {
+// follow: the row belongs with the one above it, with no rule between them.
+function switchRow({ id, name, help, checked, busy, disabled, onToggle, follow = false }) {
   return h(
     'div',
-    { class: 'setting' },
+    { class: follow ? 'setting setting-follow' : 'setting' },
     h(
       'div',
       { class: 'setting-text' },
@@ -2683,8 +3076,7 @@ function buildProxyFormPanel() {
   if (!proxyDraft) openProxyForm(editLine?.id ?? null);
   const draft = proxyDraft;
   const busy = Boolean(busyAction);
-  const colorIndex = editLine ? colorOf(editLine.id) : 3;
-  const icon = h('span', { class: 'line-icon', 'data-icon': 'proxy', 'data-color': String(colorIndex), 'aria-hidden': 'true' });
+  const colorIndex = editLine ? colorOf(editLine.id) : null;
 
   const carriers = [
     { value: 'local', label: 'This PC (127.0.0.1)', local: true },
@@ -2698,7 +3090,7 @@ function buildProxyFormPanel() {
     'div',
     {
       class: 'pick',
-      'data-look': chosenCarrier.local ? 'local' : null,
+      'data-look': chosenCarrier.local ? 'plain' : null,
       'data-color': chosenCarrier.local ? null : String(chosenCarrier.color ?? 0),
     },
     h(
@@ -2728,14 +3120,14 @@ function buildProxyFormPanel() {
       h('span', { class: 'field-label', text: 'Protocol' }),
       h(
         'div',
-        { class: 'keys keys-plain', role: 'group', 'aria-label': 'Proxy protocol' },
+        { class: 'segmented', role: 'group', 'aria-label': 'Proxy protocol' },
         [
           ['socks5', 'SOCKS5'],
           ['http', 'HTTP'],
           ['https', 'HTTPS'],
         ].map(([value, label]) =>
           h('button', {
-            class: 'key',
+            class: 'seg',
             type: 'button',
             'data-focus': `proxy-proto:${value}`,
             'aria-pressed': String(draft.protocol === value),
@@ -2956,7 +3348,7 @@ function buildProxyFormPanel() {
     authSection,
   );
 
-  return [panelHead(editLine ? 'Edit proxy' : 'Add proxy', 'SOCKS5 or HTTP proxy', icon), form];
+  return [panelHead(editLine ? 'Edit proxy' : 'Add proxy', 'SOCKS5, HTTP or HTTPS', 'proxy', colorIndex), form];
 }
 
 function buildCapControls(line, busy, meteredHelp) {
@@ -2964,7 +3356,8 @@ function buildCapControls(line, busy, meteredHelp) {
     switchRow({
       id: 'line-metered',
       name: 'Metered',
-      help: meteredHelp,
+      // Once it is on, the data cap row below says what it counted.
+      help: line.metered ? null : meteredHelp,
       checked: Boolean(line.metered),
       busy: busyAction === 'line-metered',
       disabled: busy,
@@ -2977,11 +3370,13 @@ function buildCapControls(line, busy, meteredHelp) {
       switchRow({
         id: 'line-cap',
         name: 'Data cap',
-        help: line.cap || drafts.cap ? null : 'Stop using this line for a while once it has used a set amount.',
+        // How much is used so far, kept current while the panel is open.
+        help: line.cap ? capUsedText(line) : drafts.cap ? null : 'Stop using this line for a while once it has used a set amount.',
         checked: editing,
         busy: busyAction === 'line-cap-off',
         disabled: busy,
         onToggle: () => toggleCap(line),
+        follow: true,
       }),
     );
     if (editing) {
@@ -3033,10 +3428,10 @@ function buildCapControls(line, busy, meteredHelp) {
             ),
             h(
               'div',
-              { class: 'keys keys-plain', role: 'group', 'aria-label': 'Cap per' },
+              { class: 'segmented', role: 'group', 'aria-label': 'Cap per' },
               ['day', 'month'].map((value) =>
                 h('button', {
-                  class: 'key',
+                  class: 'seg',
                   type: 'button',
                   'data-focus': `cap-${value}`,
                   'aria-pressed': String(period === value),
@@ -3081,11 +3476,6 @@ function buildCapControls(line, busy, meteredHelp) {
               )
             : null,
           fieldError('cap'),
-          h('p', {
-            class: 'field-help',
-            'data-live': 'usage',
-            text: capHelp(line, period),
-          }),
         ),
       );
     }
@@ -3108,7 +3498,7 @@ function buildRemoveConfirm(line, index, main, restartNote, busy) {
       'div',
       { class: 'confirm-actions' },
       h('button', {
-        class: 'button button-danger',
+        class: 'button button-destructive',
         type: 'button',
         'data-focus': 'remove-confirm',
         text: busyAction === 'line-remove' ? 'Removing…' : 'Remove line',
@@ -3142,8 +3532,22 @@ function buildLinePanel(line) {
   const where = line.vpn
     ? `${line.alias} · ${lineUp(line) ? 'Connected' : 'Disconnected'}`
     : lineWhereText(line);
-  const icon = h('span', { class: 'line-icon', 'data-icon': lineIcon(line.kind, line), 'data-color': String(index % PALETTE_SIZE), 'aria-hidden': 'true' });
-  const sections = [];
+  const head = panelHead(line.label, where, lineIcon(line.kind, line), index % PALETTE_SIZE);
+  // What the line is doing now; the numbers change in place (renderLiveStats).
+  const sections = [
+    h(
+      'section',
+      { class: 'panel-section' },
+      h(
+        'div',
+        { class: 'stats' },
+        ['Down', 'Up', 'Ping', 'Connections'].map((label) =>
+          h('div', { class: 'stat' }, h('span', { class: 'stat-label', text: label }), h('span', { class: 'stat-value', 'data-stat': label.toLowerCase() })),
+        ),
+      ),
+      h('p', { class: 'setting-help', 'data-live': 'note', hidden: true }),
+    ),
+  ];
 
   const nameField = h('input', {
     id: 'line-name',
@@ -3342,7 +3746,7 @@ function buildLinePanel(line) {
       );
     }
 
-    return [panelHead(line.label, where, icon), h('div', { class: 'panel-body' }, panelError(), sections)];
+    return [head, h('div', { class: 'panel-body' }, panelError(), sections)];
   }
 
   const isPrimaryPhys = phys?.id === line.id;
@@ -3396,12 +3800,10 @@ function buildLinePanel(line) {
     ),
   );
 
-  const data = buildCapControls(line, busy, 'It costs data, like a phone plan. Net Switch counts what this line uses.');
+  const data = buildCapControls(line, busy, 'Counts the data it uses, like a phone plan.');
   // Any physical line but the primary one, which carries every unpinned app when no VPN/proxy overrides it.
   if (!isPrimaryPhys) {
-    data.splice(
-      1,
-      0,
+    data.unshift(
       switchRow({
         id: 'line-strict',
         name: 'Only apps I choose',
@@ -3424,17 +3826,14 @@ function buildLinePanel(line) {
           'div',
           { class: 'setting-text' },
           h('span', { class: 'setting-name', text: 'Remove line' }),
-          h('p', {
-            class: 'setting-help',
-            id: 'remove-help',
-            text: count === 1 ? 'Net Switch needs at least one line.' : 'Net Switch stops using this adapter. You can add it again later.',
-          }),
+          // Only the disabled button needs a reason; the confirm step says what removing does.
+          count === 1 ? h('p', { class: 'setting-help', id: 'remove-help', text: 'Net Switch needs at least one line.' }) : null,
         ),
         h('button', {
           class: 'button button-quiet button-danger',
           type: 'button',
           'data-focus': 'remove',
-          'aria-describedby': 'remove-help',
+          'aria-describedby': count === 1 ? 'remove-help' : null,
           text: 'Remove…',
           disabled: count === 1,
           'aria-disabled': busy ? 'true' : null,
@@ -3448,14 +3847,30 @@ function buildLinePanel(line) {
       );
   sections.push(h('section', { class: 'panel-section' }, remove));
 
-  return [panelHead(line.label, where, icon), h('div', { class: 'panel-body' }, panelError(), sections)];
+  return [head, h('div', { class: 'panel-body' }, panelError(), sections)];
 }
 
-function capHelp(line, period) {
-  const until = period === 'day' ? 'the next day' : 'it starts over';
-  if (!line.cap) return `When it’s used up, this line’s apps use other lines until ${until}.`;
-  if (line.exhausted) return `${usageText(line)}. It’s used up, so this line’s apps use other lines until ${until}.`;
-  return `${usageText(line)}. When it’s used up, this line’s apps use other lines until ${until}.`;
+// The line panel's numbers and note, every second, without redrawing the panel.
+function renderLiveStats(dialog, line) {
+  const rate = measuring() ? line.rate : null;
+  const values = {
+    down: rate ? formatRate(rate.down) : '—',
+    up: rate ? formatRate(rate.up) : '—',
+    ping: routingOn() && Number.isFinite(line.ping) && lineUp(line) ? `${line.ping} ms` : '—',
+    connections: routingOn() && Number.isFinite(line.connections) ? String(line.connections) : '—',
+  };
+  for (const node of dialog.querySelectorAll('[data-stat]')) setText(node, values[node.dataset.stat] ?? '—');
+  const note = dialog.querySelector('[data-live="note"]');
+  if (note) {
+    const text = lineNote(line);
+    note.hidden = !text;
+    setText(note, text);
+  }
+}
+
+// "6.2 of 10 GB used this month".
+function capUsedText(line) {
+  return `${capShort(line)} used ${periodWord(line.cap)}`;
 }
 
 function parseTargets(text) {
@@ -3509,8 +3924,9 @@ function updateCheckRow() {
       : null;
   return h(
     'div',
-    { class: 'setting' },
-    h('div', { class: 'setting-text' }, h('p', { class: 'setting-help', 'aria-live': 'polite', text })),
+    // What the last check found belongs to the switch above it.
+    { class: 'setting setting-follow' },
+    h('div', { class: 'setting-text' }, h('p', { class: 'setting-status', 'aria-live': 'polite', text })),
     h(
       'div',
       { class: 'setting-actions' },
@@ -3537,35 +3953,43 @@ function updateCheckRow() {
 function buildSettingsPanel() {
   const settings = state.settings ?? {};
   const busy = Boolean(busyAction);
-  const rows = [];
+  const sections = [];
   if (typeof settings.autostart === 'boolean') {
-    rows.push(
-      switchRow({
-        id: 'setting-autostart',
-        name: 'Start with Windows',
-        checked: settings.autostart,
-        busy: busyAction === 'autostart',
-        disabled: busy,
-        onToggle: () => run('autostart', () => api('/api/settings', { autostart: !settings.autostart })),
-      }),
+    sections.push(
+      h(
+        'section',
+        { class: 'panel-section' },
+        switchRow({
+          id: 'setting-autostart',
+          name: 'Start with Windows',
+          checked: settings.autostart,
+          busy: busyAction === 'autostart',
+          disabled: busy,
+          onToggle: () => run('autostart', () => api('/api/settings', { autostart: !settings.autostart })),
+        }),
+      ),
     );
   }
+  sections.push(h('section', { class: 'panel-section' }, themeRow(settings)));
   // Test mode never checks for updates, so it offers no switch for it.
   const checks = updateChecksValue();
   if (checks !== null && state.mode !== 'proxy') {
-    rows.push(
-      switchRow({
-        id: 'setting-updates',
-        name: 'Check for updates',
-        checked: checks,
-        busy: busyAction === 'update-checks',
-        disabled: busy,
-        onToggle: () => run('update-checks', () => api('/api/settings', { checkForUpdates: !checks })),
-      }),
-      updateCheckRow(),
+    sections.push(
+      h(
+        'section',
+        { class: 'panel-section' },
+        switchRow({
+          id: 'setting-updates',
+          name: 'Check for updates',
+          checked: checks,
+          busy: busyAction === 'update-checks',
+          disabled: busy,
+          onToggle: () => run('update-checks', () => api('/api/settings', { checkForUpdates: !checks })),
+        }),
+        updateCheckRow(),
+      ),
     );
   }
-  const sections = rows.length ? [h('section', { class: 'panel-section' }, rows)] : [];
 
   if (Array.isArray(settings.probeTargets)) {
     const save = h('button', {
@@ -3628,7 +4052,83 @@ function buildSettingsPanel() {
     );
   }
 
-  return [panelHead('Settings', state.version ? `Net Switch ${state.version}` : null), h('div', { class: 'panel-body' }, panelError(), sections)];
+  // Quitting is the one way to turn routing off for good; closing the window keeps it on.
+  sections.push(
+    h(
+      'section',
+      { class: 'panel-section' },
+      h(
+        'div',
+        { class: 'setting' },
+        h(
+          'div',
+          { class: 'setting-text' },
+          h('span', { class: 'setting-name', text: 'Quit Net Switch' }),
+          h('p', { class: 'setting-help', id: 'quit-help', text: 'Turns routing off. Closing this window keeps it on.' }),
+        ),
+        h('button', {
+          class: 'button button-danger',
+          type: 'button',
+          'data-focus': 'quit',
+          'aria-describedby': 'quit-help',
+          text: busyAction === 'quit' ? 'Quitting…' : 'Quit',
+          'aria-disabled': busy ? 'true' : null,
+          onclick: () => {
+            if (!busyAction) quit();
+          },
+        }),
+      ),
+    ),
+  );
+
+  return [
+    panelHead('Settings', state.version ? `Net Switch ${state.version}` : null, 'mark'),
+    h('div', { class: 'panel-body' }, panelError(), sections),
+  ];
+}
+
+// Dark, light, or whatever Windows uses. Saved with Net Switch when it can
+// keep it, and in this window either way, so it shows before the first answer.
+function themeRow(settings) {
+  const chosen = settings.theme === 'dark' || settings.theme === 'light' ? settings.theme : 'system';
+  const busy = Boolean(busyAction);
+  const choices = [
+    ['dark', 'Dark'],
+    ['light', 'Light'],
+    ['system', 'Like Windows'],
+  ];
+  return h(
+    'div',
+    { class: 'setting' },
+    h('div', { class: 'setting-text' }, h('span', { class: 'setting-name', id: 'theme-label', text: 'Theme' })),
+    h(
+      'div',
+      { class: 'segmented', role: 'radiogroup', 'aria-labelledby': 'theme-label' },
+      choices.map(([value, label]) =>
+        h('button', {
+          class: 'seg',
+          type: 'button',
+          role: 'radio',
+          'data-focus': `theme:${value}`,
+          'aria-checked': String(chosen === value),
+          'aria-disabled': busy ? 'true' : null,
+          text: label,
+          onclick: () => chooseTheme(value),
+        }),
+      ),
+    ),
+  );
+}
+
+// Shown at once; if saving fails, the next reading puts the saved one back.
+async function chooseTheme(value) {
+  if (busyAction || !state) return;
+  const settings = { ...state.settings };
+  if (value === 'system') delete settings.theme;
+  else settings.theme = value;
+  state.settings = settings;
+  render();
+  await run('theme', () => api('/api/settings', { theme: value }));
 }
 
 // The open panel: a signature of everything it shows, so it is drawn again
@@ -3643,8 +4143,10 @@ function panelView(line, app) {
           app.name,
           app.hasIcon,
           app.switchable,
+          app.reconnectable,
+          Boolean(app.blocked),
           choiceOf(app),
-          routeBlockedFor(app),
+          chosenLineTrouble(app),
           pendingLine.get(app.key) ?? null,
           app.places ?? [],
           lineOptions(),
@@ -3715,11 +4217,24 @@ function panelView(line, app) {
           appQuery,
           pickedApp,
           allLines().map((item) => [item.id, item.label]),
-          state.apps.filter((app) => app.line).map((app) => [app.path, app.line]),
+          state.apps.filter((app) => app.line || app.blocked).map((app) => [app.key, app.identity ?? null, app.line, Boolean(app.blocked)]),
           busyAction,
           actionError,
         ]),
         build: buildAppsPanel,
+      };
+    case 'add-line':
+      return {
+        signature: JSON.stringify([
+          'add-line',
+          state.candidates ?? [],
+          canAddProxy(),
+          routingOn(),
+          busyAction,
+          actionError,
+          failedAction,
+        ]),
+        build: buildAddLinePanel,
       };
     default:
       return {
@@ -3754,18 +4269,42 @@ function renderPanel() {
     rebuildKeepingFocus(dialog, () => [h('div', { class: 'panel' }, ...view.build())]);
     dialog.dataset.signature = view.signature;
   }
-  // The data used moves every second; only its text changes.
+  // The numbers move every second; only their text changes.
   if (line) {
-    const usage = dialog.querySelector('[data-live="usage"]');
-    if (usage) {
-      const text = capHelp(line, drafts.cap?.period ?? line.cap?.period ?? 'month');
-      if (usage.textContent !== text) usage.textContent = text;
+    const usage = line.cap ? dialog.querySelector('#line-cap-help') : null;
+    if (usage) setText(usage, capUsedText(line));
+    renderLiveStats(dialog, line);
+  }
+  if (app) {
+    const detail = dialog.querySelector('[data-live="rate"]');
+    if (detail) {
+      const text = measuring() && !app.blocked ? appRateText(app) : '';
+      detail.hidden = !text;
+      setText(detail, text);
     }
   }
-  if (!dialog.open) dialog.showModal();
+  if (!dialog.open) openDrawer();
+}
+
+// The panel slides in under the title bar, which stays in reach (the window's
+// buttons live there); the page behind it dims and can't be used meanwhile.
+let panelOpener = null;
+
+function openDrawer() {
+  hideTip();
+  // The page turns inert below, so the browser can't hand the focus back on
+  // close by itself: remember what opened the panel.
+  panelOpener = document.activeElement === document.body ? null : document.activeElement;
+  els.dim.hidden = false;
+  els.page.inert = true;
+  els.panel.show();
 }
 
 els.panel.addEventListener('close', () => {
+  const opener = panelOpener;
+  panelOpener = null;
+  els.dim.hidden = true;
+  els.page.inert = false;
   panel = null;
   confirmingRemove = false;
   drafts.label = null;
@@ -3782,33 +4321,56 @@ els.panel.addEventListener('close', () => {
   els.panel.dataset.signature = '';
   render();
   // The panel hands the focus back to what opened it; when that is gone (the
-  // line was removed), the main line's Settings takes it rather than the page.
-  if (document.activeElement === document.body || !document.activeElement) {
-    els.lines.querySelector('.bus [aria-haspopup="dialog"]')?.focus();
+  // line was removed), the first line's card takes it rather than the page.
+  // While the panel slides away its Close button still holds the focus.
+  const focused = document.activeElement;
+  if (!focused || focused === document.body || els.panel.contains(focused)) {
+    (opener?.isConnected ? opener : els.lines.querySelector('.card'))?.focus();
   }
 });
 
-// A click on the dimmed window around the panel closes it.
-els.panel.addEventListener('click', (event) => {
-  if (event.target === els.panel) closePanel();
+// A click on the dimmed page, or Escape, closes the panel.
+els.dim.addEventListener('click', closePanel);
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && els.panel.open && !event.defaultPrevented) {
+    event.preventDefault();
+    closePanel();
+  }
 });
 
 // ------------------------------------------------------------ main loop
 
 function render() {
+  // Closing Settings after Quit would otherwise redraw over the closed screen.
+  if (closed) return;
+  syncTheme();
   renderTopbar();
   renderNotices();
   if (!state) return;
+  els.appsSection.hidden = false;
+  paintSharedMark();
   renderLines();
   renderCombine();
   renderApps();
   renderPanel();
+  markReady();
+}
+
+// The page's own transitions wait for data-ready, set once the first screen
+// has its styles, so nothing on it slides open as the window appears.
+function markReady() {
+  if (ready) return;
+  ready = true;
+  void document.body.offsetHeight;
+  document.documentElement.dataset.ready = '';
 }
 
 async function poll() {
   if (closed) return;
+  const version = stateVersion;
   try {
-    state = await api('/api/state');
+    const reading = await api('/api/state');
+    if (version === stateVersion) state = reading;
     unreachable = false;
     outdated = false;
     clearResolvedActionError();
@@ -3819,18 +4381,29 @@ async function poll() {
   // A reading that was under way when Net Switch quit must not redraw over the closed screen.
   if (closed) return;
   render();
-  // An outdated window can't recover on its own; a new key arrives only by reopening.
-  if (!outdated) pollTimer = setTimeout(poll, 1000);
+  if (!outdated) {
+    pollTimer = setTimeout(poll, 1000);
+    return;
+  }
+  // Net Switch restarted, so the key no longer works. Its own window can ask
+  // for the new one; a browser tab needs reopening from Net Switch.
+  if (window.chrome?.webview && !webViewRefreshSent) {
+    webViewRefreshSent = true;
+    window.chrome.webview.postMessage(JSON.stringify({ type: 'netswitch-refresh-token' }));
+  }
 }
 
 els.toggle.addEventListener('click', toggleRouting);
-els.quit.addEventListener('click', quit);
 els.openSettings.addEventListener('click', openSettingsPanel);
 els.addApp.addEventListener('click', openAppsPanel);
-els.addProxy?.addEventListener('click', () => openProxyForm(null));
 for (const breakpoint of [narrowWindow, compactWindow]) {
   breakpoint.addEventListener('change', () => { if (state) render(); });
 }
+// "Like Windows" follows Windows' own switch as it changes.
+systemLight.addEventListener('change', () => syncTheme());
+startTips();
+startChoiceKeys();
+startListHold();
 window.addEventListener('hashchange', () => {
   const next = readToken();
   if (!next || next === token) return;
@@ -3840,8 +4413,88 @@ window.addEventListener('hashchange', () => {
   poll();
 });
 
-if (token) {
-  poll();
-} else {
-  render();
+// ------------------------------------------------------------ the window's own title bar
+
+// Inside Net Switch's own window the top bar is the title bar, with the window
+// buttons at its end. Windows learns where the maximize button is from here,
+// to offer its snap layouts there; the mouse over that button belongs to the
+// window, which says when it hovers or presses it (frame_windows.go). In a
+// browser, and when the window keeps Windows' own caption, none of this shows.
+function startWindowFrame() {
+  const wv = window.chrome && window.chrome.webview;
+  const buttons = document.getElementById('window-buttons');
+  const maximize = document.getElementById('window-maximize');
+  if (!wv || !buttons || !maximize) return;
+  const send = (message) => wv.postMessage(JSON.stringify(message));
+  document.body.dataset.frame = 'custom';
+  buttons.hidden = false;
+  buttons.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-window]');
+    if (button) send({ type: 'netswitch-window', action: button.dataset.window });
+  });
+  // Like Windows' own, they leave the keyboard where it was.
+  buttons.addEventListener('mousedown', (event) => event.preventDefault());
+  // Minimizing takes the window from under the pointer without the page
+  // hearing that it left, so the button would still be lit when it comes back.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return;
+    buttons.dataset.left = '';
+    window.addEventListener('pointermove', () => delete buttons.dataset.left, { once: true });
+  });
+
+  let reported = '';
+  // Physical pixels from the window's top left, each edge rounded by the window.
+  const reportMaximize = () => {
+    const scale = devicePixelRatio;
+    const box = maximize.getBoundingClientRect();
+    const rect = buttons.hidden || box.width === 0
+      ? { x: 0, y: 0, width: 0, height: 0 }
+      : { x: box.left * scale, y: box.top * scale, width: box.width * scale, height: box.height * scale };
+    const key = JSON.stringify(rect);
+    if (key === reported) return;
+    reported = key;
+    send({ type: 'netswitch-window', action: 'max-button', rect });
+  };
+  new ResizeObserver(reportMaximize).observe(maximize);
+  window.addEventListener('resize', reportMaximize);
+  // Moving to a screen with another scale changes the pixels without a resize.
+  const watchScale = () => {
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => {
+      reportMaximize();
+      watchScale();
+    }, { once: true });
+  };
+  watchScale();
+
+  wv.addEventListener('message', (event) => {
+    let message = event.data;
+    if (typeof message === 'string') {
+      try { message = JSON.parse(message); } catch { return; }
+    }
+    if (!message || message.type !== 'netswitch-window') return;
+    const native = message.frame === 'native';
+    document.body.dataset.frame = native ? 'native' : 'custom';
+    buttons.hidden = native;
+    document.body.toggleAttribute('data-maximized', Boolean(message.maximized));
+    maximize.setAttribute('aria-label', message.maximized ? 'Restore' : 'Maximize');
+    maximize.classList.toggle('is-hover', Boolean(message.maxHover));
+    maximize.classList.toggle('is-pressed', Boolean(message.maxPressed));
+    reportMaximize();
+  });
+  send({ type: 'netswitch-window', action: 'ready' });
+  reportMaximize();
 }
+startWindowFrame();
+
+// Inside Net Switch's own window, ask for the key; without an answer in a few
+// seconds the window is no longer paired, and pairing starts over.
+if (initWebViewSession()) {
+  if (!token) {
+    webViewFallback = setTimeout(() => {
+      if (!token) location.replace('/pair');
+    }, 3000);
+  }
+  window.chrome.webview.postMessage(JSON.stringify({ type: 'netswitch-ready' }));
+}
+if (token) poll();
+else if (!webViewFallback) render();

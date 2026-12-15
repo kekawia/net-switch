@@ -1,0 +1,406 @@
+package control
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/kekawia/net-switch/internal/apps"
+	"github.com/kekawia/net-switch/internal/control/engine"
+	js "github.com/kekawia/net-switch/internal/jsvalue"
+	"github.com/kekawia/net-switch/internal/platform"
+	"github.com/kekawia/net-switch/internal/settings"
+)
+
+// An app's line, and whether it may use the internet at all, are chosen with
+// /api/app-line: {path, line} sends it over a line, {path, line: null} back to
+// Shared, {path, block: true} cuts it off and {path, block: false} turns it
+// back on. Picking a line or Shared also turns a cut-off app back on.
+//
+// While routing is on, a change takes effect on the app's open connections
+// too: picking a line closes the ones on other lines, so the app opens them
+// again where it now goes, and cutting it off closes them all.
+
+func (c *Core) setAppLine(ctx context.Context, b map[string]any) error {
+	path := js.Text(b["path"])
+	if v, exists := b["block"]; exists {
+		on, ok := v.(bool)
+		if path == "" || !ok {
+			return bad("Choose an app, then try again.")
+		}
+		return c.setAppBlocked(ctx, path, on)
+	}
+	id, ok := b["line"].(string)
+	if path == "" || (!ok && b["line"] != nil) {
+		return bad("Choose an app and a line, then try again.")
+	}
+	c.mu.Lock()
+	exists := id == "" && b["line"] == nil
+	for _, l := range c.itemsLocked() {
+		exists = exists || l.ID == id
+	}
+	identity, sandboxPath := c.appIdentityLocked(path)
+	mine := c.sameAppLocked(path, identity)
+	pins := apps.Pins{}
+	for _, p := range c.pinsLocked() {
+		if !mine(p.Path) {
+			pins = append(pins, p)
+		}
+	}
+	blocked, wasBlocked := c.blockedAppsWithoutLocked(mine)
+	c.mu.Unlock()
+	if !exists {
+		return bad("That line isn’t there any more.")
+	}
+	if sandboxPath && b["line"] != nil {
+		return bad("Choose this app again from the list so Net Switch pins the right sandboxed app.")
+	}
+	if b["line"] != nil {
+		pins = append(pins, apps.Pin{Path: identity, LineID: id})
+	}
+	changes := map[string]any{"appLines": pins}
+	if wasBlocked {
+		changes["blockedApps"] = blockedAppsChange(blocked)
+	}
+	if err := c.save(changes); err != nil {
+		return err
+	}
+	if err := c.ApplyPolicy(ctx); err != nil {
+		return err
+	}
+	c.moveConnections(ctx, path, identity)
+	return nil
+}
+
+func (c *Core) setAppBlocked(ctx context.Context, path string, on bool) error {
+	c.mu.Lock()
+	identity, sandboxPath := c.appIdentityLocked(path)
+	blocked, was := c.blockedAppsWithoutLocked(c.sameAppLocked(path, identity))
+	// Windows services and connections with no known app are shared by many
+	// programs, Windows itself among them.
+	allowed := c.describeLocked(path, "")["reconnectable"] == true
+	c.mu.Unlock()
+	if on && !allowed {
+		return bad("This one can’t be cut off, because other programs share its connections.")
+	}
+	if on && sandboxPath {
+		return bad("Choose this app again from the list so Net Switch cuts off the right sandboxed app.")
+	}
+	if on == was {
+		return nil
+	}
+	if on {
+		blocked = append(blocked, identity)
+	}
+	if err := c.save(map[string]any{"blockedApps": blockedAppsChange(blocked)}); err != nil {
+		return err
+	}
+	if err := c.ApplyPolicy(ctx); err != nil {
+		return err
+	}
+	if on {
+		c.cutConnections(ctx, path, identity)
+	}
+	return nil
+}
+
+// sameAppLocked tells whether a saved path or identity names the app at path.
+func (c *Core) sameAppLocked(path, identity string) func(string) bool {
+	keys := map[string]bool{c.appKey(path): true, c.appKey(identity): true}
+	return func(saved string) bool { return keys[c.appKey(saved)] }
+}
+
+// blockedAppsLocked returns the apps cut off from the internet, by the path or
+// identity a pin to them uses, nil when there are none. A value the settings
+// file damaged is read as none.
+func (c *Core) blockedAppsLocked() []string {
+	var out []string
+	switch v := c.values["blockedApps"].(type) {
+	case []string:
+		for _, s := range v {
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+// blockedAppsWithoutLocked returns the saved cut-off apps other than the ones
+// mine names, and whether mine named any.
+func (c *Core) blockedAppsWithoutLocked(mine func(string) bool) ([]string, bool) {
+	var others []string
+	found := false
+	for _, saved := range c.blockedAppsLocked() {
+		if mine(saved) {
+			found = true
+		} else {
+			others = append(others, saved)
+		}
+	}
+	return others, found
+}
+
+// isBlockedLocked tells whether the app of a row is cut off.
+func (c *Core) isBlockedLocked(key, identity string) bool {
+	for _, saved := range c.blockedAppsLocked() {
+		if k := c.appKey(saved); k == key || identity != "" && k == c.appKey(identity) {
+			return true
+		}
+	}
+	return false
+}
+
+// blockedAppsChange is the settings change that saves list: the key is
+// removed when no app is cut off, so settings without any stay as they were.
+func blockedAppsChange(list []string) any {
+	if len(list) == 0 {
+		return settings.Delete
+	}
+	return list
+}
+
+// trackedKeyLocked returns the key the app at path has among the apps with
+// open connections, "" when it has none.
+func (c *Core) trackedKeyLocked(path, identity string) string {
+	rows := c.tracker.Snapshot(nil)
+	for _, k := range []string{c.appKey(path), c.appKey(identity)} {
+		for _, a := range rows {
+			if a.Key == k {
+				return k
+			}
+		}
+		if c.outside.Get(k) != nil {
+			return k
+		}
+	}
+	return ""
+}
+
+func (c *Core) outsideTuplesLocked(ids []string) []platform.TCPSelector {
+	tuples := []platform.TCPSelector{}
+	for _, id := range ids {
+		if t := apps.ParseOutsideID(id); t != nil {
+			tuples = append(tuples, platform.TCPSelector{Tuple: *t, ProcessStarted: c.outsideStarts[id]})
+		}
+	}
+	return tuples
+}
+
+// appMove is an app's open connections that are not where it now goes.
+type appMove struct {
+	key    string
+	s      engine.Snapshot
+	routed []string
+	tuples []platform.TCPSelector
+	whole  string // the app's path or identity when every routed connection goes
+}
+
+// selectMoveLocked picks the app's connections on lines it no longer uses:
+// routed ones the engine admitted to another line and ones opened before
+// routing. A Shared app keeps its routed connections, as any line may carry
+// them. The text says why nothing can be moved.
+func (c *Core) selectMoveLocked(key string, s engine.Snapshot) (appMove, string) {
+	move := appMove{key: key, s: s, routed: []string{}}
+	path, identity := "", ""
+	for _, a := range c.tracker.Snapshot(nil) {
+		if a.Key == key {
+			path, identity = a.Path, a.Identity
+			break
+		}
+	}
+	if path == "" {
+		if a := c.outside.Get(key); a != nil {
+			path, identity = a.Path, a.Identity
+		}
+	}
+	if c.describeLocked(path, identity)["reconnectable"] != true {
+		return move, "This one can’t be reconnected, because other programs share its connections."
+	}
+	pinned := ""
+	isLinux := c.pathRules().Separator == "/"
+	for _, p := range c.pinsLocked() {
+		if c.appKey(p.Path) == key && !(isLinux && apps.PinNeedsReselection(p, identity)) {
+			pinned = p.LineID
+		}
+	}
+	items := c.itemsLocked()
+	home := pinned
+	if home == "" && len(items) > 0 {
+		home = items[0].ID
+	}
+	target := c.targetLocked(home, s)
+	l := c.lanes[target]
+	if target == "" || l == nil || l.health.Up == nil || !*l.health.Up {
+		label := c.labelLocked(home)
+		if label == "" {
+			label = "Its line"
+		}
+		return move, label + " isn’t connected, so there’s nowhere to move it yet."
+	}
+	shared := pinned == "" && c.combineActiveLocked(s)
+	outside := c.outside.IDsOf(key)
+	if !shared {
+		move.routed = c.tracker.ConnectionIDsOffLine(key, target)
+		outside = c.outside.IDsOffLine(key, target)
+		// Connections on a line the app's places use may be to those places,
+		// where they belong.
+		for _, line := range c.placeTargetsLocked(key, identity, s) {
+			move.routed = keepCommon(move.routed, c.tracker.ConnectionIDsOffLine(key, line))
+			outside = keepCommon(outside, c.outside.IDsOffLine(key, line))
+		}
+	}
+	move.tuples = c.outsideTuplesLocked(outside)
+	return move, ""
+}
+
+// reconnect is the Reconnect of the 1.0.2 window, kept for the clients and
+// recorded scenarios that still call /api/reconnect: it moves the app's
+// connections, and says why when it can't.
+func (c *Core) reconnect(ctx context.Context, key string) (map[string]any, error) {
+	if key == "" {
+		return nil, bad("Choose an app, then try again.")
+	}
+	s := c.op.Engine.Snapshot()
+	if s.Status != "on" {
+		return nil, bad("Turn routing on first.")
+	}
+	// Resolve any outstanding desired policy before selecting the old flows.
+	// Reconnect itself changes no policy; its persisted cutoff is this selection.
+	if err := c.ApplyPolicy(ctx); err != nil {
+		return nil, err
+	}
+	s = c.op.Engine.Snapshot()
+	c.mu.Lock()
+	move, problem := c.selectMoveLocked(key, s)
+	c.mu.Unlock()
+	if problem != "" {
+		return nil, bad(problem)
+	}
+	return c.closeAppConnections(ctx, move, "reconnect", "reconnect")
+}
+
+// moveConnections moves an app's connections after its line changed. It says
+// nothing when it can't help: routing off, no connections, its line down, or
+// connections other programs share. Those end by themselves.
+func (c *Core) moveConnections(ctx context.Context, path, identity string) {
+	s := c.op.Engine.Snapshot()
+	if s.Status != "on" {
+		return
+	}
+	c.mu.Lock()
+	key := c.trackedKeyLocked(path, identity)
+	var move appMove
+	problem := "no connections"
+	if key != "" {
+		move, problem = c.selectMoveLocked(key, s)
+	}
+	c.mu.Unlock()
+	if problem != "" || len(move.routed) == 0 && len(move.tuples) == 0 {
+		return
+	}
+	if _, err := c.closeAppConnections(ctx, move, "reconnect", "moved"); err != nil {
+		c.log("could not move %s's connections: %v", key, err)
+	}
+}
+
+// cutConnections closes every connection of an app just cut off: the engine's
+// on every line, including ones opened since they were last listed, and the
+// ones opened before routing.
+func (c *Core) cutConnections(ctx context.Context, path, identity string) {
+	s := c.op.Engine.Snapshot()
+	if s.Status != "on" {
+		return
+	}
+	c.mu.Lock()
+	key := c.trackedKeyLocked(path, identity)
+	move := appMove{key: key, s: s, whole: identity}
+	if key != "" {
+		move.tuples = c.outsideTuplesLocked(c.outside.IDsOf(key))
+	} else {
+		move.key = c.appKey(path)
+	}
+	c.mu.Unlock()
+	if _, err := c.closeAppConnections(ctx, move, "block", "cut off"); err != nil {
+		c.log("could not close %s's connections: %v", move.key, err)
+	}
+}
+
+// closeAppConnections closes an app's routed connections through a saved
+// closure intent, so a retry never closes ones it opened afterwards, then its
+// connections from before routing through the system. verb names it in the log.
+func (c *Core) closeAppConnections(ctx context.Context, move appMove, purpose, verb string) (map[string]any, error) {
+	s := move.s
+	name := "Reconnect"
+	if purpose == "block" {
+		name = "Cutting off"
+	}
+	closed, failed, gone := 0, 0, 0
+	if len(move.routed) > 0 || move.whole != "" {
+		// A move selects only the old flows the person saw. Retrying it must
+		// never select the app's subsequently opened flows.
+		request := engine.CloseRequest{Instance: s.Instance, StartedBefore: c.op.Clock.Now(), ConnectionIDs: move.routed, App: move.whole}
+		intent := closureIntent{ID: c.op.ID(), Revision: s.AppliedRevision, Purpose: purpose, Label: move.key, Request: request}
+		intent.Request.OperationID = intent.ID
+		func() {
+			c.applyMu.Lock()
+			defer c.applyMu.Unlock()
+			if err := c.saveIntent(intent); err != nil {
+				failed += len(move.routed)
+				c.log("%s was not sent: %v", name, err)
+				return
+			}
+			result, err := c.op.Engine.CloseFlows(ctx, intent.Request)
+			if err != nil {
+				failed += len(move.routed)
+				c.log("could not finish closure: %v", c.retryClosure(intent, err))
+				return
+			}
+			closed += result.Closed
+			failed += result.Failed
+			gone += result.Gone
+			if result.Failed == 0 {
+				c.checkpoint("control-after-close-ack")
+				if err := c.completeIntent(intent.ID); err != nil {
+					c.log("%s completed; its durable acknowledgement is pending: %v", name, err)
+				}
+			} else {
+				c.log("could not finish closure: %v", c.retryClosure(intent, fmt.Errorf("%d connections could not be closed", result.Failed)))
+			}
+		}()
+	}
+	// Reconnect always asked the system, even with nothing to close; a move
+	// or cut-off asks only when the app has connections from before routing.
+	if verb != "reconnect" && len(move.tuples) == 0 {
+		c.log("%s %s: closed %d, failed %d, already gone %d", verb, move.key, closed, failed, gone)
+		return map[string]any{"closed": closed, "failed": failed, "gone": gone}, nil
+	}
+	v, err := c.op.Platform.Call(ctx, "close-tcp", map[string]any{"connections": move.tuples})
+	if err != nil {
+		return nil, err
+	}
+	m := js.Object(v)
+	closed += int(js.Number(m["closed"]))
+	failed += int(js.Number(m["failed"]))
+	gone += int(js.Number(m["gone"]))
+	codes := []string{}
+	for _, code := range array(m["codes"]) {
+		codes = append(codes, fmt.Sprint(code))
+	}
+	c.log("%s %s: closed %d, failed %d (codes %s), already gone %d", verb, move.key, closed, failed, strings.Join(codes, ","), gone)
+	out := map[string]any{"closed": closed, "failed": failed, "gone": gone}
+	if reason := js.Text(m["reason"]); reason != "" {
+		out["reason"] = reason
+	}
+	return out, nil
+}
+
+// appClosure tells whether a saved closure is one app's (a move or a cut-off)
+// rather than a line's whose data ran out.
+func appClosure(purpose string) bool { return purpose == "reconnect" || purpose == "block" }

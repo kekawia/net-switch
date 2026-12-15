@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,11 @@ type windowsDesktopUI struct {
 	notifier     desktop.EventNotifier
 	closed       bool
 	pairBusy     bool
+	// The panel's last view, shown again when an app's icon arrives, and the
+	// theme it had, kept while Net Switch doesn't answer.
+	view  desktop.FlyoutView
+	theme string
+	icons *appIcons
 
 	loop   *winui.Loop
 	tray   *winui.TrayIcon
@@ -58,6 +64,7 @@ func New(cb desktop.UICallbacks) desktop.UI {
 		settingsPath: settingsPath,
 		loop:         loop,
 	}
+	u.icons = newAppIcons(cb.FetchIcon, u.showIcons)
 
 	flyout, err := winui.NewFlyoutWindow(loop, u.handleFlyoutAction)
 	if err == nil {
@@ -150,6 +157,11 @@ func New(cb desktop.UICallbacks) desktop.UI {
 			defer u.mu.Unlock()
 			return u.token
 		},
+		Theme: func() string {
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			return u.theme
+		},
 		OnRefreshToken: cb.RefreshToken,
 		OnQuit:         cb.Quit,
 		OnFallback: func(string) {
@@ -162,7 +174,7 @@ func New(cb desktop.UICallbacks) desktop.UI {
 
 func (u *windowsDesktopUI) handleFlyoutAction(act winui.FlyoutAction) {
 	switch {
-	case act.Key == "open" || act.Key == "more" || act.Key == "all":
+	case act.Key == "open" || act.Key == "open-window" || act.Key == "more":
 		u.ShowWindow("")
 	case strings.HasPrefix(act.Key, "change:"):
 		u.ShowWindow(strings.TrimPrefix(act.Key, "change:"))
@@ -278,6 +290,8 @@ func (u *windowsDesktopUI) UpdateState(raw map[string]any, reachable bool) {
 		u.offer = desktop.UpdateOffer(raw)
 		trayView = desktop.TrayFromState(raw)
 		flyoutView = desktop.FlyoutFromState(raw)
+		u.theme = flyoutView.Theme
+		u.icons.attach(flyoutView.Apps)
 		events, hasEvents := desktop.EventsFromState(raw)
 		u.notifier.Read(events, hasEvents, u.settings.LineNotifications)
 		if notice := u.notifier.Next(time.Now()); notice != nil && tray != nil {
@@ -286,14 +300,28 @@ func (u *windowsDesktopUI) UpdateState(raw map[string]any, reachable bool) {
 			}(notice.Title, notice.Text, notice.Warning)
 		}
 	}
+	flyoutView.Theme = u.theme
+	u.view = flyoutView
+	if flyout != nil {
+		flyout.SetView(flyoutView)
+	}
 	u.mu.Unlock()
 
 	if tray != nil {
 		_ = tray.Update(trayView)
 	}
-	if flyout != nil {
-		flyout.SetView(flyoutView)
+}
+
+// showIcons puts the app icons that just arrived in the panel.
+func (u *windowsDesktopUI) showIcons() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed || u.flyout == nil {
+		return
 	}
+	u.view.Apps = slices.Clone(u.view.Apps)
+	u.icons.attach(u.view.Apps)
+	u.flyout.SetView(u.view)
 }
 
 func (u *windowsDesktopUI) SetActionFeedback(pendingKey, errMsg string) {

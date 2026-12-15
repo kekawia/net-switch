@@ -20,7 +20,10 @@ type Policy struct {
 	AppLines apps.Pins    `json:"appLines"`
 	// Places are left out when there are none, so policies without them are
 	// unchanged on the wire.
-	Places      []AppPlaces       `json:"places,omitempty"`
+	Places []AppPlaces `json:"places,omitempty"`
+	// BlockedApps are the apps cut off from the internet, by the path or
+	// identity a pin to them uses. Left out when there are none.
+	BlockedApps []string          `json:"blockedApps,omitempty"`
 	Combine     bool              `json:"combine"`
 	AutoBalance bool              `json:"autoBalance,omitempty"`
 	Shares      lines.Shares      `json:"shares"`
@@ -102,6 +105,10 @@ type CloseRequest struct {
 	// The temporary adapter also pins IDs because Clash has no revision-based
 	// flow identity. The real engine can enforce the apply-point cutoff itself.
 	ConnectionIDs []string `json:"connectionIds"`
+	// App, when set, closes every connection of one app, by the path or
+	// identity a pin to it uses: cutting an app off closes even the ones it
+	// opened after Control last listed them.
+	App string `json:"app,omitempty"`
 }
 type CloseResult struct{ Closed, Failed, Gone int }
 

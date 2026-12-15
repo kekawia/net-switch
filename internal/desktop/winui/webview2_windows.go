@@ -23,8 +23,6 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-
-	"github.com/kekawia/net-switch/internal/desktop"
 )
 
 const (
@@ -87,8 +85,11 @@ type minMaxInfo struct {
 
 // WebView2Callbacks supplies URLs, tokens, and lifecycle hooks to the window.
 type WebView2Callbacks struct {
-	URL            func() string
-	Token          func() string
+	URL   func() string
+	Token func() string
+	// The theme to open in, until the page says which it shows: "dark",
+	// "light", or "" for Windows' own.
+	Theme          func() string
 	OnRefreshToken func(context.Context) (string, bool)
 	OnQuit         func()
 	OnFallback     func(reason string)
@@ -110,6 +111,7 @@ type WebView2Window struct {
 	loadedOrigin  string
 	loadedURL     string
 	visible       bool
+	minimized     bool
 	initializing  bool
 	fallbackSent  bool
 	closed        bool
@@ -122,6 +124,7 @@ type WebView2Window struct {
 	getVerProc    uintptr
 	hIconBig      uintptr
 	hIconSmall    uintptr
+	frame         frameState
 }
 
 // NewWebView2Window constructs the window controller bound to loop.
@@ -255,6 +258,7 @@ func (w *WebView2Window) Close() {
 			w.env = 0
 		}
 		if w.hwnd != 0 {
+			w.destroyFrameSinks()
 			w.loop.webProc = nil
 			w.loop.webHwnd = 0
 			w.loop.unregisterHwnd(w.hwnd)
@@ -309,12 +313,13 @@ func (w *WebView2Window) ensureHostWindow() error {
 	w.hwnd = hwnd
 	w.loop.webHwnd = hwnd
 	w.loop.registerHwnd(hwnd)
-	darkWindowFrame(hwnd)
-	if hSm, err := createWindowDefaultIcon(16); err == nil {
+	w.prepareFrame()
+	dpi := windowDPI(hwnd)
+	if hSm, err := createLogoIcon(int(metricForDPI(smCxSmIcon, dpi))); err == nil {
 		w.hIconSmall = hSm
 		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, hSm)
 	}
-	if hBg, err := createWindowDefaultIcon(32); err == nil {
+	if hBg, err := createLogoIcon(int(metricForDPI(smCxIcon, dpi))); err == nil {
 		w.hIconBig = hBg
 		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconBig, hBg)
 	}
@@ -344,12 +349,31 @@ func (w *WebView2Window) handleMessage(hwnd uintptr, msg uint32, wParam, lParam 
 		w.setControllerVisible(false)
 		_, _, _ = procShowWindow.Call(hwnd, swHideWindow)
 		return true, 0
+	case wmSetFocus:
+		w.focusPage()
+		return true, 0
 	case wmSize:
+		// WebView2 isn't told when its window is minimized, and goes on drawing
+		// unless its page is hidden here.
+		if wParam == sizeMinimized {
+			w.minimized = true
+			w.setControllerVisible(false)
+			return true, 0
+		}
+		if w.minimized {
+			w.minimized = false
+			w.setControllerVisible(w.visible)
+		}
 		w.updateBounds()
 		if w.ctrl != 0 {
 			comCall0(w.ctrl, 23) // NotifyParentWindowPositionChanged
 		}
+		w.onFrameResized()
 		return true, 0
+	case wmNcCalcSize:
+		return w.frameCalcSize(hwnd, wParam, lParam)
+	case wmEraseBkgnd:
+		return w.eraseBackground(hwnd, wParam)
 	case wmGetMinMaxInfo:
 		if lParam != 0 {
 			scale := 1.0
@@ -476,13 +500,7 @@ func (w *WebView2Window) onControllerCreated(hr, ctrl uintptr) {
 	w.closeController()
 	comAddRefIfNonZero(ctrl)
 	w.ctrl = ctrl
-
-	// Dark #0C0E10 default background prevents white flash while page loads.
-	if ctrl2 := comQueryInterface(ctrl, iidController2); ctrl2 != 0 {
-		darkColor := uintptr(255) | uintptr(12)<<8 | uintptr(14)<<16 | uintptr(16)<<24
-		comCall1(ctrl2, 27, darkColor) // put_DefaultBackgroundColor
-		comRelease(ctrl2)
-	}
+	w.setControllerBackground()
 
 	var webview uintptr
 	hrGet := comCall1(ctrl, 25, uintptr(unsafe.Pointer(&webview))) // get_CoreWebView2
@@ -533,6 +551,16 @@ func (w *WebView2Window) applyHardenedSettings(wv uintptr) {
 	if s6 := comQueryInterface(settings, iidSettings6); s6 != 0 {
 		comCall1(s6, 32, 0) // put_IsSwipeNavigationEnabled(FALSE)
 		comRelease(s6)
+	}
+	// The page's top bar becomes the title bar (frame_windows.go). It takes
+	// effect from the next navigation, which comes right after this.
+	native := true
+	if s9 := comQueryInterface(settings, iidSettings9); s9 != 0 {
+		native = int32(comCall1(s9, 38, 1)) < 0 // put_IsNonClientRegionSupportEnabled(TRUE)
+		comRelease(s9)
+	}
+	if native {
+		w.useNativeFrame()
 	}
 }
 
@@ -613,6 +641,9 @@ func (w *WebView2Window) handleWebMessage(raw string) {
 			}
 		}
 		w.sendPendingFocus()
+		w.postWindowState()
+	case "netswitch-window", "netswitch-theme":
+		w.handleWindowMessage(raw)
 	case "netswitch-refresh-token":
 		if w.cb.OnRefreshToken == nil {
 			return
@@ -811,11 +842,24 @@ func (w *WebView2Window) setControllerVisible(vis bool) {
 	if w.ctrl == 0 {
 		return
 	}
-	v := uintptr(0)
-	if vis {
-		v = 1
+	if !vis {
+		comCall1(w.ctrl, 4, 0) // put_IsVisible
+		return
 	}
-	comCall1(w.ctrl, 4, v) // put_IsVisible
+	comCall1(w.ctrl, 4, 1)
+	w.focusPage()
+}
+
+// focusPage hands the keyboard to the page. Windows gives it to the window
+// when that comes to the front, and WebView2 doesn't take it from there: after
+// opening from the tray or Alt+Tab, Tab and Escape did nothing until a click.
+func (w *WebView2Window) focusPage() {
+	if w.ctrl == 0 {
+		return
+	}
+	if focused, _, _ := procGetFocus.Call(); focused == w.hwnd {
+		comCall1(w.ctrl, 12, 0) // MoveFocus(PROGRAMMATIC)
+	}
 }
 
 func (w *WebView2Window) updateBounds() {
@@ -1186,8 +1230,4 @@ func takeCoTaskMemString(ptr uintptr) string {
 	defer func() { _, _, _ = procCoTaskMemFree.Call(ptr) }()
 	s := windows.UTF16PtrToString((*uint16)(ptrFromAddr(ptr)))
 	return s
-}
-
-func createWindowDefaultIcon(size int) (uintptr, error) {
-	return CreateHIcon(desktop.WaitingTray(), size)
 }

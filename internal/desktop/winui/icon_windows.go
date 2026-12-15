@@ -4,6 +4,9 @@ package winui
 
 import (
 	"fmt"
+	"image"
+	"image/color"
+	"math"
 	"runtime"
 	"unsafe"
 
@@ -38,8 +41,47 @@ func CreateHIcon(view desktop.TrayView, size int) (uintptr, error) {
 	if size < 1 {
 		size = 16
 	}
-	img := desktop.PaintIconNRGBA(view, size)
+	return iconFromImage(desktop.PaintIconNRGBA(view, size))
+}
 
+// createLogoIcon is Net Switch's logo, the same drawing as
+// assets/net-switch.ico, for the window's taskbar button and Alt+Tab. The bars
+// sit on whole pixels, which keeps them sharp at 16 to 48.
+func createLogoIcon(size int) (uintptr, error) {
+	return iconFromImage(logoImage(size))
+}
+
+func logoImage(size int) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	unit := float64(size) / 32
+	box := func(x0, y0, x1, y1, radius float64, c color.NRGBA) {
+		halfW, halfH := (x1-x0)/2, (y1-y0)/2
+		for y := int(y0); y < int(y1); y++ {
+			for x := int(x0); x < int(x1); x++ {
+				d := sdRoundBox(float64(x)+0.5-x0-halfW, float64(y)+0.5-y0-halfH, halfW, halfH, radius)
+				cover := min(max(0.5-d, 0), 1)
+				under := img.NRGBAAt(x, y)
+				if under.A == 0 {
+					under = c
+					under.A = 0
+				}
+				img.SetNRGBA(x, y, mix(under, c, cover))
+			}
+		}
+	}
+	whole := float64(size)
+	inset := math.Floor(unit)
+	left, top := math.Round(6*unit), math.Floor(9*unit)
+	height, short := math.Round(5*unit), math.Round(13*unit)
+	box(inset, inset, whole-inset, whole-inset, 6*unit, rgb(0x141619))
+	box(left, top, whole-left, top+height, unit, rgb(0xf0b23e))
+	box(left, whole-top-height, left+short, whole-top, unit, rgb(0x4cc3e8))
+	return img
+}
+
+// iconFromImage makes a square picture into a Win32 HICON.
+func iconFromImage(img *image.NRGBA) (uintptr, error) {
+	size := img.Bounds().Dx()
 	bmi := bitmapInfoHeader{
 		biSize:     uint32(unsafe.Sizeof(bitmapInfoHeader{})),
 		biWidth:    int32(size),

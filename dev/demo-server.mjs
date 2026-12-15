@@ -16,6 +16,7 @@
 //   --probe-file=<absolute path>  run the local layout/motion probe in this page
 //   --lines=N       start with 1 to 6 lines (3 by default)
 //   --no-apps       no app is using the internet
+//   --many          30 apps
 //   --over-cap      the phone has used up its data cap
 //   --down=N        line N (1 is the main line) has no internet
 //   --long          very long names
@@ -28,6 +29,8 @@
 // "update": true }) starts over without restarting the server.
 // POST /api/demo/line { "index": 2, "down": true } takes a line down or brings
 // it back without starting over (1 is the main line), with its event for the tray.
+// POST /api/demo/routing { "stopped": true } stops routing the way repeated
+// failures do; Turn on in the window starts it again.
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -83,6 +86,13 @@ const APPS = [
   { name: 'Windows services', kb: 1, line: null, service: true },
 ];
 
+// --many: background apps on top of those, 30 in all.
+const MORE_APPS = [
+  'Microsoft Teams', 'Outlook', 'Google Chrome', 'Microsoft Edge', 'Epic Games Launcher', 'Battle.net', 'Riot Client',
+  'OBS Studio', 'Slack', 'Zoom', 'Dropbox', 'Google Drive', 'Telegram', 'WhatsApp', 'Microsoft Store', 'Xbox', 'EA app',
+  'Ubisoft Connect', 'qBittorrent', 'VLC media player', 'Adobe Creative Cloud', 'NVIDIA app', 'Signal',
+].map((name, index) => ({ name, kb: Math.max(1, 92 - index * 4), line: null }));
+
 // The Start menu's apps, for Add an app. Some aren't running.
 const INSTALLED = ['Discord', 'Epic Games Launcher', 'Firefox', 'OBS Studio', 'Slack', 'Spotify', 'Steam', 'Visual Studio Code', 'Zoom'].map(
   (name) => ({ name, path: `C:\\Program Files\\${name}\\${name}.exe`, hasIcon: false }),
@@ -109,6 +119,8 @@ let candidates = [];
 let apps = [];
 let combine = { on: true, mode: 'auto' };
 let routingOn = true;
+// Set while routing has stopped after failing again and again.
+let routingError = null;
 let settings = {};
 let setup = {};
 let events = [];
@@ -122,6 +134,7 @@ function parseArgs(args) {
     else if (name === 'down') options.down = Number(value);
     else if (name === 'port') options.port = Number(value);
     else if (name === 'no-apps') options.apps = false;
+    else if (name === 'many') options.many = true;
     else if (name === 'over-cap') options.overCap = true;
     else if (name === 'no-combine') options.combine = false;
     else if (name === 'manual') options.manual = true;
@@ -177,13 +190,14 @@ function reset(options = {}) {
   apps =
     options.apps === false
       ? []
-      : APPS.map((app, index) => ({
+      : [...APPS, ...(options.many ? MORE_APPS : [])].map((app, index) => ({
           ...app,
           name: options.long && index === 1 ? 'Microsoft Edge WebView2 helper for the company sign-in page' : app.name,
           line: app.line === null ? null : (lines[app.line]?.id ?? null),
           stray: app.stray && lines[app.line] && app.line !== 0 ? { lineId: lines[0].id, count: app.stray } : null,
         }));
   routingOn = true;
+  routingError = null;
   if (options.update !== undefined) offerUpdate = Boolean(options.update);
   demoVersion = options.version ?? VERSION;
   demoOffer = { ...DEMO_UPDATE, version: options.updateVersion ?? DEMO_UPDATE.version, ...(options.linux ? { packageManager: true } : {}) };
@@ -311,7 +325,8 @@ function state() {
   const main = lines[0];
 
   const rows = apps.map((app, index) => {
-    const down = routingOn ? wobble(app.kb * KB, index) : 0;
+    // A cut-off app gets no connection while routing is on.
+    const down = routingOn && !app.blocked ? wobble(app.kb * KB, index) : 0;
     const pinned = lines.find((line) => line.id === app.line);
     let parts;
     if (pinned) parts = { [targetOf(pinned)]: 1 };
@@ -328,7 +343,7 @@ function state() {
     for (const line of lines) {
       const part = parts[line.id] ?? 0;
       lineDown[line.id] = down * part;
-      connections[line.id] = part > 0 ? Math.max(1, Math.round(4 * part)) : 0;
+      connections[line.id] = part > 0 && down > 0 ? Math.max(1, Math.round(4 * part)) : 0;
     }
     if (app.stray && app.stray.until && app.stray.until < now) app.stray = null;
     if (app.stray && connections[app.stray.lineId] !== undefined) connections[app.stray.lineId] += app.stray.count;
@@ -346,6 +361,7 @@ function state() {
       connections,
       outside: null,
       ...(app.places?.length ? { places: app.places } : {}),
+      ...(app.blocked ? { blocked: true } : {}),
     };
   });
 
@@ -390,7 +406,14 @@ function state() {
     ...(updateStatus ? { updateStatus } : {}),
     features: { reconnect: true, combine: true, lines: true, installedApps: true, ...(signedUpdates ? { signedUpdates: true } : {}) },
     combine: { on: combine.on, active: combineActive(), mode: combine.mode },
-    routing: { status: routingOn ? 'on' : 'off', wanted: routingOn, error: null, measuring: routingOn, proxyPort: null, retryAt: null },
+    routing: {
+      status: routingError ? 'error' : routingOn ? 'on' : 'off',
+      wanted: routingOn,
+      error: routingError,
+      measuring: routingOn,
+      proxyPort: null,
+      retryAt: null,
+    },
     lines: lineRows,
     candidates,
     apps: rows,
@@ -454,13 +477,16 @@ const actions = {
   'POST /api/routing': async ({ on }) => {
     await sleep(RESTART_MS);
     routingOn = Boolean(on);
+    routingError = null;
     return state();
   },
   'GET /api/installed-apps': async () => {
     await sleep(RESTART_MS);
     return INSTALLED;
   },
-  'POST /api/app-line': async ({ path: appPath, line }) => {
+  // Like the service: a line or Shared moves the app's open connections at
+  // once and turns a cut-off app back on; block cuts it off or on again.
+  'POST /api/app-line': async ({ path: appPath, line, block }) => {
     await sleep(QUICK_MS);
     let app = apps.find((item) => appPath?.includes(`\\${item.name}.exe`));
     // An app from the Start menu that isn't running yet: listed from now on.
@@ -470,13 +496,17 @@ const actions = {
       apps.push(app);
     }
     if (!app) throw clientError('That app isn’t using the internet any more.');
-    if (line !== null) lineFor(line);
-    // Connections that were open stay on the old line for a while, as for real.
-    const before = lines.find((item) => item.id === app.line) ?? lines[0];
-    if (app.line !== line && before && line !== null) {
-      app.stray = { lineId: targetOf(before), count: 2, until: Date.now() + 20_000 };
+    if (block !== undefined) {
+      if (typeof block !== 'boolean') throw clientError('Choose an app, then try again.');
+      if (block && app.service) throw clientError('This one can’t be cut off, because other programs share its connections.');
+      app.blocked = block;
+      app.stray = null;
+      return state();
     }
+    if (line !== null) lineFor(line);
     app.line = line;
+    app.blocked = false;
+    app.stray = null;
     return state();
   },
   'POST /api/app-places': async ({ path: appPath, site, port, line, remove }) => {
@@ -574,8 +604,14 @@ const actions = {
     }
     return state();
   },
-  'POST /api/settings': async ({ autostart, checkForUpdates, probeTargets }) => {
+  'POST /api/settings': async ({ autostart, checkForUpdates, probeTargets, theme }) => {
     await sleep(QUICK_MS);
+    if (theme !== undefined) {
+      if (!['dark', 'light', 'system'].includes(theme)) throw clientError('Choose Dark, Light or Like Windows, then try again.');
+      // Like Windows is the default, so the service leaves it out of the state.
+      if (theme === 'system') delete settings.theme;
+      else settings.theme = theme;
+    }
     if (autostart !== undefined) settings.autostart = Boolean(autostart);
     if (checkForUpdates !== undefined) settings.checkForUpdates = Boolean(checkForUpdates);
     // Like the real server: turning checks off drops the offer, back on finds it.
@@ -656,6 +692,12 @@ const actions = {
     }
     return state();
   },
+  // The words are Control's own (internal/control/core.go).
+  'POST /api/demo/routing': async ({ stopped }) => {
+    routingOn = !stopped;
+    routingError = stopped ? 'Routing stopped after five failures in ten minutes. Turn routing on to retry.' : null;
+    return state();
+  },
 };
 
 reset(startOptions);
@@ -692,7 +734,7 @@ createServer(async (request, response) => {
     'Content-Type': file[1],
     'Cache-Control': 'no-cache',
     'Content-Security-Policy':
-      "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+      "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
   });
   let bytes = await readFile(path.join(UI_DIR, file[0]));
   if (startOptions.probeFile && url.pathname === '/') {

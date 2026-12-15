@@ -485,6 +485,27 @@ func TestNativeFlowsKeepTheChainShapeAndEstablishedHostsOnly(t *testing.T) {
 	if _, err := f.remote.CloseFlows(ctx, ce.CloseRequest{OperationID: "noinst", ConnectionIDs: []string{e.ID}}); err == nil {
 		t.Fatal("a closure without its engine instance was sent")
 	}
+	// Cutting an app off: once the policy refuses its new flows, a closure
+	// by the path Control saved closes every flow the app has, through the
+	// identity the engine gave it.
+	cutPath := `C:\Games\Cut.exe`
+	tuple.Source = netip.MustParseAddrPort("198.18.0.2:40003")
+	cut, err := f.runtime.table.Begin("tcp", tuple)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cut.Resolve(platform.Owner{AppID: engineAppIdentity(cutPath), Path: cutPath}); err != nil {
+		t.Fatal(err)
+	}
+	blocked := testRevision(3)
+	blocked.Policy.BlockedApps = []string{cutPath}
+	if _, err := f.remote.Apply(ctx, blocked); err != nil {
+		t.Fatal(err)
+	}
+	result, err = f.remote.CloseFlows(ctx, ce.CloseRequest{OperationID: "cutoff", Instance: f.server.Instance, App: cutPath})
+	if err != nil || result.Closed != 1 || result.Failed != 0 {
+		t.Fatal("closure of a cut-off app", result, err)
+	}
 }
 
 func TestNativeProbeCarriesKindAndInstance(t *testing.T) {

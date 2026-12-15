@@ -2,7 +2,7 @@
 
 Choose which internet connection each Windows app uses.
 
-![The Net Switch window: a card per line with live speeds, the combine card with each line's share, and a list of apps with their line](docs/images/window.png)
+![The Net Switch window: a card per line with live speeds, the Combine lines switch, and a list of apps, each with its line and a button that cuts it off](docs/images/window.png)
 
 I have two internet connections at home: a cable that is slow but steady, and a
 USB Wi-Fi stick on a second router. Windows kept sending everything through the
@@ -22,6 +22,8 @@ two, or as many as you have.
 - **Send some sites on another line.** Keep a game on the cable and let its
   downloads use the Wi-Fi: give the app a site, an address or a port, and
   pick the line those connections take.
+- **Cut an app off.** One button stops an app from using the internet until you
+  turn it back on.
 - **Combine your lines.** New connections from the apps you haven't placed are
   spread across your lines. Downloads that open several connections at once
   (Steam, browsers, speed tests, download managers) can use all of them. **Auto**
@@ -43,7 +45,7 @@ two, or as many as you have.
   one goes down or comes back, and a click opens a small panel for the common
   switches.
 
-<img src="docs/images/tray.png" alt="The tray panel: routing and combining toggles, each line's speed, and the busiest apps" width="372">
+<img src="docs/images/tray.png" alt="The tray panel: each line's speed, the Combine lines switch, the busiest apps with their line, and Turn off" width="372">
 
 ## Download
 
@@ -100,20 +102,21 @@ gh attestation verify NetSwitch-Setup-<version>-arm64.exe -R kekawia/net-switch
    internet becomes your main line.
 2. Your other connections show up as **Add a line**. Add the ones you want.
 3. Press **Turn on** to start routing.
-4. In the app list, pick a line for an app to send it there. New connections
-   move at once. A download that's already running keeps its line until you
-   pause and resume it.
-5. Turn on **Combine** if you want the apps you haven't placed to use all your
-   lines. Each app then offers **Shared** and every line, so you can keep some
-   apps on one.
+4. In the app list, pick a line for an app to send it there. The app moves at
+   once: its connections on other lines close, and it opens new ones on its new
+   line. A running download may start again.
+5. Turn on **Combine lines** if you want the apps you haven't placed to use all
+   your lines. Each app then offers **Shared** and every line, so you can keep
+   some apps on one.
 
 Click a line to rename it, make it the main line, mark it as metered, keep it
 for chosen apps, give it a data cap, or remove it.
 
 Closing the window keeps routing on, and the tray icon brings it back. **Quit
-Net Switch** turns routing off, and every app goes back to Windows' normal
-connection. Routing stays off until you turn it on again, or until you sign in
-with **Start with Windows** on (in the window's **Settings**).
+Net Switch**, in the window's **Settings**, turns routing off, and every app
+goes back to Windows' normal connection. Routing stays off until you turn it on
+again, or until you sign in with **Start with Windows** on (also in
+**Settings**).
 
 Net Switch may offer two Windows changes, each with its own button: keeping the
 main line as the default when Net Switch is off, and keeping Wi-Fi connected

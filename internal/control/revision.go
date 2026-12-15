@@ -373,9 +373,18 @@ func (c *Core) finishClosures(ctx context.Context, gen uint64) error {
 		}
 		stale := gen != c.generation
 		waiting := c.now() < c.closureRetries[intent.ID].nextAt
+		// The app was turned back on before its closing went through. Its
+		// connections are wanted again.
+		undone := intent.Purpose == "block" && !c.isBlockedLocked(c.appKey(intent.Request.App), "")
 		c.mu.Unlock()
 		if stale {
 			return nil
+		}
+		if undone {
+			if err := c.completeIntent(intent.ID); err != nil {
+				return err
+			}
+			continue
 		}
 		if deferred || waiting {
 			continue
@@ -399,7 +408,7 @@ func (c *Core) finishClosures(ctx context.Context, gen uint64) error {
 			continue
 		}
 		c.checkpoint("control-after-close-ack")
-		if result.Closed > 0 && intent.Purpose != "reconnect" {
+		if result.Closed > 0 && !appClosure(intent.Purpose) {
 			plural := ""
 			if result.Closed != 1 {
 				plural = "s"
@@ -412,7 +421,7 @@ func (c *Core) finishClosures(ctx context.Context, gen uint64) error {
 		if err := c.completeIntent(intent.ID); err != nil {
 			return err
 		}
-		if intent.Purpose == "reconnect" {
+		if appClosure(intent.Purpose) {
 			continue
 		}
 		c.mu.Lock()
@@ -441,8 +450,11 @@ func (c *Core) retryClosure(intent closureIntent, err error) error {
 	retry.nextAt = c.now() + delay
 	c.closureRetries[intent.ID] = retry
 	label := c.labelLocked(intent.Request.Line)
-	if intent.Purpose == "reconnect" {
+	switch intent.Purpose {
+	case "reconnect":
 		label = "Reconnect " + intent.Label
+	case "block":
+		label = "Cutting off " + intent.Label
 	}
 	return fmt.Errorf("%s: %w; retrying in %d seconds", label, err, delay/1000)
 }

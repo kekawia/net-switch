@@ -24,7 +24,7 @@ var refusals = map[string]engine.RefusalCode{
 	"opId conflict":                            engine.RefusedOperationConflict,
 	// flows.Selector.Validate and Table.CloseFlows.
 	"select exactly one closure condition":                           engine.RefusedSelector,
-	"reconnect requires both app and notLine":                        engine.RefusedSelector,
+	"notLine requires an app":                                        engine.RefusedSelector,
 	"outside connections are handled by Control":                     engine.RefusedSelector,
 	"shared apps reconnect only outside connections through Control": engine.RefusedSelector,
 	flows.ErrBudget.Error():  engine.RefusedCapacity,

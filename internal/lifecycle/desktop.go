@@ -195,6 +195,12 @@ func (r *desktopRuntime) refreshToken(ctx context.Context) (string, bool) {
 	return session.Token, true
 }
 
+const notResponding = "Net Switch isn’t responding."
+
+// desktopRetryMax is the longest the desktop waits before it tries to reach
+// Control again. An update waits longer than this for the desktop.
+const desktopRetryMax = 30 * time.Second
+
 func (r *desktopRuntime) runAction(key string, fn func(context.Context, *desktop.Client) error) {
 	r.mu.Lock()
 	client := r.client
@@ -202,7 +208,7 @@ func (r *desktopRuntime) runAction(key string, fn func(context.Context, *desktop
 	r.mu.Unlock()
 	if client == nil {
 		if ui != nil {
-			ui.SetActionFeedback("", "Net Switch isn\u2019t responding.")
+			ui.SetActionFeedback("", notResponding)
 		}
 		return
 	}
@@ -214,14 +220,33 @@ func (r *desktopRuntime) runAction(key string, fn func(context.Context, *desktop
 		defer cancel()
 		err := fn(ctx, client)
 		if ui != nil {
-			if err != nil {
-				ui.SetActionFeedback("", err.Error())
-			} else {
-				ui.SetActionFeedback("", "")
-			}
+			ui.SetActionFeedback("", actionError(err))
 		}
 		r.triggerPoll()
 	}()
+}
+
+// actionError says why a click did nothing: Control's own reason, or that it
+// gave none.
+func actionError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var refused *desktop.RequestError
+	if errors.As(err, &refused) && refused.Message != "" {
+		return refused.Message
+	}
+	return notResponding
+}
+
+func (r *desktopRuntime) fetchIcon(ctx context.Context, key string) ([]byte, error) {
+	r.mu.Lock()
+	client := r.client
+	r.mu.Unlock()
+	if client == nil {
+		return nil, errors.New("Control is not connected")
+	}
+	return client.FetchIcon(ctx, key)
 }
 
 func (r *desktopRuntime) requestQuit() {
@@ -328,7 +353,7 @@ func desktopRun(ctx context.Context, show, signIn bool) (result error) {
 			if localipc.Pause(runCtx, backoff) != nil {
 				return nil
 			}
-			backoff = min(backoff*2, 30*time.Second)
+			backoff = min(backoff*2, desktopRetryMax)
 			continue
 		}
 		var state struct {
@@ -345,7 +370,7 @@ func desktopRun(ctx context.Context, show, signIn bool) (result error) {
 			if localipc.Pause(runCtx, backoff) != nil {
 				return nil
 			}
-			backoff = min(backoff*2, 30*time.Second)
+			backoff = min(backoff*2, desktopRetryMax)
 			continue
 		}
 		if state.Owner.User == "" || state.Owner.User != CurrentUser() {
@@ -382,6 +407,7 @@ func desktopRun(ctx context.Context, show, signIn bool) (result error) {
 						return c.SetAppLine(cctx, appPath, line)
 					})
 				},
+				FetchIcon: rt.fetchIcon,
 				DismissUpdate: func(version string) {
 					rt.runAction("update", func(cctx context.Context, c *desktop.Client) error {
 						return c.DismissUpdate(cctx, version)

@@ -279,6 +279,8 @@ const (
 	// failure while apps wait, so the line must stay silent across all of them,
 	// not for one instant.
 	confirmStaggerMS = 2000
+	// pingKeepMS: how long a busy line shows the same ping before a new one.
+	pingKeepMS = 60000
 )
 
 // waitingLinesLocked updates each line's waitingSince from one flow snapshot
@@ -469,6 +471,11 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 		// Apps' traffic stands in for a check, except while apps wait: traffic
 		// from before the wait says nothing about the line now.
 		realPassed := !confirmRound && len(c.evidence[id]) >= 2 && l.health.Up != nil && *l.health.Up && !l.health.Offline && !l.health.AwaitingPass
+		// Traffic shows that the line works, not how fast it answers. On a line
+		// that is always busy one slow reading would stay for good, so a quick
+		// check takes a new one once it is old. A full check times a whole web
+		// answer, several times a ping, so its reading counts as old at once.
+		ping := realPassed && (l.delay == nil || now-l.pingedAt >= pingKeepMS)
 		targets := probeTargets(c.values["probeTargets"], c.values["probeTargetsCustom"] == true)
 		custom := customTargets(c.values["probeTargets"], c.values["probeTargetsCustom"] == true)
 		operator := l.operator % len(targets)
@@ -480,13 +487,20 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 				answer := c.op.Engine.Probe(ctx, engine.ProbeRequest{OperationID: c.op.ID(), Line: id, Index: index, Target: target, Quick: quick, Custom: custom})
 				return acceptProbe(answer, quick, instance, c.op.Engine.Snapshot().Instance)
 			}
+			pinged := false
 			if realPassed {
 				result.Outcome = engine.OK
+				if ping {
+					if answer := probe(targets[operator], true); answer.Outcome == engine.OK {
+						result.Delay, pinged = answer.Delay, true
+					}
+				}
 			} else {
 				if !doubt {
 					result = probe(targets[operator], true)
+					pinged = result.Outcome == engine.OK
 				}
-				if doubt || result.Outcome != engine.OK {
+				if !pinged {
 					fullStart := operator
 					if !doubt {
 						fullStart = (operator + 1) % len(targets)
@@ -536,6 +550,10 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 			}
 			if result.Delay != nil {
 				l.delay = ptr(math.Round(*result.Delay))
+				l.pingedAt = 0
+				if pinged {
+					l.pingedAt = c.now()
+				}
 			} else if !realPassed {
 				l.delay = nil
 			}

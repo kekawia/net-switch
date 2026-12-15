@@ -20,6 +20,7 @@ type UICallbacks struct {
 	ToggleRouting  func(wantOn bool)
 	ToggleCombine  func(wantOn bool)
 	SetAppLine     func(appPath string, line *string)
+	FetchIcon      func(ctx context.Context, key string) ([]byte, error)
 	DismissUpdate  func(version string)
 	ApplyUpdate    func(version string)
 	Quit           func()
@@ -183,8 +184,7 @@ func trayLineView(line map[string]any, index int, routingOn bool) LineView {
 // ("ok", "warn", or "down").
 func LineHealth(line map[string]any, routingOn bool) (string, string) {
 	problem := textVal(line, "problem")
-	isVirtual := flagVal(line, "vpn") || childMap(line, "proxy") != nil
-	if isVirtual && (!flagVal(line, "connected") || problem == "no address") {
+	if isVirtualLine(line) && (!flagVal(line, "connected") || problem == "no address" || problem == "no route") {
 		return "Disconnected", "down"
 	}
 	if problem == "checking" {
@@ -203,7 +203,7 @@ func LineHealth(line map[string]any, routingOn bool) (string, string) {
 		return "Not connected", "down"
 	}
 	if flagVal(line, "exhausted") {
-		return "Cap reached", "warn"
+		return "Cap reached", "down"
 	}
 	if routingOn && line != nil {
 		if raw, ok := line["ping"]; ok && isNumber(raw) {
