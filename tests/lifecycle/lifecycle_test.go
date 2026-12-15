@@ -941,14 +941,14 @@ func TestRealServices(t *testing.T) {
 			t.Fatal("replacement did not retire the old outcome", old, current)
 		}
 	})
-	t.Run("outside-connections-and-reconnect", func(t *testing.T) {
+	t.Run("outside-connections-move-with-the-app", func(t *testing.T) {
 		if runtime.GOOS != "linux" {
-			t.Skip("Linux sock_diag outside stream and SOCK_DESTROY reconnect")
+			t.Skip("Linux sock_diag outside stream and SOCK_DESTROY")
 		}
 		addBody, _ := json.Marshal(map[string]string{"alias": fixture.churnLine})
 		code, b := api(t, session.URL, session.Token, "POST", "/api/lines/add", string(addBody))
 		if code != 200 {
-			t.Fatal("add second line for outside reconnect", code, string(b))
+			t.Fatal("add second line for the outside app", code, string(b))
 		}
 		var addedState struct {
 			Lines []lines.Line `json:"lines"`
@@ -994,7 +994,6 @@ func TestRealServices(t *testing.T) {
 			t.Fatal("bound outside app did not start", err, readyLine, diagnostics.String())
 		}
 
-		var appKey string
 		wait(t, "bound non-TUN socket reported in outside state", 15*time.Second, func() bool {
 			status, sb := api(t, session.URL, session.Token, "GET", "/api/state", "")
 			if status != 200 {
@@ -1002,7 +1001,6 @@ func TestRealServices(t *testing.T) {
 			}
 			var state struct {
 				Apps []struct {
-					Key     string `json:"key"`
 					Path    string `json:"path"`
 					Outside *struct {
 						Connections int            `json:"connections"`
@@ -1019,7 +1017,6 @@ func TestRealServices(t *testing.T) {
 					t.Fatalf("engine executable leaked into outside connections: %+v", app)
 				}
 				if app.Path == appPath && app.Outside != nil && app.Outside.Connections == 1 && app.Outside.ByLine["a1"] == 1 && app.Outside.Measured {
-					appKey = app.Key
 					return true
 				}
 			}
@@ -1030,24 +1027,8 @@ func TestRealServices(t *testing.T) {
 		if code, b := api(t, session.URL, session.Token, "POST", "/api/app-line", string(pinBody)); code != 200 {
 			t.Fatal("pin outside app to second line", code, string(b))
 		}
-		reconnectBody, _ := json.Marshal(map[string]string{"key": appKey})
-		code, b = api(t, session.URL, session.Token, "POST", "/api/reconnect", string(reconnectBody))
-		if code != 200 {
-			t.Fatal("reconnect outside app", code, string(b))
-		}
-		var rec struct {
-			Closed int    `json:"closed"`
-			Failed int    `json:"failed"`
-			Gone   int    `json:"gone"`
-			Reason string `json:"reason"`
-		}
-		if err := json.Unmarshal(b, &rec); err != nil {
-			t.Fatal(err, string(b))
-		}
-		if rec.Reason != "" || rec.Closed != 1 || rec.Failed != 0 || rec.Gone != 0 {
-			t.Fatalf("unexpected outside reconnect result: %+v (%s)", rec, b)
-		}
 
+		// Picking the line closes the socket by itself, with no Reconnect.
 		aborted := make(chan string, 1)
 		go func() {
 			line, _ := reader.ReadString('\n')
