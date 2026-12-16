@@ -81,6 +81,14 @@ func PinNeedsReselection(pin Pin, trackedIdentity string) bool {
 	return SandboxLocation(pin.Path) || SandboxIdentity(trackedIdentity)
 }
 
+// Key names the app a connection belongs to, as the tracker's rows do.
+func (c *Connection) Key(rules apppath.Rules) string {
+	if defaultRules(rules).Separator == "/" && c.AppID != "" {
+		return AppKeyWith(c.AppID, rules)
+	}
+	return AppKeyWith(c.Metadata.ProcessPath, rules)
+}
+
 func ConnectionLine(c *Connection) *string {
 	if c == nil || len(c.Chains) == 0 || !strings.HasPrefix(c.Chains[0], "line-") {
 		return nil
@@ -293,10 +301,7 @@ func (t *Tracker) Ingest(connections []Connection, now int64) {
 	rules := t.trackerRules()
 	for _, c := range connections {
 		path := c.Metadata.ProcessPath
-		key := AppKeyWith(path, rules)
-		if rules.Separator == "/" && c.AppID != "" {
-			key = AppKeyWith(c.AppID, rules)
-		}
+		key := c.Key(rules)
 		line := "unknown"
 		if id := ConnectionLine(&c); id != nil {
 			line = *id

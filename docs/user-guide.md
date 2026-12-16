@@ -109,8 +109,9 @@ moved, only replaced, so Net Switch closes the app's connections on other
 lines and the app opens new ones on its new line. A download may start again
 or need you to press resume, and a call drops for a moment, so pick the line
 before you start something you don't want interrupted. Switching an app to
-**Shared** closes nothing that Net Switch is routing, because any line may
-carry it.
+**Shared** leaves its connections open, because any line may carry them. Only
+a big download that fills one line while another has nothing to do loses a few
+of them, so it can use both (see "Combining your lines").
 
 Downloads that were already running when routing started show up too, and move
 the same way.
@@ -211,6 +212,17 @@ connection, which many installers and update tools do, gets one line's speed.
 To use several lines for one big file, download it with a tool that splits it
 into parts, such as `aria2c -x 8 <url>`.
 
+A download in parts that is already running can end up on one line: after the
+other line dropped and came back, or after you had put the app on a line of
+its own. Net Switch then closes a few of its connections, and the app opens
+them again on the line that has nothing to do, while the others go on. It does
+this when you put the app on **Shared**, and by itself when a line has been
+back for half a minute. By itself it only does so for apps that were using the
+line when it dropped, and only for downloads with at least four busy
+connections. An app that doesn't open a closed connection again can lose the
+part it was downloading, so Net Switch stops after the first few for such an
+app. Most calls and games use UDP, which it never closes for this.
+
 Combining is not bonding. Bonding a single connection across lines needs a
 server on the internet to put the pieces back together (Speedify and
 OpenMPTCProuter work that way). Net Switch doesn't relay your traffic through
@@ -235,12 +247,14 @@ line, or stop combining. Calls and games are often happier on one line too.
   back first takes over as above.
 
 When a line comes back, new connections go back to it. Connections that moved
-while it was down stay where they are until they end, so a download or a call
-that kept working isn't interrupted. To bring an app back at once, pick another
-line for it, then its own line again.
+while it was down stay where they are until they end, so a call that kept
+working isn't interrupted. Only a big download on **Shared** moves a few of its
+connections back, so it uses both lines again. To bring an app with its own
+line back at once, pick another line for it, then its own line again.
 
-A line counts as down when its address or default route is missing two checks
-in a row, so one bad reading from Windows doesn't move anything.
+A line counts as down when it is disconnected, or its address or default route
+is missing, two checks in a row (about two seconds), so one bad reading from
+Windows doesn't move anything.
 
 While routing is on with two lines or more, Net Switch also checks each line's
 internet through that line. Every 15 seconds it opens a connection to `1.1.1.1`
@@ -256,8 +270,8 @@ When your apps' connections on a line have waited a second and a half for
 their servers, with none answering since, Net Switch doesn't wait for the next
 check: it runs the three HTTPS tests side by side, two seconds apart. If the
 line stays silent through all three, your apps move to another line about
-16 seconds after it went quiet, instead of about 40. A line that drops out for
-a few seconds and comes back stays in use.
+16 seconds after it went quiet, instead of about 40. A line that stays
+connected, goes quiet for a few seconds and answers again stays in use.
 
 A line that's busy with a big transfer can be too slow to answer a test in
 time. A failed test doesn't count while traffic is still crossing that line,
