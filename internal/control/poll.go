@@ -96,8 +96,14 @@ func (c *Core) Poll(ctx context.Context) error {
 		}
 	}
 	c.tracker.Ingest(routed, now)
+	spreading := c.spreadMovesLocked(connections, s, now)
 	needUDPStats := hasProxyLines(items)
 	c.mu.Unlock()
+	for _, move := range spreading {
+		if _, err := c.closeAppConnections(ctx, move, "reconnect", "spread"); err != nil {
+			c.log("could not spread %s's connections: %v", move.key, err)
+		}
+	}
 	if needUDPStats {
 		if pe, ok := c.op.Engine.(engine.ProxyRuntime); ok {
 			if udpSummary, uErr := pe.ReadUnsupportedUDP(ctx); uErr == nil {
@@ -194,7 +200,9 @@ func (c *Core) sampleSelectedLinesLocked(s engine.Snapshot, only string) {
 			if *up {
 				c.log("%s is up again", item.Label)
 				c.noteLocked("up", item.ID, item.Label+" is back.")
+				c.spreads.lineBack(item.ID, now)
 			} else {
+				c.spreads.lineDropped(item.ID, now)
 				c.log("%s is down (%s)", item.Label, *l.health.Reason)
 				reason := "it doesn’t work right now"
 				if l.health.Reason != nil {

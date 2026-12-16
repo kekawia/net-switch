@@ -69,6 +69,14 @@ func (c *Core) setAppLine(ctx context.Context, b map[string]any) error {
 		return err
 	}
 	c.moveConnections(ctx, path, identity)
+	if b["line"] == nil {
+		// Its connections may all be on the line it had until now.
+		c.mu.Lock()
+		if key := c.trackedKeyLocked(path, identity); key != "" {
+			c.spreads.chosen(key, c.now())
+		}
+		c.mu.Unlock()
+	}
 	return nil
 }
 
@@ -202,6 +210,18 @@ type appMove struct {
 	whole  string // the app's path or identity when every routed connection goes
 }
 
+// pinnedLineLocked returns the line chosen for the app of a row, "" for Shared.
+func (c *Core) pinnedLineLocked(key, identity string) string {
+	line := ""
+	isLinux := c.pathRules().Separator == "/"
+	for _, p := range c.pinsLocked() {
+		if c.appKey(p.Path) == key && !(isLinux && apps.PinNeedsReselection(p, identity)) {
+			line = p.LineID
+		}
+	}
+	return line
+}
+
 // selectMoveLocked picks the app's connections on lines it no longer uses:
 // routed ones the engine admitted to another line and ones opened before
 // routing. A Shared app keeps its routed connections, as any line may carry
@@ -223,13 +243,7 @@ func (c *Core) selectMoveLocked(key string, s engine.Snapshot) (appMove, string)
 	if c.describeLocked(path, identity)["reconnectable"] != true {
 		return move, "This one can’t be reconnected, because other programs share its connections."
 	}
-	pinned := ""
-	isLinux := c.pathRules().Separator == "/"
-	for _, p := range c.pinsLocked() {
-		if c.appKey(p.Path) == key && !(isLinux && apps.PinNeedsReselection(p, identity)) {
-			pinned = p.LineID
-		}
-	}
+	pinned := c.pinnedLineLocked(key, identity)
 	items := c.itemsLocked()
 	home := pinned
 	if home == "" && len(items) > 0 {

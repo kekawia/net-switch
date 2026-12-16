@@ -14,6 +14,11 @@ change behavior.
 - **Upload speeds are back.** 1.1.0 showed only downloads. Every line and
   every app now shows both, in the window and in the tray panel: the plain
   number is the download, the one after ↑ the upload.
+- **A download uses both lines again after one dropped.** If a line dropped
+  during a download over two lines and came back, the open connections stayed
+  on the other line and the download ran at the speed of one. Now Net Switch
+  closes a few of them, and the app opens them again on the line that is back.
+  Putting an app on **Shared** does the same for a download that is running.
 - **Long line names no longer hide app names.** A line called something like
   "Wi-Fi stick on the upstairs network" pushed the names out of the app list.
   Now the line's name is shortened instead; point at it to read it in full.
