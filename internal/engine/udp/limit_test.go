@@ -165,6 +165,30 @@ func TestSendsAreHeldToTheAppsLimitAndStayFresh(t *testing.T) {
 	}
 }
 
+// A fast upload needs more than the usual queue to reach its limit, but one
+// session never takes more than a small part of the engine's 32 MB.
+func TestQueueGrowsWithTheUploadLimit(t *testing.T) {
+	for _, tc := range []struct {
+		app            *limit.App
+		packets, bytes int
+	}{
+		{nil, PendingPackets, PendingBytes},
+		{limited(10<<20, 0), PendingPackets, PendingBytes}, // downloads only
+		{limited(0, 50<<10), PendingPackets, PendingBytes},
+		{limited(0, 1310720), 128, 512 << 10},
+		{limited(0, 10<<20), 256, limitedPending},
+		{limited(0, 1<<30), 256, limitedPending},
+	} {
+		ticket, err := (&testfake.Controller{AppLimit: tc.app}).Begin("udp", platform.Tuple{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if packets, bytes := (&session{ticket: ticket}).room(); packets != tc.packets || bytes != tc.bytes {
+			t.Errorf("%d packets and %d bytes, want %d and %d", packets, bytes, tc.packets, tc.bytes)
+		}
+	}
+}
+
 // Sessions that end while they wait for their turn give up their place, and
 // nothing they held is left behind.
 func TestClosingWaitingSessionsFreesTheLimit(t *testing.T) {

@@ -270,7 +270,8 @@ func (n *NAT) receiveWithProvenance(source, destination netip.AddrPort, ownedByt
 	// Reserve both exact owned copies. IPv4 options and IPv6 extensions make
 	// the quotation's header larger than the old fixed 48-byte allowance.
 	bytes := ownedBytes
-	if s.closed || len(s.queue) >= PendingPackets || s.bytes+bytes > PendingBytes || !n.control.ReservePending(bytes) {
+	maxPackets, maxBytes := s.room()
+	if s.closed || len(s.queue) >= maxPackets || s.bytes+bytes > maxBytes || !n.control.ReservePending(bytes) {
 		s.mu.Unlock()
 		n.Dropped.Add(1)
 		if created {
