@@ -282,19 +282,23 @@ func (r *flyoutRenderer) speedColumns() {
 	r.healthEnd = r.downEnd - down - flyoutColumnGap
 }
 
-// speeds draws a row's download and, after an arrow, its upload. It returns
-// where the download starts. What stands in for them, such as "—", takes the
-// right edge.
-func (r *flyoutRenderer) speeds(down, up string, font flyoutFont, ink color.NRGBA, middle float32) float32 {
-	end := float32(flyoutRight)
+// speedsEnd is where a row's download ends. What stands in for the speeds,
+// such as "—", takes the right edge.
+func (r *flyoutRenderer) speedsEnd(up string) float32 {
+	if up == "" {
+		return flyoutRight
+	}
+	return r.downEnd
+}
+
+// speeds draws a row's download and, after an arrow, its upload.
+func (r *flyoutRenderer) speeds(down, up string, font flyoutFont, ink color.NRGBA, middle float32) {
 	if up != "" {
-		end = r.downEnd
 		r.caption(up, r.fonts.text, r.theme.ink2, flyoutRight-100, middle, 100, gpAlignFar)
 		arrow := flyoutRight - r.measure(up, r.fonts.text) - 3 - flyoutArrow
 		r.glyph("up", arrow, middle-flyoutArrow/2.0, flyoutArrow, r.theme.ink3)
 	}
-	r.caption(down, font, ink, end-100, middle, 100, gpAlignFar)
-	return end - r.measure(down, font)
+	r.caption(down, font, ink, r.speedsEnd(up)-100, middle, 100, gpAlignFar)
 }
 
 func (r *flyoutRenderer) lineRow(line desktop.FlyoutLine, y float32) float32 {
@@ -429,24 +433,36 @@ func (r *flyoutRenderer) apps(y float32) float32 {
 func (r *flyoutRenderer) appRow(app desktop.FlyoutApp, y float32) float32 {
 	const side = 20
 	const nameLeft = flyoutPad + side + 10
-	middle := y + side/2
-	icon := flyoutRectF{flyoutPad, y, side, side}
-	speed, upload, speedInk, opacity := app.Speed, app.Upload, r.theme.ink2, 1.0
+	speed, upload, limit, speedInk, opacity := app.Speed, app.Upload, app.Limit, r.theme.ink2, 1.0
 	if app.Blocked {
-		speed, upload, speedInk, opacity = "Blocked", "", r.theme.badInk, 0.55
+		speed, upload, limit, speedInk, opacity = "Blocked", "", "", r.theme.badInk, 0.55
 	}
+	room := r.speedsEnd(upload) - r.measure(speed, r.fonts.text) - 12 - nameLeft
+	// A limit stands under the name, with the icon and the speeds beside both.
+	// One too long for that has its own line, right to the edge.
+	height, nameMiddle := float32(side), y+side/2
+	if limit != "" {
+		height, nameMiddle = 36, y+9.5
+	}
+	middle := y + height/2
+	speedsMiddle, limitRoom := middle, room
+	if r.measure(limit, r.fonts.small) > room {
+		speedsMiddle, limitRoom = nameMiddle, flyoutRight-nameLeft
+	}
+	icon := flyoutRectF{flyoutPad, middle - side/2, side, side}
 	if app.Icon != nil {
 		r.picture(app.Icon, icon, 6, opacity)
 	} else {
 		r.fillRoundRect(icon, 6, fade(r.theme.letter, opacity))
 		r.caption(app.Initial, r.fonts.strong, fade(r.theme.onLetter, opacity), icon.x, middle, side, gpAlignCenter)
 	}
-	room := r.speeds(speed, upload, r.fonts.text, speedInk, middle) - 12 - nameLeft
-	r.caption(app.Name, r.fonts.name, r.theme.ink, nameLeft, middle, room, gpAlignNear)
+	r.speeds(speed, upload, r.fonts.text, speedInk, speedsMiddle)
+	r.caption(app.Name, r.fonts.name, r.theme.ink, nameLeft, nameMiddle, room, gpAlignNear)
+	r.caption(limit, r.fonts.small, r.theme.ink3, nameLeft, nameMiddle+18, limitRoom, gpAlignNear)
 	if r.measure(app.Name, r.fonts.name) > room {
-		r.note(flyoutRectF{nameLeft, y, room, side}, app.Name)
+		r.note(flyoutRectF{nameLeft, y, room, height}, app.Name)
 	}
-	y += side
+	y += height
 	if len(r.view.Options) < 2 {
 		return y
 	}

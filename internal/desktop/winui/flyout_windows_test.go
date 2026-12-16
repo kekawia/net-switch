@@ -124,6 +124,7 @@ func TestFlyoutMatchesTheBoards(t *testing.T) {
 		}
 		apps[0].(map[string]any)["name"] = "Microsoft Visual Studio Installer Background Download Service"
 	})
+	limit := func(down, up float64) map[string]any { return map[string]any{"on": true, "down": down, "up": up} }
 	for _, c := range []struct {
 		name   string
 		view   desktop.FlyoutView
@@ -140,7 +141,13 @@ func TestFlyoutMatchesTheBoards(t *testing.T) {
 			state["routing"] = map[string]any{"status": "off", "wanted": false}
 		}), flyoutLook{}, 377},
 		{"not-responding", desktop.UnavailableFlyout("Net Switch isn’t responding."), flyoutLook{}, 147},
-		{"cut-off", boardWith(func(_ map[string]any, _, apps []any) { apps[1].(map[string]any)["blocked"] = true }), flyoutLook{}, 502},
+		{"cut-off", boardWith(func(_ map[string]any, _, apps []any) {
+			apps[1].(map[string]any)["blocked"], apps[1].(map[string]any)["limit"] = true, limit(1153434, 0)
+		}), flyoutLook{}, 502},
+		{"limited", boardWith(func(_ map[string]any, _, apps []any) { apps[0].(map[string]any)["limit"] = limit(1153434, 0) }), flyoutLook{}, 518},
+		{"limited-both-ways", boardWith(func(_ map[string]any, _, apps []any) {
+			apps[0].(map[string]any)["limit"], apps[1].(map[string]any)["limit"] = limit(1153434, 51200), limit(0, 204800)
+		}), flyoutLook{}, 534},
 		{"failed-click", everyDay, flyoutLook{errMsg: "Net Switch isn’t responding.", hover: "routing", keyboard: "combine"}, 0},
 		{"many-lines", many, flyoutLook{hover: "more"}, 0},
 		{"worst", worst, flyoutLook{}, 0},

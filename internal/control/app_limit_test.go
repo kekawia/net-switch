@@ -47,7 +47,7 @@ func TestAppLimitIsSavedAppliedAndShown(t *testing.T) {
 	if want := map[string]policy.AppLimit{apppath.Normalize(path, apppath.Windows): {Down: 1153434}}; err != nil || !reflect.DeepEqual(native.Config.AppLimits, want) {
 		t.Fatalf("engine policy limits %v (%v)", native.Config.AppLimits, err)
 	}
-	change(map[string]any{"down": float64(0), "up": float64(51200)})
+	change(map[string]any{"up": float64(51200)})
 	expect("an upload limit instead", []engine.AppLimit{{Path: path, Up: 51200}}, "map[down:0 on:true up:51200]")
 
 	// Off keeps the number, so on again is one click.
@@ -98,8 +98,9 @@ func TestAppLimitMistakes(t *testing.T) {
 		message, field string
 	}{
 		{map[string]any{"path": path, "down": float64(10239)}, lowHere, "down"},
+		{map[string]any{"path": path, "down": float64(0)}, lowHere, "down"}, // nothing typed is no limit, 0 isn't
 		{map[string]any{"path": path, "down": float64(-1)}, lowHere, "down"},
-		{map[string]any{"path": path, "down": "fast"}, lowHere, "down"},
+		{map[string]any{"path": path, "down": "1 MB"}, "Enter only a number, like 500.", "down"},
 		{map[string]any{"path": path, "down": float64(1 << 20), "up": float64(1)}, lowHere, "up"},
 		{map[string]any{"path": path, "up": float64(maxAppLimit + 1)}, "No line is that fast. Leave it empty for no limit.", "up"},
 		{map[string]any{"path": services, "down": float64(1)}, low, "down"},

@@ -14,8 +14,8 @@ import (
 )
 
 // An app's speed limit is changed with /api/app-limit: {path, down, up} sets
-// it in bytes per second and turns it on, null or 0 being no limit that way
-// and both removing it; {path, on} turns it off and on again with the numbers
+// it in bytes per second and turns it on, null being no limit that way and
+// both null removing it; {path, on} turns it off and on again with the numbers
 // it had. Limits are saved under "appLimits", and the key is left out while no
 // app has one, so settings without limits stay as they were.
 
@@ -99,8 +99,10 @@ func (c *Core) setAppLimit(ctx context.Context, b map[string]any) error {
 		}{{"down", &next.Down}, {"up", &next.Up}} {
 			rate, number := b[way.name].(float64)
 			switch {
-			case b[way.name] == nil || number && rate == 0:
-			case !number || !(rate >= policy.MinAppLimit):
+			case b[way.name] == nil:
+			case !number:
+				return badField(way.name, "Enter only a number, like 500.")
+			case !(rate >= policy.MinAppLimit):
 				return badField(way.name, tooLow)
 			case rate > maxAppLimit:
 				return badField(way.name, "No line is that fast. Leave it empty for no limit.")

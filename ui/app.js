@@ -12,7 +12,8 @@ const RESORT_MS = 3000;
 // Line colors, by position: the main line amber, the next cyan, then four more
 // hues (styles.css --line-0 to --line-5). A seventh line starts over.
 const PALETTE_SIZE = 6;
-const MB = 1024 * 1024;
+const KB = 1024;
+const MB = 1024 * KB;
 const GB = 1024 * MB;
 // Up to this many choices per app (Shared and the lines) sit side by side;
 // more become a list. A narrow window has room for fewer.
@@ -95,7 +96,7 @@ let appQuery = '';
 let pickedApp = null;
 let confirmingRemove = false;
 // What's typed in the panel and not saved yet; null while nothing is.
-const drafts = { label: null, cap: null, probeTargets: null };
+const drafts = { label: null, cap: null, probeTargets: null, limit: null };
 let proxyDraft = null;
 let proxyTest = null;
 let advancedOpen = false;
@@ -234,6 +235,20 @@ function formatRate(bytesPerSecond) {
   return rateParts(bytesPerSecond).join(' ');
 }
 
+// A speed limit as [number, unit]: the number that was typed, not a reading
+// rounded to three digits. The tray panel writes it the same way
+// (internal/desktop/flyout.go limitRate).
+function limitParts(bytesPerSecond) {
+  const megabytes = Number((bytesPerSecond / MB).toFixed(2));
+  if (bytesPerSecond >= 1000 * KB && Math.round(megabytes * MB) === bytesPerSecond) return [String(megabytes), 'MB/s'];
+  return [String(Number((bytesPerSecond / KB).toFixed(1))), 'KB/s'];
+}
+
+// "1.1 MB/s down", "200 KB/s up" or both.
+function limitText({ down, up }) {
+  return [down && `${limitParts(down).join(' ')} down`, up && `${limitParts(up).join(' ')} up`].filter(Boolean).join(' · ');
+}
+
 // Data amounts: MB under a gigabyte, then GB with one decimal ("10 GB", not
 // "10.0 GB"). A no-break space keeps the number and its unit on one line.
 function formatData(bytes) {
@@ -274,7 +289,8 @@ let tipTimer = null;
 let tipFor = null;
 let tipHiddenAt = 0;
 // A name marked data-tip-cut shows itself in full, only while its end is cut
-// off; on a line choice that name is the .seg-text inside it.
+// off; on a line choice that name is the .seg-text inside it. A control marked
+// data-tip-left has its name beside it, over the empty part of its row.
 function showTip(target) {
   const name = target.querySelector('.seg-text') ?? target;
   const cut = 'tipCut' in target.dataset && name.scrollWidth > name.clientWidth;
@@ -286,6 +302,12 @@ function showTip(target) {
   const box = target.getBoundingClientRect();
   // Its size before it grows in: a box measure would catch it still shrunk.
   const tip = { width: els.tip.offsetWidth, height: els.tip.offsetHeight };
+  if ('tipLeft' in target.dataset) {
+    els.tip.style.left = `${Math.max(8, box.left - tip.width - 8)}px`;
+    els.tip.style.top = `${box.top + (box.height - tip.height) / 2}px`;
+    els.tip.style.setProperty('transform-origin', '100% 50%');
+    return;
+  }
   const left = Math.min(Math.max(8, box.left + box.width / 2 - tip.width / 2), innerWidth - tip.width - 8);
   const above = box.top - tip.height - 8;
   els.tip.style.left = `${left}px`;
@@ -1810,7 +1832,7 @@ function createRow(app) {
     icon: h('span', { class: 'row-icon' }),
     name: h('span', { class: 'row-label' }),
     badge: h('span', { class: 'badge', text: 'Skips VPN', hidden: true }),
-    sub: h('span', { class: 'row-sub', hidden: true }),
+    sub: h('span', { class: 'row-sub', 'data-tip-cut': '', hidden: true }),
     down: h('span', { class: 'row-down' }),
     up: uploadRate(),
     route: h('div', { class: 'row-control' }),
@@ -1828,12 +1850,26 @@ function createRow(app) {
     },
     parts.name,
   );
+  // Its speeds open it too, at the speed limit.
+  parts.rates = h(
+    'button',
+    {
+      class: 'row-rates',
+      type: 'button',
+      'aria-haspopup': 'dialog',
+      'data-focus': `rates:${app.key}`,
+      'data-tip-left': '',
+      onclick: () => openLimit(currentApp(app)),
+    },
+    parts.down,
+    parts.up,
+  );
   const node = h(
     'li',
     { class: 'row', 'data-key': app.key },
     parts.icon,
     h('div', { class: 'row-name' }, h('div', { class: 'row-title' }, parts.open, parts.badge), parts.sub),
-    h('div', { class: 'row-rates' }, parts.down, parts.up),
+    parts.rates,
     parts.route,
   );
   const row = { node, parts, signature: {} };
@@ -2145,16 +2181,21 @@ function updateRow(row, app, options, useList) {
   const skipsVpn = Boolean(main?.vpn && main.onlyChosen === false && pinned && !pinned.vpn);
   parts.badge.hidden = !skipsVpn;
 
-  // Under the name: where its places go, and UDP a proxy line refused.
+  // Under the name: its speed limit, where its places go, and UDP a proxy line
+  // refused. A cut-off app has no speed to limit.
+  const limited = Boolean(app.limit?.on) && !app.blocked;
+  const limit = limited ? `Limited to ${limitText(app.limit)}` : '';
   const places = placesSummary(app);
   const udpDrop = Number(app.unsupportedUdp) || 0;
   const udpText = udpDrop > 0 ? `${udpDrop} UDP refused · TCP-only proxy` : '';
-  const subSignature = JSON.stringify([places, udpText]);
+  const subSignature = JSON.stringify([limit, places, udpText]);
   if (row.signature.sub !== subSignature) {
-    parts.sub.hidden = !places && !udpText;
+    const rest = [places?.text, udpText].filter(Boolean).join(' · ');
+    parts.sub.hidden = !limit && !rest;
     parts.sub.replaceChildren(
+      limit && rest ? `${limit} · ` : limit,
       ...(places?.colors ?? []).map((color) => h('span', { class: 'place-dot', 'data-color': String(color), 'aria-hidden': 'true' })),
-      [places?.text, udpText].filter(Boolean).join(' · '),
+      rest,
     );
     row.signature.sub = subSignature;
   }
@@ -2164,6 +2205,13 @@ function updateRow(row, app, options, useList) {
   const current = measuring();
   setText(parts.down, app.blocked ? 'Blocked' : current ? formatRate(app.rate.down) : '');
   setUpload(parts.up, current && !app.blocked ? formatRate(app.rate.up) : '');
+  parts.rates.disabled = !hasPanel(app) || Boolean(app.blocked) || !current;
+  setAttr(parts.rates, 'data-tip', limited ? 'Change its limit' : 'Limit its speed');
+  setAttr(
+    parts.rates,
+    'aria-label',
+    parts.rates.disabled ? null : `${limited ? `Change ${app.name}’s limit` : `Limit ${app.name}’s speed`}, now ${appRateText(app)}`,
+  );
   const idle = !current || (app.rate.down < 1 && app.rate.up < 1);
   if (idle) row.node.dataset.idle = '';
   else delete row.node.dataset.idle;
@@ -2347,9 +2395,17 @@ function openSettingsPanel() {
 function openAppPanel(key) {
   panel = { kind: 'app', key };
   placeDraft = null;
+  drafts.limit = null;
   actionError = null;
   failedAction = null;
   render();
+}
+
+// Opens an app's panel with its download limit ready to type in.
+function openLimit(app) {
+  openAppPanel(app.key);
+  if (app.limit?.on) focusLimit();
+  else startLimit(app);
 }
 
 function openAppsPanel() {
@@ -2609,6 +2665,177 @@ function placeRow(app, place, index) {
   return h('li', { class: 'place' }, where, pick, remove);
 }
 
+// A limit as its two boxes hold it.
+function limitBoxes(limit) {
+  const [down, downUnit] = limit?.down ? limitParts(limit.down) : ['', 'MB/s'];
+  const [up, upUnit] = limit?.up ? limitParts(limit.up) : ['', 'KB/s'];
+  return { down, downUnit, up, upUnit };
+}
+
+// What a box says in bytes per second: null while it is empty, which is no
+// limit, and NaN for no number.
+function limitBytes(boxes, way) {
+  const typed = boxes[way].trim().replace(',', '.');
+  return typed ? Math.round(Number(typed) * (boxes[`${way}Unit`] === 'MB/s' ? MB : KB)) : null;
+}
+
+// Whether Save has something to do: the boxes say something the app isn't held to.
+function limitChanged(app) {
+  if (!drafts.limit) return false;
+  return ['down', 'up'].some((way) => limitBytes(drafts.limit, way) !== ((app.limit?.on && app.limit[way]) || null));
+}
+
+function focusLimit() {
+  const box = els.panel.querySelector('[data-focus="limit-down"]');
+  box?.focus();
+  box?.select();
+}
+
+// Turns the limit on in the panel only: nothing is held until Save. It starts
+// at the app's last limit or, the first time, at half of what it downloads now.
+function startLimit(app) {
+  const half = measuring() ? app.rate.down / 2 : 0;
+  drafts.limit = limitBoxes(app.limit);
+  if (!app.limit && half >= 10 * KB) {
+    const [down, downUnit] = rateParts(half);
+    Object.assign(drafts.limit, { down, downUnit, half: true });
+  }
+  actionError = null;
+  failedAction = null;
+  render();
+  focusLimit();
+}
+
+function toggleLimit(app) {
+  const started = drafts.limit !== null;
+  if (!started && !app.limit) {
+    startLimit(app);
+    return;
+  }
+  drafts.limit = null;
+  if (started && !app.limit?.on) {
+    actionError = null;
+    failedAction = null;
+    render();
+  } else {
+    run('app-limit-switch', () => api('/api/app-limit', { path: pinTarget(app), on: !app.limit.on }));
+  }
+}
+
+async function saveLimit(app) {
+  if (busyAction || !limitChanged(app)) return;
+  // What isn't a number goes as typed, so Net Switch says what is wrong with it.
+  const [down, up] = ['down', 'up'].map((way) => {
+    const bytes = limitBytes(drafts.limit, way);
+    return bytes === null || Number.isFinite(bytes) ? bytes : drafts.limit[way];
+  });
+  const none = down === null && up === null;
+  const ok = await run('app-limit', async () => {
+    const result = await api('/api/app-limit', { path: pinTarget(app), down, up });
+    // Before the panel is drawn again: the boxes show what was saved, and an
+    // app that leaves the list with its limit keeps none.
+    drafts.limit = null;
+    if (none && panel?.app) panel.app.limit = null;
+    return result;
+  });
+  if (!ok) focusField('limit');
+  else if (none) els.panel.querySelector('[data-focus="app-limit"]')?.focus();
+}
+
+function limitHelp(app) {
+  if (drafts.limit?.half) return `Download starts at half of what ${app.name} uses now.`;
+  if (app.limit && !app.limit.on && !drafts.limit) return `Turn it on to go back to ${limitText(app.limit)}.`;
+  // Windows services: one program for many, which can't be cut off either.
+  if (!app.reconnectable) return 'Windows Update and the rest of Windows share it.';
+  return app.limit || drafts.limit ? null : `Keeps ${app.name} from slowing down everything else.`;
+}
+
+// One direction: the number, and its unit in the same box.
+function limitField(app, way, boxes, save) {
+  const name = way === 'down' ? 'Download' : 'Upload';
+  const change = (changes) => {
+    drafts.limit = { ...(drafts.limit ?? boxes), ...changes };
+    if (fieldFailed('limit')) {
+      actionError = null;
+      failedAction = null;
+    }
+    markUnavailable(save, Boolean(busyAction) || !limitChanged(currentApp(app)));
+  };
+  return h(
+    'div',
+    { class: 'place-col' },
+    h('label', { class: 'place-label', for: `limit-${way}`, text: name }),
+    h(
+      'div',
+      { class: 'limit-box' },
+      h('input', {
+        id: `limit-${way}`,
+        class: 'input',
+        type: 'text',
+        inputmode: 'decimal',
+        name: way,
+        placeholder: 'No limit',
+        autocomplete: 'off',
+        'data-focus': `limit-${way}`,
+        'aria-invalid': failedAction === `app-limit:${way}` ? 'true' : null,
+        'aria-describedby': fieldFailed('limit') ? 'limit-error' : null,
+        value: boxes[way],
+        oninput: (event) => change({ [way]: event.target.value }),
+      }),
+      h(
+        'div',
+        { class: 'pick', 'data-look': 'plain' },
+        h(
+          'select',
+          { 'aria-label': `${name} unit`, 'data-focus': `limit-${way}-unit`, onchange: (event) => change({ [`${way}Unit`]: event.target.value }) },
+          ['KB/s', 'MB/s'].map((unit) => h('option', { value: unit, text: unit, selected: unit === boxes[`${way}Unit`] })),
+        ),
+      ),
+    ),
+  );
+}
+
+function buildLimitSection(app, busy) {
+  const on = drafts.limit !== null || Boolean(app.limit?.on);
+  const boxes = drafts.limit ?? limitBoxes(app.limit);
+  const save = h('button', {
+    class: 'button',
+    type: 'submit',
+    'data-focus': 'limit-save',
+    text: busyAction === 'app-limit' ? 'Saving…' : 'Save',
+    'aria-disabled': busy || !limitChanged(app) ? 'true' : null,
+  });
+  return h(
+    'section',
+    { class: 'panel-section' },
+    switchRow({
+      id: 'app-limit',
+      name: 'Speed limit',
+      help: limitHelp(app),
+      checked: on,
+      busy: busyAction === 'app-limit-switch',
+      disabled: busy,
+      onToggle: () => toggleLimit(currentApp(app)),
+    }),
+    on
+      ? h(
+          'form',
+          {
+            class: 'limit-form',
+            onsubmit: (event) => {
+              event.preventDefault();
+              saveLimit(currentApp(app));
+            },
+          },
+          limitField(app, 'down', boxes, save),
+          limitField(app, 'up', boxes, save),
+          save,
+          fieldError('limit'),
+        )
+      : null,
+  );
+}
+
 function buildAppPanel(app) {
   const busy = Boolean(busyAction);
   const options = lineOptions();
@@ -2724,7 +2951,7 @@ function buildAppPanel(app) {
   // Under its name: what it does right now, kept up to date in place (renderPanel).
   const head = panelHead(app.name, null, appIcon(app));
   head.querySelector('.panel-title').append(h('p', { class: 'panel-detail', 'data-live': 'rate', hidden: true }));
-  return [head, h('div', { class: 'panel-body' }, panelError(), lineSection, placesSection)];
+  return [head, h('div', { class: 'panel-body' }, panelError(), lineSection, buildLimitSection(app, busy), placesSection)];
 }
 
 function appRateText(app) {
@@ -2812,6 +3039,9 @@ const FIELD_OF = {
   'app-place': 'place',
   'app-place:site': 'place',
   'app-place:port': 'place',
+  'app-limit': 'limit',
+  'app-limit:down': 'limit',
+  'app-limit:up': 'limit',
 };
 
 function fieldFailed(field) {
@@ -2833,6 +3063,7 @@ function focusField(field) {
     'proxy-sni': 'proxy-sni',
     'proxy-label': 'proxy-label',
     place: failedAction === 'app-place:port' ? 'place-port' : 'place-site',
+    limit: failedAction === 'app-limit:up' ? 'limit-up' : 'limit-down',
   }[field];
   els.panel.querySelector(`[data-focus="${focusKey}"]`)?.focus();
 }
@@ -4185,6 +4416,8 @@ function panelView(line, app) {
           chosenLineTrouble(app),
           pendingLine.get(app.key) ?? null,
           app.places ?? [],
+          app.limit ?? null,
+          drafts.limit !== null,
           lineOptions(),
           combining() ? sharingLines().map((item) => item.id) : null,
           placeDraft.line,
@@ -4284,11 +4517,14 @@ function renderPanel() {
   const dialog = els.panel;
   const line = panel?.kind === 'line' ? lineById(panel.id) : null;
   const editProxyLine = panel?.kind === 'proxy-form' && panel.id ? lineById(panel.id) : null;
-  // An app leaves the list once it has no traffic, line or places left; its
-  // panel stays open on what was last seen, without places.
+  // An app leaves the list once it has no traffic, line, places or limit left;
+  // its panel stays open on what was last seen, without them. A limit that was
+  // turned off keeps its numbers.
   let app = null;
   if (panel?.kind === 'app' && state) {
-    app = state.apps.find((item) => item.key === panel.key) ?? (panel.app ? { ...panel.app, line: null, places: [] } : null);
+    app =
+      state.apps.find((item) => item.key === panel.key) ??
+      (panel.app ? { ...panel.app, line: null, places: [], limit: panel.app.limit ? { ...panel.app.limit, on: false } : null } : null);
     panel.app = app;
   }
   if (!panel || !state || (panel.kind === 'line' && !line) || (panel.kind === 'proxy-form' && panel.id && !editProxyLine) || (panel.kind === 'app' && !app)) {
@@ -4346,6 +4582,7 @@ els.panel.addEventListener('close', () => {
   drafts.label = null;
   drafts.cap = null;
   drafts.probeTargets = null;
+  drafts.limit = null;
   proxyDraft = null;
   proxyTest = null;
   appQuery = '';
