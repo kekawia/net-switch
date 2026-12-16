@@ -1466,6 +1466,11 @@ func prepareAdapters(v any) ([]map[string]any, error) {
 		}
 		a["kind"] = kind
 		a["connected"] = a["status"] == "Up" && js.Truth(a["gateway"])
+		if a["status"] != "Up" {
+			// Windows still lists the address of an adapter that has just
+			// disconnected. Nothing gets through it any more.
+			a["ipv4s"] = []any{}
+		}
 		out = append(out, a)
 	}
 	return out, nil

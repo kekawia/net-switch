@@ -253,8 +253,9 @@ working isn't interrupted. Only a big download on **Shared** moves a few of its
 connections back, so it uses both lines again. To bring an app with its own
 line back at once, pick another line for it, then its own line again.
 
-A line counts as down when its address or default route is missing two checks
-in a row, so one bad reading from Windows doesn't move anything.
+A line counts as down when it is disconnected, or its address or default route
+is missing, two checks in a row (about two seconds), so one bad reading from
+Windows doesn't move anything.
 
 While routing is on with two lines or more, Net Switch also checks each line's
 internet through that line. Every 15 seconds it opens a connection to `1.1.1.1`
@@ -270,8 +271,8 @@ When your apps' connections on a line have waited a second and a half for
 their servers, with none answering since, Net Switch doesn't wait for the next
 check: it runs the three HTTPS tests side by side, two seconds apart. If the
 line stays silent through all three, your apps move to another line about
-16 seconds after it went quiet, instead of about 40. A line that drops out for
-a few seconds and comes back stays in use.
+16 seconds after it went quiet, instead of about 40. A line that stays
+connected, goes quiet for a few seconds and answers again stays in use.
 
 A line that's busy with a big transfer can be too slow to answer a test in
 time. A failed test doesn't count while traffic is still crossing that line,

@@ -98,20 +98,26 @@ func (d *download) wait(seconds int) {
 	}
 }
 
-// wifi plugs the Wi-Fi stick in or pulls it out. Pulling it out ends its
-// connections at once, and the app opens them again on the cable.
+// wifi lets the Wi-Fi stick join its network or leave it. When it leaves, its
+// connections end at once and the app opens them again on the cable. Windows
+// still lists the stick's address and route then (measured for 15 seconds).
 func (d *download) wifi(in bool) {
-	ips := []any{}
+	d.t.Helper()
+	status := "Disconnected"
 	if in {
-		ips = []any{"192.0.2.2"}
+		status = "Up"
 	}
-	d.c.mu.Lock()
-	for _, a := range d.c.adapters {
-		if a["alias"] == "Wi-Fi" {
-			a["ipv4s"] = ips
-		}
+	network := map[string]any{
+		"readAt": float64(d.clock.Now().UnixMilli()),
+		"adapters": []any{
+			map[string]any{"alias": "Ethernet", "status": "Up", "gateway": "192.0.2.254", "ipv4s": []any{"192.0.2.1"}},
+			map[string]any{"alias": "Wi-Fi", "status": status, "gateway": "192.0.2.253", "ipv4s": []any{"192.0.2.2"}},
+		},
+		"defaultRoutes": []any{map[string]any{"interfaceAddress": "192.0.2.1"}, map[string]any{"interfaceAddress": "192.0.2.2"}},
 	}
-	d.c.mu.Unlock()
+	if err := d.c.ApplyNetwork(context.Background(), network, d.c.generation, d.c.networkIssued.Add(1)); err != nil {
+		d.t.Fatal(err)
+	}
 	if in {
 		return
 	}
@@ -178,7 +184,7 @@ func TestADownloadUsesALineAgainThatCameBack(t *testing.T) {
 	d.open("b2", 8, 160_000)
 	d.wait(5)
 	d.wifi(false)
-	d.wait(5)
+	d.wait(2)
 	if d.up("b2") || d.on("a1") != 16 {
 		t.Fatalf("Wi-Fi up %v, %d on the cable", d.up("b2"), d.on("a1"))
 	}
