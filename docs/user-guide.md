@@ -8,6 +8,7 @@ situation, for when you want to know why an app ended up on a line.
 - [Lines](#lines)
 - [Choosing a line for an app](#choosing-a-line-for-an-app)
 - [Cutting an app off](#cutting-an-app-off)
+- [Limiting an app's speed](#limiting-an-apps-speed)
 - [Combining your lines](#combining-your-lines)
 - [When a line drops](#when-a-line-drops)
 - [Phone data and caps](#phone-data-and-caps)
@@ -153,9 +154,36 @@ internet back on. Net Switch remembers the choice until you change it. **Add an
 app** has the same button, for an app that isn't running.
 
 This works while routing is on: with routing off, the app uses Windows' normal
-connection like every other app. It covers the internet, not your own network,
+connection like every other app. Turn routing on again and Net Switch closes
+what the app opened meanwhile. Only the internet is cut, not your own network,
 so the app can still reach a printer or another PC at home. Windows background
 services don't have the button, because Windows itself needs them.
+
+## Limiting an app's speed
+
+A big download can slow down everything else on the line: a game starts to
+lag, a call breaks up. Click the app's speed in the list, type the most it may
+use and press **Save**. The first time, the download starts at half of what
+the app uses at that moment. Leave a box empty for no limit that way.
+
+The limit takes hold at once, and the running download goes on. It covers all
+of the app's connections together, on every line, so combining your lines
+doesn't get it past the limit. The app's row, and the tray panel, say what it
+is limited to.
+
+Only a download that was already running when you turned routing on is
+interrupted: it doesn't pass through Net Switch yet, so Net Switch closes its
+connections and the app opens them again. It may start again or need you to
+press resume.
+
+Turn **Speed limit** off in the app's panel to let it go at full speed again.
+Net Switch remembers the number for the next time. The lowest limit is
+10 KB/s; to stop an app completely, cut its internet access.
+
+Like cutting an app off, this works while routing is on, and it covers the
+internet, not your own network. Windows background services share one limit,
+Windows Update included. Looking up the address of a site is never held back,
+so a limit there doesn't slow your browsing.
 
 ## Combining your lines
 

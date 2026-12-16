@@ -6,12 +6,20 @@ change behavior.
 
 ## [Unreleased]
 
+- **Limit an app's speed.** When a download makes your game lag or your call
+  break up, click the app's speed, type the most it may use and press
+  **Save**. It slows down at once and the download goes on. You can limit
+  downloads, uploads or both, and turn the limit off and on again later
+  without typing the number.
 - **Upload speeds are back.** 1.1.0 showed only downloads. Every line and
   every app now shows both, in the window and in the tray panel: the plain
   number is the download, the one after ↑ the upload.
 - **Long line names no longer hide app names.** A line called something like
   "Wi-Fi stick on the upstairs network" pushed the names out of the app list.
   Now the line's name is shortened instead; point at it to read it in full.
+- **An app you cut off stays cut off when you turn routing on.** What it had
+  opened while routing was off used to stay open until the app closed it. Now
+  Net Switch closes it.
 - **Games and calls start on the line you picked.** When the PC was busy,
   finding out which app had opened a connection could take a moment too long.
   Net Switch then treated it as an unknown app, so a game or call could stay
