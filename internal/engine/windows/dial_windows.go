@@ -38,7 +38,7 @@ type Dialer struct {
 	tcpRetries     portRetries
 	refusals       finalRefusals
 	// nativeDial replaces pool.dial in tests that inject refusals.
-	nativeDial        func(context.Context, Adapter, netip.Addr, netip.AddrPort, int) (*readySocket, error)
+	nativeDial        func(context.Context, Adapter, netip.Addr, netip.AddrPort) (*readySocket, error)
 	udpLastLog        atomic.Int64
 	udpFailureStarted atomic.Bool
 	udpFailure        atomic.Pointer[udpAllocationFailure]
@@ -188,7 +188,7 @@ func (d *Dialer) DialFlowTCP(ctx context.Context, line string, remote netip.Addr
 		return nil, err
 	}
 	note, started := d.startDial(line, remote)
-	c, outcome, err := retryOpen(&d.tcpRetries, portLimit, func() (*readySocket, error) { return native(ctx, a, source, remote, flow.ReceiveBuffer) })
+	c, outcome, err := retryOpen(&d.tcpRetries, portLimit, func() (*readySocket, error) { return native(ctx, a, source, remote) })
 	var conn net.Conn
 	if c != nil {
 		conn = c

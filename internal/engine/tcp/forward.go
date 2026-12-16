@@ -362,10 +362,8 @@ func (f *Forwarder) open(r *gtcp.ForwarderRequest) {
 	dial, cancelDial := context.WithTimeout(ctx, DialTimeout)
 	dialStart := time.Now()
 	var remote platform.TCPConn
-	window := 0
 	if f.flowDialer != nil {
-		window = flowapi.LimitOf(ticket).Way(false).Window()
-		remote, err = f.flowDialer.DialFlowTCP(dial, decision.Line, t.Destination, platform.FlowIdentity{Owner: owner, Source: t.Source, Destination: t.Destination, ReceiveBuffer: window})
+		remote, err = f.flowDialer.DialFlowTCP(dial, decision.Line, t.Destination, platform.FlowIdentity{Owner: owner, Source: t.Source, Destination: t.Destination})
 	} else {
 		remote, err = f.dialer.DialTCP(dial, decision.Line, t.Destination)
 	}
@@ -443,7 +441,7 @@ func (f *Forwarder) open(r *gtcp.ForwarderRequest) {
 	if ready, ok := remote.(platform.ReadyTCP); ok {
 		stopRemote()
 		side.stopApp()
-		if err := f.startReadyRelay(ctx, relay, ready, owner.AppID, window); err != nil {
+		if err := f.startReadyRelay(ctx, relay, ready, owner.AppID); err != nil {
 			abort()
 			f.completeConnection(c)
 			return

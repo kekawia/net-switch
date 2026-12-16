@@ -55,6 +55,13 @@ type Allowance struct {
 	holder  *Turn     // let in, and not yet paid
 	waiting list.List // of *Turn
 	timer   *time.Timer
+
+	// What moved in the second under way, by all and by the busiest
+	// connection, and the busiest one's part of the second before; 0 is unknown.
+	second         uint64
+	began          time.Time
+	moved, busiest int64
+	part           float64
 }
 
 // Turn is one connection's place in one allowance. Call runs when its turn
@@ -65,6 +72,8 @@ type Turn struct {
 	in     *Allowance
 	place  *list.Element // in.mu
 	called chan struct{} // Wait only
+	second uint64        // in.mu; moved is what it moved in that second of in
+	moved  int64
 }
 
 // Set changes the limit, in bytes per second; 0 removes it. A turn under way
@@ -130,15 +139,36 @@ func (a *Allowance) Pay(t *Turn, moved int) {
 		return
 	}
 	a.holder = nil
-	if oldest := time.Now().Add(-saved); a.next.Before(oldest) {
+	now := time.Now()
+	if oldest := now.Add(-saved); a.next.Before(oldest) {
 		a.next = oldest
 	}
 	a.next = a.next.Add(time.Duration(float64(moved) / float64(a.rate) * float64(time.Second)))
+	a.countLocked(t, int64(moved), now)
 	next := a.passLocked()
 	a.mu.Unlock()
 	if next != nil {
 		next.Call()
 	}
+}
+
+// countLocked keeps the busiest connection's part of what the app moves. Eight
+// equal downloads make it an eighth; one download beside a few connections
+// that move little leaves it near the whole.
+func (a *Allowance) countLocked(t *Turn, moved int64, now time.Time) {
+	if now.Sub(a.began) >= time.Second {
+		if a.moved != 0 {
+			a.part = float64(a.busiest) / float64(a.moved)
+		}
+		a.second++
+		a.began, a.moved, a.busiest = now, 0, 0
+	}
+	if t.second != a.second {
+		t.second, t.moved = a.second, 0
+	}
+	t.moved += moved
+	a.moved += moved
+	a.busiest = max(a.busiest, t.moved)
 }
 
 // Leave gives up t's place or turn, when its connection closes.
@@ -201,33 +231,42 @@ func (a *Allowance) Load() int {
 	return a.loadLocked()
 }
 
-// Window is the receive buffer a limited app's new TCP connection starts with,
-// 0 to leave its size to the system. Whatever it takes in arrives at the
-// line's full speed, before the sender can feel the limit, so it is 150 ms of
-// the limit: small, and still enough for one connection to a server 150 ms
-// away to reach the whole limit. From 256 KB on it would gain nothing.
+// Window is the receive buffer of each of a limited app's TCP connections, 0
+// without a limit. What it takes in arrives at the line's full speed, before
+// the sender can feel the limit, so together they hold 150 ms of the limit:
+// small, and still enough for one connection to a server 150 ms away to reach
+// the whole limit. The app's downloads share it, or eight small bursts would
+// add up to a big one. 16 MB is the most a TCP window can offer on Windows.
 func (a *Allowance) Window() int {
-	if n := a.worth(150 * time.Millisecond); n < 256<<10 {
-		return n
-	}
-	return 0
-}
-
-// Queue is the receive buffer of a limited app's UDP socket, which holds the
-// datagrams waiting for their turn; 0 without a limit.
-func (a *Allowance) Queue() int { return min(4<<20, a.worth(MaxWait)) }
-
-// worth is d's worth of the limit, at least 16 KB; 0 without a limit.
-func (a *Allowance) worth(d time.Duration) int {
 	if a == nil {
 		return 0
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	part := a.part
+	if part == 0 {
+		part = 1
+	}
+	return min(16<<20, a.worthLocked(150*time.Millisecond, part))
+}
+
+// Queue is the receive buffer of a limited app's UDP socket, which holds the
+// datagrams waiting for their turn; 0 without a limit.
+func (a *Allowance) Queue() int {
+	if a == nil {
+		return 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return min(4<<20, a.worthLocked(MaxWait, 1))
+}
+
+// worthLocked is part of d's worth of the limit, at least 16 KB; 0 without one.
+func (a *Allowance) worthLocked(d time.Duration, part float64) int {
 	if a.rate == 0 {
 		return 0
 	}
-	return max(16<<10, int(float64(a.rate)*d.Seconds()))
+	return max(16<<10, int(float64(a.rate)*d.Seconds()*part))
 }
 
 func (a *Allowance) loadLocked() int {

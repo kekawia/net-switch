@@ -3,18 +3,21 @@
 package winengine
 
 import (
-	"context"
+	"errors"
 	"net"
+	"syscall"
 	"testing"
 	"time"
-	"unsafe"
 
+	"github.com/kekawia/net-switch/internal/engine/platform"
 	"golang.org/x/sys/windows"
 )
 
-// A limited app's connection must hold back the far end from its first moment
-// and open up again later. Windows announces about what the buffer holds.
-func TestTCPReceiveBufferHoldsTheFarEndBack(t *testing.T) {
+// The receive buffer of a download under way must really shrink, or its sender
+// goes on sending a burst of the old size, and really grow back, or it stays
+// slow once the app's limit is gone. SO_RCVBUF succeeds without either on a
+// socket that had a size before it connected.
+func TestTCPReceiveBufferShrinksAndGrowsBack(t *testing.T) {
 	hosted(t)
 	pool, err := newReadiness()
 	if err != nil {
@@ -25,62 +28,70 @@ func TestTCPReceiveBufferHoldsTheFarEndBack(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	// Loopback's own 64 KB packets don't fit the small sizes below.
+	config := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) (err error) {
+		const ipUserMTU = 76 // IP_USER_MTU
+		return errors.Join(c.Control(func(fd uintptr) {
+			err = windows.SetsockoptInt(windows.Handle(fd), windows.IPPROTO_IP, ipUserMTU, 1500)
+		}), err)
+	}}
+	listener, err := config.Listen(t.Context(), "tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	c, err := pool.dial(ctx, loopbackLine(t), loopbackSource(false), unmapped(listener.Addr().(*net.TCPAddr).AddrPort()), 16<<10)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c, peer := dialNative(t, pool, listener.(*net.TCPListener))
 	defer c.Close()
+	defer peer.Close()
 	if _, err := c.Watch(func() {}); err != nil {
 		t.Fatal(err)
 	}
-	peer, err := listener.AcceptTCP()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer peer.Close()
-	go peer.Write(make([]byte, 8<<20)) // ends when the test closes it
-	// held is what arrived and nobody read.
-	held := func() uint32 {
-		t.Helper()
-		const FIONREAD = 0x4004667f
-		var n, returned uint32
-		if err := windows.WSAIoctl(c.handle.Handle("TCP bytes held"), FIONREAD, nil, 0, (*byte)(unsafe.Pointer(&n)), 4, &returned, nil, 0); err != nil {
+	go func() { // ends when the test closes it
+		for block := make([]byte, 1<<20); ; {
+			if _, err := peer.Write(block); err != nil {
+				return
+			}
+		}
+	}()
+	taken := uint64(0)
+	for _, size := range []int{16 << 10, 1 << 20, 128 << 10, 2 << 20} {
+		if err := c.SetReceiveBuffer(size); err != nil {
 			t.Fatal(err)
 		}
-		return n
-	}
-	fill := func(atLeast uint32) uint32 {
-		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); held() < atLeast; time.Sleep(10 * time.Millisecond) {
+		if got, err := c.ReceiveBuffer(); err != nil || got != size {
+			t.Errorf("the receive buffer is %d, %v, want %d", got, err, size)
+		}
+		// What the sender was promised before still arrives, so read that first.
+		deadline := time.Now().Add(10 * time.Second)
+		for end := taken + 8<<20; taken < end; {
+			n, err := c.TryRead(make([]byte, 16<<10))
+			if err != nil && !errors.Is(err, platform.ErrWouldBlock) {
+				t.Fatal(err)
+			}
+			taken += uint64(n)
 			if time.Now().After(deadline) {
-				t.Fatalf("it holds only %d bytes, want %d", held(), atLeast)
+				t.Fatalf("at %d bytes the download stopped %d bytes short", size, end-taken)
 			}
 		}
 		time.Sleep(300 * time.Millisecond)
-		return held()
+		info, err := readTCPInfo(c.handle.Handle("TCP bytes arrived"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Winsock and TCP each hold about the buffer's size: together up to 3
+		// times it in 25 runs, and over 13 times where it didn't shrink.
+		unread := int(info.BytesIn - taken)
+		t.Logf("a %d byte buffer holds %d unread bytes", size, unread)
+		if unread < size/2 || unread > 4*size {
+			t.Errorf("a connection with a %d byte buffer took in %d bytes nobody read", size, unread)
+		}
 	}
-	// Windows' own size would hold 64 KB here.
-	if got := fill(1); got > 32<<10 {
-		t.Errorf("a connection dialed with 16 KB took in %d bytes nobody read", got)
-	}
-	if err := c.SetReceiveBuffer(1 << 20); err != nil {
-		t.Fatal(err)
-	}
-	// Windows tells the far end about the new room with the next read.
-	if _, err := c.TryRead(make([]byte, 16<<10)); err != nil {
-		t.Fatal(err)
-	}
-	fill(512 << 10)
 	c.Close()
 	if err := c.SetReceiveBuffer(1 << 20); err == nil {
 		t.Error("a closed socket took a size")
+	}
+	if _, err := c.ReceiveBuffer(); err == nil {
+		t.Error("a closed socket told a size")
 	}
 }
 

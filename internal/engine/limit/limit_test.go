@@ -262,13 +262,46 @@ func TestBuffersFollowTheLimit(t *testing.T) {
 	for _, tc := range []struct {
 		rate          int64
 		window, queue int
-	}{{10 << 10, 16 << 10, 16 << 10}, {1 << 20, 157286, 209715}, {2 << 20, 0, 419430}, {100 << 20, 0, 4 << 20}} {
+	}{{10 << 10, 16 << 10, 16 << 10}, {1 << 20, 157286, 209715}, {2 << 20, 314572, 419430}, {1 << 30, 16 << 20, 4 << 20}} {
 		a := &Allowance{}
 		a.Set(tc.rate)
 		if a.Window() != tc.window || a.Queue() != tc.queue {
 			t.Errorf("%d: window %d queue %d, want %d and %d", tc.rate, a.Window(), a.Queue(), tc.window, tc.queue)
 		}
 	}
+}
+
+// The app's downloads share the receive buffer. A connection that moves little
+// takes none of the big one's part, or a far server would fill too little of
+// the limit.
+func TestDownloadsShareTheBuffer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &Allowance{}
+		a.Set(4 << 20)
+		whole := int64(a.Window())
+		run := func(what string, want int64, movers ...*mover) {
+			t.Helper()
+			ctx, stop := context.WithCancel(t.Context())
+			var wg sync.WaitGroup
+			for _, m := range movers {
+				wg.Go(func() { m.run(ctx) })
+			}
+			time.Sleep(2500 * time.Millisecond)
+			within(t, what, int64(a.Window()), want, 10)
+			stop()
+			wg.Wait()
+		}
+		movers := make([]*mover, 8)
+		for i := range movers {
+			movers[i] = newMover(a)
+		}
+		run("one", whole, movers[0])
+		run("eight", whole/8, movers...)
+		for _, m := range movers[1:] {
+			m.share = 1
+		}
+		run("one big and seven small", whole, movers...)
+	})
 }
 
 // Every kind of call at once, for the race detector, and nobody is forgotten.

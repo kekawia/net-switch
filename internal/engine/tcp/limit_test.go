@@ -20,14 +20,21 @@ import (
 // sizedPeer is a peer whose receive buffer can be set, as Windows' sockets.
 type sizedPeer struct {
 	*readyPeer
-	sizes []int // mu
+	size  int   // mu
+	sizes []int // mu; as they were set
 }
 
 func (p *sizedPeer) SetReceiveBuffer(n int) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.sizes = append(p.sizes, n)
+	p.size, p.sizes = n, append(p.sizes, n)
 	return nil
+}
+
+func (p *sizedPeer) ReceiveBuffer() (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.size, nil
 }
 
 func (p *readyPeer) fill(n int) {
@@ -41,20 +48,6 @@ func (p *readyPeer) fill(n int) {
 }
 
 func (p *readyPeer) left() int { p.mu.Lock(); defer p.mu.Unlock(); return p.download.Len() }
-
-// flowDialer also reports what it was told about the flow.
-type flowDialer struct {
-	testfake.Dialer
-	flows chan platform.FlowIdentity
-}
-
-func (d flowDialer) DialFlowTCP(ctx context.Context, line string, to netip.AddrPort, flow platform.FlowIdentity) (platform.TCPConn, error) {
-	d.flows <- flow
-	return d.DialTCP(ctx, line, to)
-}
-func (d flowDialer) OpenFlowUDP(ctx context.Context, line string, v6 bool, _ platform.FlowIdentity) (platform.UDPConn, error) {
-	return d.OpenUDP(ctx, line, v6)
-}
 
 func limited(down, up int64) *limit.App {
 	a := &limit.App{}
@@ -145,29 +138,26 @@ func TestRelaysHoldTheAppsLimit(t *testing.T) {
 	}
 }
 
-// Under a limit a new connection starts with a small receive buffer, or it
-// takes in a burst at full speed first. It grows when the limit rises.
-func TestSmallReceiveBufferGrowsWithTheLimit(t *testing.T) {
-	// open connects for an app with this limit and returns a check that a few
-	// more bytes get through and which sizes the socket was told since.
-	open := func(app *limit.App, dialed int) func(sizes ...int) {
+// What the receive buffer holds arrives in one burst at full speed. So under a
+// limit a new connection starts with a small one, the buffer of a download
+// under way shrinks, and both follow the limit from then on.
+func TestReceiveBufferFollowsTheLimit(t *testing.T) {
+	// open connects for an app with this limit, with a buffer of the system's
+	// own size, and returns a check that a few more bytes get through and which
+	// sizes the socket was told since.
+	open := func(app *limit.App, size int) (*sizedPeer, func(sizes ...int)) {
 		t.Helper()
-		peer := &sizedPeer{readyPeer: newReadyPeer()}
-		d := flowDialer{flows: make(chan platform.FlowIdentity, 1), Dialer: testfake.Dialer{TCPFunc: func(context.Context, string, netip.AddrPort) (platform.TCPConn, error) {
+		peer := &sizedPeer{readyPeer: newReadyPeer(), size: size}
+		_, dial := harness(t, &testfake.Controller{Line: "A", AppLimit: app}, testfake.Dialer{TCPFunc: func(context.Context, string, netip.AddrPort) (platform.TCPConn, error) {
 			return peer, nil
-		}}}
-		f, dial := harness(t, &testfake.Controller{Line: "A", AppLimit: app}, d.Dialer)
-		f.dialer, f.flowDialer = d, d
+		}})
 		c, err := dial()
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { c.Close() })
 		go io.Copy(io.Discard, c)
-		if flow := <-d.flows; flow.ReceiveBuffer != dialed {
-			t.Fatalf("dialed with a receive buffer of %d, want %d", flow.ReceiveBuffer, dialed)
-		}
-		return func(sizes ...int) {
+		return peer, func(sizes ...int) {
 			t.Helper()
 			peer.fill(4 << 10)
 			waitFor(t, "data stuck", func() bool { return peer.left() == 0 })
@@ -178,19 +168,44 @@ func TestSmallReceiveBufferGrowsWithTheLimit(t *testing.T) {
 			}
 		}
 	}
-	app := limited(100<<10, 0)
-	expect := open(app, 16<<10)
-	expect()
-	app.Way(false).Set(1 << 20)
-	expect(157286)
-	app.Way(false).Set(200 << 10) // it can't shrink
-	expect(157286)
-	app.Way(false).Set(0)
-	expect(157286, 1<<20)
-	app.Way(false).Set(1 << 20)
-	expect(157286, 1<<20)
-
-	open(nil, 0)()
+	t.Run("started under the limit", func(t *testing.T) {
+		app := limited(100<<10, 0)
+		_, expect := open(app, 64<<10)
+		expect(16 << 10)
+		app.Way(false).Set(1 << 20)
+		expect(16<<10, 157286)
+		app.Way(false).Set(900 << 10) // too little to bother
+		expect(16<<10, 157286)
+		app.Way(false).Set(200 << 10)
+		expect(16<<10, 157286, 30720)
+		app.Way(false).Set(0)
+		expect(16<<10, 157286, 30720, 1<<20)
+		app.Way(false).Set(1 << 20)
+		expect(16<<10, 157286, 30720, 1<<20, 157286)
+	})
+	t.Run("under way before the limit", func(t *testing.T) {
+		app := limited(0, 0)
+		_, expect := open(app, 4<<20)
+		expect()
+		app.Way(false).Set(1 << 20)
+		expect(157286)
+		app.Way(false).Set(0)
+		expect(157286, 4<<20) // what it had
+		expect(157286, 4<<20)
+	})
+	t.Run("outgrows the limit later", func(t *testing.T) {
+		peer, expect := open(limited(2<<20, 0), 256<<10)
+		expect()
+		peer.mu.Lock()
+		peer.size = 1 << 20
+		peer.mu.Unlock()
+		time.Sleep(time.Second)
+		expect(314572)
+	})
+	t.Run("no limit", func(t *testing.T) {
+		_, expect := open(nil, 4<<20)
+		expect()
+	})
 }
 
 // Cutting off or closing connections that wait for their turn closes them at

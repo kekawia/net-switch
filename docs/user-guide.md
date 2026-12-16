@@ -169,8 +169,7 @@ the app uses at that moment. Leave a box empty for no limit that way.
 The limit takes hold at once, and the running download goes on. It covers all
 of the app's connections together, on every line, so combining your lines
 doesn't get it past the limit. The app's row, and the tray panel, say what it
-is limited to. A download that was already running can keep arriving in short
-bursts: if your game still isn't smooth, pause the download and start it again.
+is limited to.
 
 Only a download that was already running when you turned routing on is
 interrupted: it doesn't pass through Net Switch yet, so Net Switch closes its
