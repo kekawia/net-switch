@@ -18,6 +18,7 @@ import (
 	"github.com/kekawia/net-switch/internal/apppath"
 	"github.com/kekawia/net-switch/internal/apps"
 	ce "github.com/kekawia/net-switch/internal/control/engine"
+	"github.com/kekawia/net-switch/internal/engine/flowapi"
 	"github.com/kekawia/net-switch/internal/engine/flows"
 	"github.com/kekawia/net-switch/internal/engine/host"
 	"github.com/kekawia/net-switch/internal/engine/platform"
@@ -497,7 +498,16 @@ func TestNativeFlowsKeepTheChainShapeAndEstablishedHostsOnly(t *testing.T) {
 	if _, err := cut.Resolve(platform.Owner{AppID: engineAppIdentity(cutPath), Path: cutPath}); err != nil {
 		t.Fatal(err)
 	}
-	blocked := testRevision(3)
+	// A speed limit holds the app's open flow from the moment it is applied.
+	limited := testRevision(3)
+	limited.Policy.Limits = []ce.AppLimit{{Path: cutPath, Down: 1 << 20}}
+	if _, err := f.remote.Apply(ctx, limited); err != nil {
+		t.Fatal(err)
+	}
+	if held := flowapi.LimitOf(cut); held.Way(false).Queue() == 0 || held.Way(true).Queue() != 0 {
+		t.Fatal("the app's open flow is not held to the download limit alone")
+	}
+	blocked := testRevision(4)
 	blocked.Policy.BlockedApps = []string{cutPath}
 	if _, err := f.remote.Apply(ctx, blocked); err != nil {
 		t.Fatal(err)

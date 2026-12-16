@@ -50,6 +50,31 @@ func TestNativePlacesKeyByPinIdentityAndDropWhatTheEngineWouldRefuse(t *testing.
 	}
 }
 
+func TestNativeLimitsDropWhatTheEngineWouldRefuse(t *testing.T) {
+	p := legacyPolicy(2, false, false)
+	p.Limits = []AppLimit{
+		{Path: gamePin, Down: 1 << 20, Up: 5}, // the upload is too low
+		{Path: `C:\Tools\tool.exe`, Down: -1},
+		{Path: "", Down: 1 << 20},
+		{Path: `C:\Tools\backup.exe`, Up: policy.MinAppLimit},
+	}
+	r, err := NativeRevision(Revision{Number: 5, Policy: p}, apppath.Windows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]policy.AppLimit{gameID: {Down: 1 << 20}, `c:\tools\backup.exe`: {Up: policy.MinAppLimit}}
+	if !reflect.DeepEqual(r.Config.AppLimits, want) {
+		t.Fatalf("limits\n got %+v\nwant %+v", r.Config.AppLimits, want)
+	}
+	if _, err := policy.Compile(r); err != nil {
+		t.Fatal(err)
+	}
+	p.Limits = nil
+	if r, _ := NativeRevision(Revision{Number: 6, Policy: p}, apppath.Windows); r.Config.AppLimits != nil {
+		t.Fatal("an empty list of limits reached the engine")
+	}
+}
+
 func TestNativePlacesKeepTheEngineLimits(t *testing.T) {
 	p := legacyPolicy(2, false, false)
 	for app := range 5 {

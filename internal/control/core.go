@@ -729,7 +729,7 @@ func (c *Core) policyLocked() engine.Policy {
 	if !excludeVirtual {
 		shares = c.sharesLocked(ordered)
 	}
-	p := engine.Policy{Lines: ordered, AppLines: append(apps.Pins{}, c.pinsLocked()...), Places: c.placesLocked(), BlockedApps: c.blockedAppsLocked(), Combine: combine, AutoBalance: combine && c.values["combineMode"] == "auto" && len(shares) >= 2, Shares: shares, Blocked: []string{}, Lanes: map[string]string{}, IPv6: c.effectiveIPv6Locked()}
+	p := engine.Policy{Lines: ordered, AppLines: append(apps.Pins{}, c.pinsLocked()...), Places: c.placesLocked(), BlockedApps: c.blockedAppsLocked(), Limits: c.activeLimitsLocked(), Combine: combine, AutoBalance: combine && c.values["combineMode"] == "auto" && len(shares) >= 2, Shares: shares, Blocked: []string{}, Lanes: map[string]string{}, IPv6: c.effectiveIPv6Locked()}
 	current := c.op.Engine.Snapshot()
 	if p.Combine && current.Policy.Combine && c.values["combineMode"] == "auto" && len(p.Shares) == len(current.Policy.Shares) {
 		sameIDs, moved := true, false

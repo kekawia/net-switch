@@ -45,6 +45,8 @@ func (c *Core) Action(ctx context.Context, method, path string, b map[string]any
 		err = c.laneQueue.Do(ctx, func() error { return c.setAppLine(ctx, b) })
 	case "/api/app-places":
 		err = c.laneQueue.Do(ctx, func() error { return c.changePlaces(ctx, b) })
+	case "/api/app-limit":
+		err = c.laneQueue.Do(ctx, func() error { return c.setAppLimit(ctx, b) })
 	case "/api/combine":
 		err = c.laneQueue.Do(ctx, func() error { return c.setCombine(ctx, b) })
 	case "/api/lines/add", "/api/lines/remove", "/api/lines/order", "/api/lines/update":
