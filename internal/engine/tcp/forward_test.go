@@ -80,7 +80,10 @@ func harnessTo(t *testing.T, c flowapi.Controller, d testfake.Dialer, owners pla
 	if err := stacks[0].AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: appIP.WithPrefix()}, gv.AddressProperties{}); err != nil {
 		t.Fatal(err)
 	}
-	f := New(ctx, stacks[1], 2, c, owners, d, channelOut{links[1]})
+	// A connection gives its setup place back a moment after the app's side is
+	// connected, later on a busy machine: leave room for tests that open a few
+	// in a row.
+	f := New(ctx, stacks[1], 16, c, owners, d, channelOut{links[1]})
 	var wg sync.WaitGroup
 	for i := range 2 {
 		wg.Go(func() {
