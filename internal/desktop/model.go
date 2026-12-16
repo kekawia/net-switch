@@ -285,10 +285,14 @@ func Rate(bytesPerSecond float64) string {
 	if bytesPerSecond < 1024 {
 		return "<1 KB/s"
 	}
-	if bytesPerSecond < 1024*1024 {
-		return fmt.Sprintf("%.0f KB/s", roundAwayFromZero(bytesPerSecond/1024))
+	if kilobytes := roundAwayFromZero(bytesPerSecond / 1024); kilobytes < 1000 {
+		return fmt.Sprintf("%.0f KB/s", kilobytes)
 	}
-	return fmt.Sprintf("%.1f MB/s", bytesPerSecond/1024/1024)
+	megabytes := bytesPerSecond / 1024 / 1024
+	if megabytes < 99.95 {
+		return fmt.Sprintf("%.1f MB/s", megabytes)
+	}
+	return fmt.Sprintf("%.0f MB/s", roundAwayFromZero(megabytes))
 }
 
 // Lit returns the number of lit cells (0..5) on the tray icon logarithmic scale.

@@ -70,21 +70,21 @@ func drawFlyout(t *testing.T, view desktop.FlyoutView, look flyoutLook, dark boo
 // sharing, with Firefox on the Wi-Fi stick.
 func boardState() map[string]any {
 	const kb, mb, gb = 1024.0, 1024.0 * 1024, 1024.0 * 1024 * 1024
-	down := func(bytes float64) map[string]any { return map[string]any{"down": bytes, "up": 12 * kb} }
+	rate := func(down, up float64) map[string]any { return map[string]any{"down": down, "up": up} }
 	return map[string]any{
 		"routing": map[string]any{"status": "on", "wanted": true, "measuring": true},
 		"combine": map[string]any{"on": true, "active": true},
 		"lines": []any{
-			map[string]any{"id": "cable", "label": "Cable", "alias": "Ethernet", "kind": "wired", "main": true, "connected": true, "ping": 18.0, "target": "cable", "rate": down(853 * kb)},
-			map[string]any{"id": "wifi", "label": "Wi-Fi stick", "alias": "Wi-Fi 2", "kind": "wifi", "connected": true, "ping": 31.0, "target": "wifi", "rate": down(1.9 * mb)},
+			map[string]any{"id": "cable", "label": "Cable", "alias": "Ethernet", "kind": "wired", "main": true, "connected": true, "ping": 18.0, "target": "cable", "rate": rate(853*kb, 58*kb)},
+			map[string]any{"id": "wifi", "label": "Wi-Fi stick", "alias": "Wi-Fi 2", "kind": "wifi", "connected": true, "ping": 31.0, "target": "wifi", "rate": rate(1.9*mb, 67*kb)},
 			map[string]any{
-				"id": "phone", "label": "Phone", "alias": "Ethernet 3", "kind": "phone", "metered": true, "connected": true, "ping": 54.0, "target": "phone", "rate": down(537 * kb),
+				"id": "phone", "label": "Phone", "alias": "Ethernet 3", "kind": "phone", "metered": true, "connected": true, "ping": 54.0, "target": "phone", "rate": rate(537*kb, 21*kb),
 				"usage": map[string]any{"bytes": 7.9 * gb}, "cap": map[string]any{"bytes": 10 * gb, "period": "month"},
 			},
 		},
 		"apps": []any{
-			map[string]any{"name": "Steam", "path": `C:\Steam\steam.exe`, "sortScore": 300.0, "rate": down(2.2 * mb)},
-			map[string]any{"name": "Firefox", "path": `C:\Firefox\firefox.exe`, "line": "wifi", "sortScore": 200.0, "rate": down(750 * kb)},
+			map[string]any{"name": "Steam", "path": `C:\Steam\steam.exe`, "sortScore": 300.0, "rate": rate(2.2*mb, 66*kb)},
+			map[string]any{"name": "Firefox", "path": `C:\Firefox\firefox.exe`, "line": "wifi", "sortScore": 200.0, "rate": rate(750*kb, 28*kb)},
 		},
 	}
 }
@@ -116,22 +116,31 @@ func TestFlyoutMatchesTheBoards(t *testing.T) {
 		apps[1].(map[string]any)["blocked"] = true
 		state["routing"] = map[string]any{"status": "error", "wanted": true, "error": "Net Switch could not start its network adapter because another program is still using it. Close other VPN or network tools, then turn routing on again. If it keeps happening, restart Windows and try once more before reinstalling."}
 	})
+	fast := boardWith(func(_ map[string]any, lines, apps []any) {
+		lines[0].(map[string]any)["label"] = "The old fibre line downstairs"
+		lines[2].(map[string]any)["ping"] = 1234.0
+		for _, row := range []any{lines[0], lines[2], apps[0]} {
+			row.(map[string]any)["rate"] = map[string]any{"down": 999 * 1024.0 * 1024, "up": 999 * 1024.0 * 1024}
+		}
+		apps[0].(map[string]any)["name"] = "Microsoft Visual Studio Installer Background Download Service"
+	})
 	for _, c := range []struct {
 		name   string
 		view   desktop.FlyoutView
 		look   flyoutLook
 		height int // the board's, or 0 where there is none
 	}{
-		{"every-day", everyDay, flyoutLook{}, 494},
+		{"every-day", everyDay, flyoutLook{}, 502},
+		{"fast", fast, flyoutLook{}, 0},
 		{"cable-down", boardWith(func(_ map[string]any, lines, _ []any) {
 			cable := lines[0].(map[string]any)
 			cable["connected"], cable["ping"], cable["target"], cable["rate"] = false, nil, "wifi", map[string]any{"down": 0.0}
-		}), flyoutLook{}, 511},
+		}), flyoutLook{}, 519},
 		{"routing-off", boardWith(func(state map[string]any, _, _ []any) {
 			state["routing"] = map[string]any{"status": "off", "wanted": false}
-		}), flyoutLook{}, 369},
+		}), flyoutLook{}, 377},
 		{"not-responding", desktop.UnavailableFlyout("Net Switch isn’t responding."), flyoutLook{}, 147},
-		{"cut-off", boardWith(func(_ map[string]any, _, apps []any) { apps[1].(map[string]any)["blocked"] = true }), flyoutLook{}, 494},
+		{"cut-off", boardWith(func(_ map[string]any, _, apps []any) { apps[1].(map[string]any)["blocked"] = true }), flyoutLook{}, 502},
 		{"failed-click", everyDay, flyoutLook{errMsg: "Net Switch isn’t responding.", hover: "routing", keyboard: "combine"}, 0},
 		{"many-lines", many, flyoutLook{hover: "more"}, 0},
 		{"worst", worst, flyoutLook{}, 0},
@@ -480,7 +489,7 @@ func TestFlyoutCutsText(t *testing.T) {
 // Every icon the panel names has a drawing that stays on its 24x24 grid, a
 // stroke's half width from the edge.
 func TestFlyoutGlyphs(t *testing.T) {
-	for _, name := range []string{"app-window", "power", "alert", "info", "wired", "wifi", "phone", "other", "vpn", "proxy"} {
+	for _, name := range []string{"app-window", "power", "alert", "up", "info", "wired", "wifi", "phone", "other", "vpn", "proxy"} {
 		strokes := flyoutGlyphs()[name]
 		if len(strokes) == 0 {
 			t.Errorf("%s: no strokes", name)

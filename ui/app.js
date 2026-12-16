@@ -219,12 +219,15 @@ async function api(path, body) {
   return data;
 }
 
-// [number, unit], so a line's big reading can set the unit smaller.
+// [number, unit], so a line's big reading can set the unit smaller. Never more
+// than three digits, which is what the speeds' places are wide enough for.
 function rateParts(bytesPerSecond) {
   if (!bytesPerSecond || bytesPerSecond < 1) return ['0', 'KB/s'];
   if (bytesPerSecond < 1024) return ['<1', 'KB/s'];
-  if (bytesPerSecond < 1024 * 1024) return [String(Math.round(bytesPerSecond / 1024)), 'KB/s'];
-  return [(bytesPerSecond / 1024 / 1024).toFixed(1), 'MB/s'];
+  const kilobytes = Math.round(bytesPerSecond / 1024);
+  if (kilobytes < 1000) return [String(kilobytes), 'KB/s'];
+  const megabytes = bytesPerSecond / 1024 / 1024;
+  return [megabytes < 99.95 ? megabytes.toFixed(1) : String(Math.round(megabytes)), 'MB/s'];
 }
 
 function formatRate(bytesPerSecond) {
@@ -270,10 +273,12 @@ function percentSteps(weights, total = 100) {
 let tipTimer = null;
 let tipFor = null;
 let tipHiddenAt = 0;
-// A name marked data-tip-cut shows itself in full, only while its end is cut off.
+// A name marked data-tip-cut shows itself in full, only while its end is cut
+// off; on a line choice that name is the .seg-text inside it.
 function showTip(target) {
-  const cut = 'tipCut' in target.dataset && target.scrollWidth > target.clientWidth;
-  const text = target.dataset.tip ?? (cut ? target.textContent : '');
+  const name = target.querySelector('.seg-text') ?? target;
+  const cut = 'tipCut' in target.dataset && name.scrollWidth > name.clientWidth;
+  const text = target.dataset.tip ?? (cut ? name.textContent : '');
   if (!text || !els.tip?.showPopover || !target.isConnected) return;
   tipFor = target;
   els.tip.textContent = text;
@@ -763,8 +768,23 @@ function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
-// A card's parts: the line's icon, name and tags; its download speed and
-// health; and at the foot its data cap, or what its apps are doing instead.
+// An upload speed after an arrow: the plain number beside it is the download.
+function uploadRate() {
+  return h(
+    'span',
+    { class: 'up' },
+    h('span', { class: 'ico', 'data-icon': 'up', role: 'img', 'aria-label': 'Upload' }),
+    h('span', { class: 'up-value' }),
+  );
+}
+
+function setUpload(node, text) {
+  node.hidden = !text;
+  setText(node.querySelector('.up-value'), text);
+}
+
+// A card's parts: the line's icon, name and tags; its speeds and health; and
+// at the foot its data cap, or what its apps are doing instead.
 function buildCard(line, index) {
   const isMain = Boolean(line.main ?? index === 0);
   const tags = [
@@ -787,7 +807,12 @@ function buildCard(line, index) {
       { class: 'card-speed' },
       h('span', { class: 'speed-value' }),
       h('span', { class: 'speed-unit' }),
-      h('span', { class: 'health' }, h('i', { class: 'dot', 'aria-hidden': 'true' }), h('span', { class: 'health-text' })),
+      h(
+        'span',
+        { class: 'card-side' },
+        uploadRate(),
+        h('span', { class: 'health' }, h('i', { class: 'dot', 'aria-hidden': 'true' }), h('span', { class: 'health-text' })),
+      ),
     ),
     h(
       'span',
@@ -824,6 +849,7 @@ function updateCard(card, line, index) {
   const [number, unit] = rate && !idle ? rateParts(rate.down) : ['—', ''];
   setText(node.querySelector('.speed-value'), number);
   setText(node.querySelector('.speed-unit'), unit);
+  setUpload(node.querySelector('.up'), rate && !idle ? formatRate(rate.up) : '');
   const [healthText, tone] = lineHealth(line);
   node.querySelector('.health').dataset.tone = tone;
   setText(node.querySelector('.health-text'), healthText);
@@ -1785,7 +1811,8 @@ function createRow(app) {
     name: h('span', { class: 'row-label' }),
     badge: h('span', { class: 'badge', text: 'Skips VPN', hidden: true }),
     sub: h('span', { class: 'row-sub', hidden: true }),
-    rate: h('span', { class: 'row-rate' }),
+    down: h('span', { class: 'row-down' }),
+    up: uploadRate(),
     route: h('div', { class: 'row-control' }),
   };
   // The name opens the app's panel.
@@ -1806,7 +1833,7 @@ function createRow(app) {
     { class: 'row', 'data-key': app.key },
     parts.icon,
     h('div', { class: 'row-name' }, h('div', { class: 'row-title' }, parts.open, parts.badge), parts.sub),
-    parts.rate,
+    h('div', { class: 'row-rates' }, parts.down, parts.up),
     parts.route,
   );
   const row = { node, parts, signature: {} };
@@ -1851,6 +1878,12 @@ function setAttr(node, name, value) {
   } else if (node.getAttribute(name) !== value) node.setAttribute(name, value);
 }
 
+// A line's name on an app's track, its end cut when the track is short of room.
+// It keeps the width of its bold form, so choosing never nudges its neighbours.
+function lineName(label) {
+  return h('span', { class: 'seg-label', 'data-label': label }, h('span', { class: 'seg-text', text: label }));
+}
+
 // One choice on an app's track. Built once per set of lines; paintChoices
 // marks which one is chosen. Pressing the chosen one changes nothing.
 function lineKey(app, option) {
@@ -1864,10 +1897,10 @@ function lineKey(app, option) {
       'data-value': value,
       'data-look': option.shared ? 'shared' : null,
       'data-color': option.shared ? null : String(option.color),
+      'data-tip-cut': '',
       onclick: () => chooseLine(currentApp(app), option.value),
     },
-    // The name keeps the width of its bold form, so choosing never nudges its neighbours.
-    h('span', { class: 'seg-label', 'data-label': option.label, text: option.label }),
+    lineName(option.label),
   );
 }
 
@@ -2126,10 +2159,11 @@ function updateRow(row, app, options, useList) {
     row.signature.sub = subSignature;
   }
 
-  // Its speed, or "Blocked" while it is cut off. Without current measurements
+  // Its speeds, or "Blocked" while it is cut off. Without current measurements
   // show nothing rather than a false zero.
   const current = measuring();
-  setText(parts.rate, app.blocked ? 'Blocked' : current ? formatRate(app.rate.down) : '');
+  setText(parts.down, app.blocked ? 'Blocked' : current ? formatRate(app.rate.down) : '');
+  setUpload(parts.up, current && !app.blocked ? formatRate(app.rate.up) : '');
   const idle = !current || (app.rate.down < 1 && app.rate.up < 1);
   if (idle) row.node.dataset.idle = '';
   else delete row.node.dataset.idle;
@@ -2453,13 +2487,15 @@ function buildAppsPanel() {
                           type: 'button',
                           'data-color': String(index % PALETTE_SIZE),
                           'data-focus': `app-line:${appTarget}:${line.id}`,
+                          'data-shown': !cut && current?.id === line.id ? '' : null,
+                          'data-tip-cut': '',
                           'aria-pressed': String(!cut && current?.id === line.id),
                           'aria-disabled': busy ? 'true' : null,
                           onclick: () => {
                             if (cut || current?.id !== line.id) pickInstalledLine(appTarget, { line: line.id });
                           },
                         },
-                        h('span', { class: 'seg-label', text: line.label }),
+                        lineName(line.label),
                       ),
                     ),
                     h(

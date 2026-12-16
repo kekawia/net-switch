@@ -185,6 +185,8 @@ type flyoutRenderer struct {
 	fonts  flyoutFonts
 	gpG    uintptr
 	strFmt map[int32]uintptr
+	// Where the downloads and, left of them, the pings end on every row.
+	downEnd, healthEnd float32
 
 	bgra     []byte
 	widthPx  int

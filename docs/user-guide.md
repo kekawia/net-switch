@@ -44,7 +44,9 @@ routing has really stopped.
 ## The window
 
 The top shows a card per line with its real speed, read from Windows, so it
-includes everything on that line. Each card also shows:
+includes everything on that line. The plain number is the download, the one
+after ↑ the upload; the app list and the tray panel show speeds the same way.
+Each card also shows:
 
 - its health: the round trip of its last internet check, **Online** before the
   first check (or while routing is off), or what's wrong: **No internet**,
@@ -54,11 +56,10 @@ includes everything on that line. Each card also shows:
 - **Main** on the main line, **Metered** on a line that costs data, and the
   data it has used.
 
-Click a card for that line's upload speed, its number of connections and its
-settings.
+Click a card for that line's number of connections and its settings.
 
 The list below shows each app that is using the internet, busiest first, with
-its speed and its line. The order holds still while your mouse is over the
+its speeds and its line. The order holds still while your mouse is over the
 list, so a row never moves away as you reach for it.
 
 "App" means one program file: all of Chrome, not one tab. Windows background
@@ -269,10 +270,10 @@ lines' colors: the main line on top (amber), the next one below (cyan), then a
 third (violet). More lit cells mean more traffic on that line. A line that is
 down stays faint, and all the cells turn gray while routing is off.
 
-- **Point at it** to see each line's speed, or what is wrong with it.
+- **Point at it** to see each line's speeds, or what is wrong with it.
 - **Click it** for a small panel:
-  - your first three lines (four with a VPN or proxy line), each with its speed
-    and health, and where its apps went while it is down; with more lines,
+  - your first three lines (four with a VPN or proxy line), each with its
+    speeds and health, and where its apps went while it is down; with more lines,
     **+1 more line** opens the window;
   - the **Combine lines** switch;
   - the three busiest apps. With up to four choices, pick an app's line right

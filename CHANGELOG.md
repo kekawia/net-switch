@@ -6,6 +6,12 @@ change behavior.
 
 ## [Unreleased]
 
+- **Upload speeds are back.** 1.1.0 showed only downloads. Every line and
+  every app now shows both, in the window and in the tray panel: the plain
+  number is the download, the one after ↑ the upload.
+- **Long line names no longer hide app names.** A line called something like
+  "Wi-Fi stick on the upstairs network" pushed the names out of the app list.
+  Now the line's name is shortened instead; point at it to read it in full.
 - **Games and calls start on the line you picked.** When the PC was busy,
   finding out which app had opened a connection could take a moment too long.
   Net Switch then treated it as an unknown app, so a game or call could stay
