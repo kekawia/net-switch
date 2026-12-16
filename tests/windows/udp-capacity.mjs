@@ -231,7 +231,7 @@ export function udpRefusalAttribution(attempts, before, after) {
     newPortSetups, paths, matched, unmatched, nonExhaustion,
     ownerGenerationRefusals: lookup('udpGenerationRefusals'),
     identityExpiredWithGeneration: lookup('udpIdentityExpiredGeneration'), holds: lookup('udpHolds'),
-    heldGenerations: lookup('udpHeldGenerations'), failures: after.ownerLookup?.failures ?? [], binds,
+    heldGenerations: lookup('udpHeldGenerations'), lateIdentities: lookup('udpLateIdentities'), failures: after.ownerLookup?.failures ?? [], binds,
     // Cached port exhaustion remains the original cause, never a fresh bind.
     // Every new exhausted setup still requires a native exhaustion counter.
     // Missing/truncated evidence and any other cause fail even at the limit.

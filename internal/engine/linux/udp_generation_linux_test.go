@@ -81,7 +81,7 @@ func TestUDPGenerationSurvivesIdentityExpiryBeforeQuery(t *testing.T) {
 				t.Fatalf("cookie recovery sent %d queries, want exactly one", requests)
 			}
 			stats := o.Stats().(lookupStats)
-			if stats.UDPIdentityExpiredGeneration != 1 || stats.UDPGenerationQueryAfterIdentityDeadline != 1 || stats.UDPLateIdentityDiscarded != 0 || stats.Timeout != 1 || len(stats.UDPGenerationFailures) != 0 {
+			if stats.UDPIdentityExpiredGeneration != 1 || stats.UDPGenerationQueryAfterIdentityDeadline != 1 || stats.UDPLateIdentities != 0 || stats.Timeout != 1 || len(stats.UDPGenerationFailures) != 0 {
 				t.Fatalf("recovered cookie must be a distinct timeout, not a generation failure: %+v", stats)
 			}
 			snapshot, err := o.Snapshot(outer, []netip.AddrPort{tuple.Source})
@@ -93,7 +93,41 @@ func TestUDPGenerationSurvivesIdentityExpiryBeforeQuery(t *testing.T) {
 	}
 }
 
-func TestUDPIdentityExpiryAfterResolutionKeepsReconciliationUnknown(t *testing.T) {
+// The holder is found within the identity deadline, and only the last step
+// crosses it. Dropping the app here would keep the session on the wrong line
+// until it closes, though its setup still has most of its own budget.
+func TestUDPKeepsTheAppFoundBeforeTheIdentityDeadline(t *testing.T) {
+	_, tuple, cookie := generationSocket(t, 0)
+	o := newTestOwners(t)
+	outer, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	rows, err := o.query(outer, unix.AF_INET, unix.IPPROTO_UDP, tuple.Source, tuple.Destination)
+	if err != nil || len(rows) != 1 || rows[0].generation() != cookie {
+		t.Fatalf("real socket query: %+v %v", rows, err)
+	}
+	known, err := o.holders(outer, rows[0])
+	if err != nil || known.PID != uint32(os.Getpid()) || known.AppID == "" {
+		t.Fatalf("fixture must warm a real known holder: %+v %v", known, err)
+	}
+	o.afterUDPOwnerResolution = func(identity context.Context, result platform.Owner) {
+		if result != known || lookupContextError(identity) != nil {
+			t.Fatalf("fixture must find the app before the deadline: %+v %v", result, lookupContextError(identity))
+		}
+		<-identity.Done()
+	}
+	owner, err := o.UDPFor(outer, tuple)
+	if err != nil || owner != known {
+		t.Fatalf("the app found in time was dropped: %+v %v", owner, err)
+	}
+	if stats := o.Stats().(lookupStats); stats.UDPLateIdentities != 1 || stats.UDPIdentityExpiredGeneration != 0 || stats.Timeout != 0 {
+		t.Fatalf("a kept app was counted as a timeout: %+v", stats)
+	}
+	if snapshot, err := o.Snapshot(outer, []netip.AddrPort{tuple.Source}); err != nil || snapshot[tuple.Source] != known {
+		t.Fatalf("reconciliation would close the session: %+v %v", snapshot, err)
+	}
+}
+
+func TestUDPUnknownAdmissionKeepsReconciliationUnknown(t *testing.T) {
 	app, knownTuple, cookie := generationSocket(t, 0)
 	o := newTestOwners(t)
 	outer, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -111,31 +145,28 @@ func TestUDPIdentityExpiryAfterResolutionKeepsReconciliationUnknown(t *testing.T
 	unknownTuple := knownTuple
 	unknownTuple.Source = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.2"), knownTuple.Source.Port())
 	var paused bool
-	o.afterUDPOwnerResolution = func(identity context.Context, result platform.Owner) {
-		if result != known || lookupContextError(identity) != nil || len(o.cachedHolders(rows[0].cookie)) == 0 {
-			t.Fatalf("fixture must resolve and cache identity before expiry: %+v child=%v", result, lookupContextError(identity))
-		}
-		// This is exactly the pre-fix disagreement: SnapshotAt already sees
-		// a known holder, but the final lookup deadline will discard identity.
+	o.afterUDPIdentityContext = func(identity context.Context) {
+		// A snapshot already sees a known holder, but this admission runs out of
+		// identity time before it looks for one.
 		before, err := o.Snapshot(outer, []netip.AddrPort{knownTuple.Source, unknownTuple.Source})
-		if err != nil || before[unknownTuple.Source] != known {
-			t.Fatalf("fixture lacks the pre-fix positive snapshot: %+v %v", before, err)
+		if err != nil || before[unknownTuple.Source] != known || len(o.cachedHolders(rows[0].cookie)) == 0 {
+			t.Fatalf("fixture lacks the positive snapshot: %+v %v", before, err)
 		}
 		<-identity.Done()
 		paused = true
 	}
 	unknown, err := o.UDPFor(outer, unknownTuple)
 	if !paused || !errors.Is(err, context.DeadlineExceeded) || unknown != (platform.Owner{Generation: cookie}) || outer.Err() != nil {
-		t.Fatalf("late identity was not discarded under a live setup context: %+v %v", unknown, err)
+		t.Fatalf("expired identity was not admitted as unknown under a live setup context: %+v %v", unknown, err)
 	}
-	o.afterUDPOwnerResolution = nil
+	o.afterUDPIdentityContext = nil
 	snapshot, err := o.Snapshot(outer, []netip.AddrPort{knownTuple.Source, unknownTuple.Source})
 	if err != nil || snapshot[unknownTuple.Source] != unknown || snapshot[knownTuple.Source] != known {
 		t.Fatalf("reconciliation would close a live session: unknown=%+v known=%+v snapshot=%+v err=%v", unknown, known, snapshot, err)
 	}
 	stats := o.Stats().(lookupStats)
-	if stats.Timeout != 1 || stats.HolderTimeouts != 0 || stats.ExpiredBeforeHolderScan != 0 || stats.UDPIdentityExpiredGeneration != 1 || stats.UDPGenerationQueryAfterIdentityDeadline != 0 || stats.UDPLateIdentityDiscarded != 1 {
-		t.Fatalf("late publication was confused with a late query or holder timeout: %+v", stats)
+	if stats.Timeout != 1 || stats.HolderTimeouts != 0 || stats.ExpiredBeforeHolderScan != 1 || stats.UDPIdentityExpiredGeneration != 1 || stats.UDPGenerationQueryAfterIdentityDeadline != 1 || stats.UDPLateIdentities != 0 {
+		t.Fatalf("expiry before the holder search was counted as something else: %+v", stats)
 	}
 	if err := app.Close(); err != nil {
 		t.Fatal(err)
@@ -144,7 +175,7 @@ func TestUDPIdentityExpiryAfterResolutionKeepsReconciliationUnknown(t *testing.T
 	if err != nil || len(snapshot) != 0 || o.udpWasUnknown(unknownTuple.Source, rows[0].cookie) {
 		t.Fatalf("unknown admission hid socket destruction or retained dead state: %+v %v", snapshot, err)
 	}
-	t.Log("real cached identity expired before publication; reconciliation retained both known and unknown siblings, then detected socket closure")
+	t.Log("identity expired beside a cached holder; reconciliation retained both known and unknown siblings, then detected socket closure")
 }
 
 func TestUDPUnknownAdmissionPrunesOnlyUnreferencedResults(t *testing.T) {

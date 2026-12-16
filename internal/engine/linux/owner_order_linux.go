@@ -5,6 +5,7 @@ package linux
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 
 	"golang.org/x/sys/unix"
@@ -26,6 +27,41 @@ func recentDescriptorRanges(previousHigh, scannedHigh, extent int64) [2]descript
 		{first: first, count: int(max(int64(0), extent-first+1))},
 		{first: low, count: int(max(int64(0), last-low+1))},
 	}
+}
+
+// descriptorWindow is how many descriptors one turn of a full pass reads, and
+// the step between two windows' directory positions.
+const descriptorWindow = 64
+
+// descriptorPass records the windows of one process that one lookup has read
+// itself. Only those prove that the process does not hold the socket: a window
+// that another lookup took from the shared cursor may not be published yet.
+type descriptorPass struct {
+	directory uint64
+	read      map[int64]bool
+	first     int64 // the lowest window that may be unread
+	end       int64 // the window where the directory ended, once reached
+}
+
+func newDescriptorPass(directory uint64) *descriptorPass {
+	return &descriptorPass{directory: directory, read: map[int64]bool{}, end: math.MaxInt64}
+}
+
+// next returns the window to read. Following the shared cursor makes
+// concurrent lookups index different windows. After the end of the directory,
+// or back at a window it has read, the pass reads those it skipped.
+func (p *descriptorPass) next(cursor int64) (position int64, unread bool) {
+	if p.end == math.MaxInt64 && !p.read[cursor] {
+		return cursor, true
+	}
+	return p.first, p.unfinished()
+}
+
+func (p *descriptorPass) unfinished() bool {
+	for p.read[p.first] {
+		p.first += descriptorWindow
+	}
+	return p.first < p.end
 }
 
 // A large application scope can contain many children that have not opened

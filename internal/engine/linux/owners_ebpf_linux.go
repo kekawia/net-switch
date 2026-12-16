@@ -958,12 +958,9 @@ func (o *Owners) UDPWithProvenance(ctx context.Context, tuple platform.Tuple, pr
 			forcedUnknown = true
 		}
 	}
-	identity, cancel := lookupContext(ctx)
-	defer cancel()
-	if o.afterUDPIdentityContext != nil {
-		o.afterUDPIdentityContext(identity)
-	}
 
+	// The packet carries its app, so there is no search to bound here: as for
+	// TCP above, a known app is kept for as long as the setup itself is alive.
 	env, ok := provenance.(*ownerbpf.ProvenanceEnvelope)
 	if !ok || env == nil {
 		o.ebpf.udpMissingCookie.Add(1)
@@ -976,15 +973,6 @@ func (o *Owners) UDPWithProvenance(ctx context.Context, tuple platform.Tuple, pr
 
 	switch status {
 	case ownerbpf.EnvelopeKnown:
-		if o.afterUDPOwnerResolution != nil {
-			o.afterUDPOwnerResolution(identity, validatedOwner)
-		}
-		if stopped := lookupContextError(identity); stopped != nil {
-			o.udpIdentityExpiredGeneration.Add(1)
-			o.udpLateIdentityDiscarded.Add(1)
-			o.recordUDPUnknown(tuple.Source, env.Cookie, true)
-			return platform.Owner{Generation: validatedOwner.Generation}, fmt.Errorf("UDP identity context: %w", stopped)
-		}
 		if forcedUnknown {
 			o.recordUDPUnknown(tuple.Source, env.Cookie, true)
 			return platform.Owner{Generation: validatedOwner.Generation}, nil
