@@ -18,10 +18,18 @@ const (
 	flyoutRight    = flyoutWidthDip - flyoutPad
 	flyoutInner    = flyoutRight - flyoutPad
 
-	flyoutButtonH   = 32
-	flyoutLineH     = 34
-	flyoutNameLeft  = flyoutPad + 26 + 10
-	flyoutHealthEnd = flyoutRight - 74 - 10
+	flyoutButtonH = 32
+	flyoutLineH   = 34
+	// A line whose data use stands under its name.
+	flyoutUsageLineH = 42
+	flyoutNameLeft   = flyoutPad + 26 + 10
+	// The speeds' columns, which wider numbers stretch, and the gap between them.
+	flyoutUpWidth   = 70
+	flyoutDownWidth = 62
+	flyoutColumnGap = 10
+	flyoutArrow     = 13
+	// Where a line's health ends while a dash stands in for its speeds.
+	flyoutHealthEnd = flyoutRight - 74 - flyoutColumnGap
 	// A sentence's line height, and how many lines an error may take.
 	flyoutSentenceH  = 20
 	flyoutMaxMessage = 4
@@ -126,6 +134,7 @@ func (r *flyoutRenderer) panel() float32 {
 	case !r.view.Available:
 		y = r.unavailable(y + flyoutPad)
 	default:
+		r.speedColumns()
 		y = r.messages(y) + flyoutGap
 		y = r.lines(y)
 		if r.view.CombineShown {
@@ -252,38 +261,74 @@ func (r *flyoutRenderer) lines(y float32) float32 {
 	return y
 }
 
-func (r *flyoutRenderer) lineRow(line desktop.FlyoutLine, y float32) float32 {
-	colors := r.theme.line(line.Color)
-	middle := y + flyoutLineH/2
-	r.fillRoundRect(flyoutRectF{flyoutPad, y + 4, 26, 26}, 8, colors.tint)
-	r.glyph(line.Icon, flyoutPad+6, y+10, 14, colors.fill)
-
-	speed := r.theme.ink
-	if line.Speed == "—" {
-		speed = r.theme.ink3
+// speedColumns finds where the downloads and the pings end, so they line up
+// over the lines and the apps: a number wider than its column pushes what is
+// left of it further left, on every row.
+func (r *flyoutRenderer) speedColumns() {
+	up, down := float32(flyoutUpWidth), float32(flyoutDownWidth)
+	for _, line := range r.view.Lines {
+		if line.Upload != "" {
+			up = max(up, flyoutArrow+3+r.measure(line.Upload, r.fonts.text))
+			down = max(down, r.measure(line.Speed, r.fonts.name))
+		}
 	}
-	r.caption(line.Speed, r.fonts.name, speed, flyoutHealthEnd, middle, flyoutRight-flyoutHealthEnd, gpAlignFar)
+	for _, app := range r.view.Apps {
+		if app.Upload != "" && !app.Blocked {
+			up = max(up, flyoutArrow+3+r.measure(app.Upload, r.fonts.text))
+			down = max(down, r.measure(app.Speed, r.fonts.text))
+		}
+	}
+	r.downEnd = flyoutRight - up - flyoutColumnGap
+	r.healthEnd = r.downEnd - down - flyoutColumnGap
+}
+
+// speeds draws a row's download and, after an arrow, its upload. It returns
+// where the download starts. What stands in for them, such as "—", takes the
+// right edge.
+func (r *flyoutRenderer) speeds(down, up string, font flyoutFont, ink color.NRGBA, middle float32) float32 {
+	end := float32(flyoutRight)
+	if up != "" {
+		end = r.downEnd
+		r.caption(up, r.fonts.text, r.theme.ink2, flyoutRight-100, middle, 100, gpAlignFar)
+		arrow := flyoutRight - r.measure(up, r.fonts.text) - 3 - flyoutArrow
+		r.glyph("up", arrow, middle-flyoutArrow/2.0, flyoutArrow, r.theme.ink3)
+	}
+	r.caption(down, font, ink, end-100, middle, 100, gpAlignFar)
+	return end - r.measure(down, font)
+}
+
+func (r *flyoutRenderer) lineRow(line desktop.FlyoutLine, y float32) float32 {
+	speed, healthEnd := r.theme.ink, r.healthEnd
+	if line.Upload == "" {
+		speed, healthEnd = r.theme.ink3, flyoutHealthEnd
+	}
+	healthLeft := healthEnd - r.measure(line.Health, r.fonts.small)
+	dotLeft := healthLeft - 6 - 7
+	room := dotLeft - 12 - flyoutNameLeft
+
+	// The usage goes under the name, only when it fits whole; the tooltip
+	// always has it.
+	height, nameMiddle := float32(flyoutLineH), y+flyoutLineH/2
+	if line.Usage != "" && r.measure(line.Usage, r.fonts.small) <= room {
+		height, nameMiddle = flyoutUsageLineH, y+13
+		r.caption(line.Usage, r.fonts.small, r.theme.ink3, flyoutNameLeft, nameMiddle+19, room, gpAlignNear)
+	}
+	r.caption(line.Name, r.fonts.name, r.theme.ink, flyoutNameLeft, nameMiddle, room, gpAlignNear)
+
+	colors := r.theme.line(line.Color)
+	middle := y + height/2
+	r.fillRoundRect(flyoutRectF{flyoutPad, middle - 13, 26, 26}, 8, colors.tint)
+	r.glyph(line.Icon, flyoutPad+6, middle-7, 14, colors.fill)
+	r.speeds(line.Speed, line.Upload, r.fonts.name, speed, middle)
 
 	health := r.theme.ink
 	if line.Healthy {
 		health = r.theme.ink3
 	}
-	healthLeft := flyoutHealthEnd - r.measure(line.Health, r.fonts.small)
-	r.caption(line.Health, r.fonts.small, health, healthLeft-20, middle, flyoutHealthEnd-healthLeft+20, gpAlignFar)
-	dotLeft := healthLeft - 6 - 7
+	r.caption(line.Health, r.fonts.small, health, healthLeft-20, middle, healthEnd-healthLeft+20, gpAlignFar)
 	r.fillEllipse(dotLeft, middle-3.5, 7, r.toneColor(line.Tone))
 
-	// The usage shows only when it fits whole; the tooltip always has it.
-	room := dotLeft - 12 - flyoutNameLeft
-	r.caption(line.Name, r.fonts.name, r.theme.ink, flyoutNameLeft, middle, room, gpAlignNear)
-	if line.Usage != "" {
-		usageLeft := r.measure(line.Name, r.fonts.name) + 10
-		if width := r.measure(line.Usage, r.fonts.small); usageLeft+width <= room {
-			r.caption(line.Usage, r.fonts.small, r.theme.ink3, flyoutNameLeft+usageLeft, middle, width+8, gpAlignNear)
-		}
-	}
-
-	bottom := y + flyoutLineH
+	bottom := y + height
 	if line.Note != "" {
 		const height = 17
 		r.caption(line.Note, r.fonts.small, r.theme.ink2, flyoutNameLeft, bottom+height/2.0, flyoutRight-flyoutNameLeft, gpAlignNear)
@@ -386,9 +431,9 @@ func (r *flyoutRenderer) appRow(app desktop.FlyoutApp, y float32) float32 {
 	const nameLeft = flyoutPad + side + 10
 	middle := y + side/2
 	icon := flyoutRectF{flyoutPad, y, side, side}
-	speed, speedInk, opacity := app.Speed, r.theme.ink2, 1.0
+	speed, upload, speedInk, opacity := app.Speed, app.Upload, r.theme.ink2, 1.0
 	if app.Blocked {
-		speed, speedInk, opacity = "Blocked", r.theme.badInk, 0.55
+		speed, upload, speedInk, opacity = "Blocked", "", r.theme.badInk, 0.55
 	}
 	if app.Icon != nil {
 		r.picture(app.Icon, icon, 6, opacity)
@@ -396,8 +441,7 @@ func (r *flyoutRenderer) appRow(app desktop.FlyoutApp, y float32) float32 {
 		r.fillRoundRect(icon, 6, fade(r.theme.letter, opacity))
 		r.caption(app.Initial, r.fonts.strong, fade(r.theme.onLetter, opacity), icon.x, middle, side, gpAlignCenter)
 	}
-	r.caption(speed, r.fonts.small, speedInk, flyoutRight-100, middle, 100, gpAlignFar)
-	room := flyoutRight - nameLeft - r.measure(speed, r.fonts.small) - 12
+	room := r.speeds(speed, upload, r.fonts.text, speedInk, middle) - 12 - nameLeft
 	r.caption(app.Name, r.fonts.name, r.theme.ink, nameLeft, middle, room, gpAlignNear)
 	if r.measure(app.Name, r.fonts.name) > room {
 		r.note(flyoutRectF{nameLeft, y, room, side}, app.Name)

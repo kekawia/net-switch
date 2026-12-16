@@ -231,7 +231,7 @@ func TestTrayTooltipsAndSignatures(t *testing.T) {
 	if utf16Len(longTip) > MaxTip {
 		t.Fatalf("longLabel len=%d > %d", utf16Len(longTip), MaxTip)
 	}
-	if !strings.HasPrefix(longTip, "Net Switch: turning off routing\u2026\n") || !strings.HasSuffix(longTip, "\nRealtek USB GbE F\u2026: \u2193 117.7 MB/s  \u2191 117.7 MB/s") {
+	if !strings.HasPrefix(longTip, "Net Switch: turning off routing\u2026\n") || !strings.HasSuffix(longTip, "\nRealtek USB GbE F\u2026: \u2193 118 MB/s  \u2191 118 MB/s") {
 		t.Fatalf("longTip=%q", longTip)
 	}
 
@@ -273,9 +273,13 @@ func TestRatesAndLitMeters(t *testing.T) {
 		{0, "0 KB/s", 0},
 		{1000, "<1 KB/s", 1},
 		{1024, "1 KB/s", 1},
-		{1048575, "1024 KB/s", 4},
+		{999 * 1024, "999 KB/s", 4},
+		{999.5 * 1024, "1.0 MB/s", 4},
 		{1048576, "1.0 MB/s", 4},
 		{10 * 1048576, "10.0 MB/s", 5},
+		{99.9 * 1048576, "99.9 MB/s", 5},
+		{99.96 * 1048576, "100 MB/s", 5},
+		{120.4 * 1048576, "120 MB/s", 5},
 	}
 	for _, tc := range cases {
 		if Rate(tc.v) != tc.text || Lit(tc.v) != tc.lit {
@@ -294,7 +298,7 @@ func TestFlyoutStatesAndUsageError(t *testing.T) {
 	}
 
 	one := FlyoutFromState(testState("on", "", []map[string]any{cable}, busy[:3], nil))
-	if len(one.Lines) != 1 || one.Lines[0].Main || one.Lines[0].Icon != "wired" || one.Lines[0].Health != "18 ms" || one.Lines[0].Speed != "38 KB/s" || one.Lines[0].Usage != "" || one.Lines[0].Note != "" || one.Health != "Cable reaches the internet" {
+	if len(one.Lines) != 1 || one.Lines[0].Main || one.Lines[0].Icon != "wired" || one.Lines[0].Health != "18 ms" || one.Lines[0].Speed != "38 KB/s" || one.Lines[0].Upload != "1 KB/s" || one.Lines[0].Usage != "" || one.Lines[0].Note != "" || one.Health != "Cable reaches the internet" {
 		t.Fatalf("oneLine mismatch: %+v", one)
 	}
 	if len(one.Options) != 1 || one.CanCombine || one.CombineShown || !one.ShowApps || one.Body != "" || one.Notice != "" {
@@ -311,7 +315,7 @@ func TestFlyoutStatesAndUsageError(t *testing.T) {
 	if !two.CompactChoice || len(two.Options) != 2 || two.Options[0].Send != nil || *two.Options[1].Send != "p2x1" {
 		t.Fatalf("twoLines options mismatch: %+v", two.Options)
 	}
-	if len(two.Apps) != 3 || *two.Apps[0].Choice != "k3f9" || *two.Apps[1].Choice != "p2x1" || *two.Apps[2].Choice != "k3f9" || two.Apps[0].Key != "steam" || two.Apps[0].HasIcon || two.Apps[0].Initial != "S" {
+	if len(two.Apps) != 3 || *two.Apps[0].Choice != "k3f9" || *two.Apps[1].Choice != "p2x1" || *two.Apps[2].Choice != "k3f9" || two.Apps[0].Key != "steam" || two.Apps[0].HasIcon || two.Apps[0].Initial != "S" || two.Apps[0].Speed != "2.5 MB/s" || two.Apps[0].Upload != "0 KB/s" {
 		t.Fatalf("twoLines apps mismatch: %+v", two.Apps)
 	}
 
@@ -325,7 +329,7 @@ func TestFlyoutStatesAndUsageError(t *testing.T) {
 	}
 
 	lineDown := FlyoutFromState(testState("on", "", []map[string]any{cable, downLine(wifi, "no internet", "k3f9")}, busy[:3], nil))
-	if lineDown.HealthTone != "warning" || lineDown.Health != "Wi-Fi stick: no internet \u00b7 its apps use the Cable" || lineDown.Lines[1].Note != "Its apps use the Cable" || lineDown.Lines[1].Speed != "\u2014" || !strings.HasSuffix(lineDown.Lines[1].Tip, "\nIts apps use the Cable until it\u2019s back") {
+	if lineDown.HealthTone != "warning" || lineDown.Health != "Wi-Fi stick: no internet \u00b7 its apps use the Cable" || lineDown.Lines[1].Note != "Its apps use the Cable" || lineDown.Lines[1].Speed != "\u2014" || lineDown.Lines[1].Upload != "" || !strings.HasSuffix(lineDown.Lines[1].Tip, "\nIts apps use the Cable until it\u2019s back") {
 		t.Fatalf("lineDown mismatch: %+v", lineDown)
 	}
 
@@ -346,7 +350,7 @@ func TestFlyoutStatesAndUsageError(t *testing.T) {
 	cappedPhone["target"] = "k3f9"
 	cappedPhone["rate"] = map[string]any{"down": 0, "up": 0}
 	capped := FlyoutFromState(testState("on", "", []map[string]any{cable, wifi, cappedPhone}, busy[:3], nil))
-	// Out of data with another line taking its apps: the cap beside the name,
+	// Out of data with another line taking its apps: the cap under the name,
 	// where they went in the row's tooltip.
 	if capped.Lines[2].Health != "Cap reached" || capped.Lines[2].Tone != "down" || capped.Lines[2].Usage != "10.3 of 10 GB" || capped.Lines[2].Note != "" || !strings.HasSuffix(capped.Lines[2].Tip, "\nIts apps use the Cable until the cap resets") || !reflect.DeepEqual(capped.SharingColors, []int{0, 1}) || !capped.CanCombine {
 		t.Fatalf("capped mismatch: %+v", capped)
@@ -374,7 +378,7 @@ func TestFlyoutStatesAndUsageError(t *testing.T) {
 	}
 
 	off := FlyoutFromState(testState("off", "", []map[string]any{cable, wifi}, busy[:3], nil))
-	if off.RoutingWanted || off.ShowApps || off.Body != "Routing is off. Every app uses Windows\u2019 normal connection." || off.Health != "Routing is off \u00b7 apps use Windows' connection" || off.Lines[0].Health != "Online" || off.Lines[0].Speed != "\u2014" || !off.CombineShown {
+	if off.RoutingWanted || off.ShowApps || off.Body != "Routing is off. Every app uses Windows\u2019 normal connection." || off.Health != "Routing is off \u00b7 apps use Windows' connection" || off.Lines[0].Health != "Online" || off.Lines[0].Speed != "\u2014" || off.Lines[0].Upload != "" || !off.CombineShown {
 		t.Fatalf("routingOff mismatch: %+v", off)
 	}
 	starting := FlyoutFromState(testState("starting", "", []map[string]any{cable, wifi}, busy[:3], nil))

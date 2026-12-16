@@ -39,11 +39,13 @@ type FlyoutLine struct {
 	Health        string
 	Tone          string
 	Healthy       bool
-	// Beside the name: the data used against its cap ("7.9 of 10 GB"), or
+	// Under the name: the data used against its cap ("7.9 of 10 GB"), or
 	// used so far on a metered line.
 	Usage string
-	// Its download speed, or "—" while routing is off or the line carries nothing.
-	Speed string
+	// Its download speed, or "—" while routing is off or the line carries
+	// nothing; Upload is empty then.
+	Speed  string
+	Upload string
 	// Under the row: where its apps went, or what a VPN or proxy line carries.
 	Note    string
 	StandIn string
@@ -73,8 +75,9 @@ type FlyoutApp struct {
 	// The line it is on, or nil for Shared. A cut-off app is on none.
 	Choice  *string
 	Blocked bool
-	// Its download speed, or nothing while speeds aren't measured.
+	// Its download and upload speeds, or nothing while speeds aren't measured.
 	Speed      string
+	Upload     string
 	Initial    string
 	CanMove    bool
 	Score      float64
@@ -357,9 +360,9 @@ func flyoutApps(ctx flyoutContext, combining bool) []FlyoutApp {
 		}
 		down := numberVal(rate, "down")
 		up := numberVal(rate, "up")
-		speed := ""
+		speed, upload := "", ""
 		if ctx.measuring {
-			speed = Rate(down)
+			speed, upload = Rate(down), Rate(up)
 		}
 		key := textVal(app, "key")
 		apps = append(apps, FlyoutApp{
@@ -371,6 +374,7 @@ func flyoutApps(ctx flyoutContext, combining bool) []FlyoutApp {
 			Choice:     choice,
 			Blocked:    blocked,
 			Speed:      speed,
+			Upload:     upload,
 			Score:      numberVal(app, "sortScore"),
 			HasTraffic: down+up > 0,
 			CanMove:    optionalFlag(app, "switchable", true) && identity != "",
@@ -468,11 +472,11 @@ func buildFlyoutLine(line map[string]any, index, count int, ctx flyoutContext) F
 		down := numberVal(rate, "down")
 		up := flagVal(line, "connected") && textVal(line, "problem") == ""
 		if up || down > 0 {
-			row.Speed = Rate(down)
+			row.Speed, row.Upload = Rate(down), Rate(numberVal(rate, "up"))
 		}
 	}
 
-	// Beside the name, the cap while the line carries its own apps or has used
+	// Under the name, the cap while the line carries its own apps or has used
 	// it up; else what its apps do instead, under the row.
 	capObj := childMap(line, "cap")
 	used := numberVal(childMap(line, "usage"), "bytes")
