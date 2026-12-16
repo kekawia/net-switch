@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kekawia/net-switch/internal/engine/flowapi"
+	"github.com/kekawia/net-switch/internal/engine/limit"
 	"github.com/kekawia/net-switch/internal/engine/platform"
 	"github.com/kekawia/net-switch/internal/engine/policy"
 	"github.com/kekawia/net-switch/internal/engine/proxy"
@@ -113,7 +114,8 @@ type Table struct {
 	named                  atomic.Bool // the policy has a place matched by site name
 	flows                  map[uint64]*ticket
 	apps                   map[string]counts
-	lineRefs               map[string]int // resolved admissions; native socket pins cover closing tails
+	appLimits              map[string]*limit.App // every app limited since the start; changed under applyMu and mu
+	lineRefs               map[string]int        // resolved admissions; native socket pins cover closing tails
 	balancer               *autoBalancer
 	totals                 Totals
 	accountingIDs          map[accountIdentity]uint64
@@ -150,6 +152,7 @@ func New(l Limits, store StateStore) *Table {
 		store:             store,
 		flows:             map[uint64]*ticket{},
 		apps:              map[string]counts{},
+		appLimits:         map[string]*limit.App{},
 		balancer:          newAutoBalancer(),
 		totals:            Totals{Apps: map[string]Bytes{}, Lines: map[string]Bytes{}},
 		snapshots:         map[uint64]*snapshot{},
@@ -221,13 +224,15 @@ func (t *Table) Apply(r policy.Revision) (policy.Applied, error) {
 		}
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.point++
 	a.Point = t.point
 	t.policy = p
 	t.named.Store(p.Named())
 	t.applied = &a
 	t.balancer.syncPolicy(p, t.now())
+	t.addLimitsLocked(p.AppLimits())
+	t.mu.Unlock()
+	t.setLimits(p.AppLimits())
 	return a, nil
 }
 func (t *Table) Unload() {
@@ -239,6 +244,7 @@ func (t *Table) Unload() {
 	t.applied = nil
 	t.balancer.reset()
 	t.mu.Unlock()
+	t.setLimits(nil)
 }
 func (t *Table) Predict(app string) (policy.Prediction, error) {
 	t.mu.Lock()
@@ -302,6 +308,7 @@ func (t *Table) Begin(protocol string, tuple platform.Tuple) (flowapi.Ticket, er
 type ticket struct {
 	accountMu                                          sync.RWMutex
 	up, down                                           atomic.Uint64
+	limit                                              atomic.Pointer[limit.App]
 	lineLoad                                           *lineLoad
 	lineAddresses                                      []netip.Addr
 	table                                              *Table
@@ -405,6 +412,7 @@ func (f *ticket) ResolveNamed(owner platform.Owner, name string) (flowapi.Decisi
 	f.record.Point = t.point
 	f.record.Decision = d
 	f.record.Owner = owner
+	t.attachLimitLocked(f)
 	f.lineAddresses = t.policy.Addresses(d.Line)
 	f.lineLoad = t.balancer.lineLocked(d.Line)
 	if combined {

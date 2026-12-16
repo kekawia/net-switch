@@ -23,7 +23,9 @@ type Policy struct {
 	Places []AppPlaces `json:"places,omitempty"`
 	// BlockedApps are the apps cut off from the internet, by the path or
 	// identity a pin to them uses. Left out when there are none.
-	BlockedApps []string          `json:"blockedApps,omitempty"`
+	BlockedApps []string `json:"blockedApps,omitempty"`
+	// Limits are the speed limits that are on. Left out when there are none.
+	Limits      []AppLimit        `json:"limits,omitempty"`
 	Combine     bool              `json:"combine"`
 	AutoBalance bool              `json:"autoBalance,omitempty"`
 	Shares      lines.Shares      `json:"shares"`
@@ -37,6 +39,15 @@ type Policy struct {
 type AppPlaces struct {
 	Path   string         `json:"path"`
 	Places []policy.Place `json:"places"`
+}
+
+// AppLimit is one app's speed limit in bytes per second, 0 for none that way.
+// Off keeps the numbers of a limit that was turned off.
+type AppLimit struct {
+	Path string `json:"path"`
+	Down int64  `json:"down,omitempty"`
+	Up   int64  `json:"up,omitempty"`
+	Off  bool   `json:"off,omitempty"`
 }
 
 type Snapshot struct {

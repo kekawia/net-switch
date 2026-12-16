@@ -91,6 +91,33 @@ func TestImmutableAndPrediction(t *testing.T) {
 	}
 }
 
+func TestAppLimits(t *testing.T) {
+	c := config()
+	before := Hash(c)
+	if b, _ := json.Marshal(c); strings.Contains(string(b), "appLimits") {
+		t.Fatalf("empty app limits are written out: %s", b)
+	}
+	c.AppLimits = map[string]AppLimit{"steam": {Down: 1 << 20}, "backup": {Down: MinAppLimit, Up: 50 << 10}}
+	if Hash(c) == before {
+		t.Fatal("limiting apps left the hash unchanged")
+	}
+	if got := compile(t, c).AppLimits(); len(got) != 2 || got["steam"] != (AppLimit{Down: 1 << 20}) {
+		t.Fatalf("limits %+v", got)
+	}
+	for name, bad := range map[string]map[string]AppLimit{
+		"no app":       {"": {Down: 1 << 20}},
+		"no numbers":   {"steam": {}},
+		"negative":     {"steam": {Down: -1}},
+		"too low":      {"steam": {Down: 1 << 20, Up: MinAppLimit - 1}},
+		"too long app": {strings.Repeat("x", 513): {Down: 1 << 20}},
+	} {
+		c.AppLimits = bad
+		if _, err := Compile(Revision{N: 1, Hash: Hash(c), Config: c}); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
 // A cut-off app gets no connection on any line: not through its pin, not
 // through a place, not through a combining share, not on a low port. Other
 // apps are untouched, and an empty list leaves the policy's hash as it was.

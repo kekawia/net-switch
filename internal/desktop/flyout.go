@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -76,8 +77,11 @@ type FlyoutApp struct {
 	Choice  *string
 	Blocked bool
 	// Its download and upload speeds, or nothing while speeds aren't measured.
-	Speed      string
-	Upload     string
+	Speed  string
+	Upload string
+	// Under the name: the speed it is held to, such as "Limited to 1.1 MB/s
+	// down". A cut-off app shows none.
+	Limit      string
 	Initial    string
 	CanMove    bool
 	Score      float64
@@ -375,6 +379,7 @@ func flyoutApps(ctx flyoutContext, combining bool) []FlyoutApp {
 			Blocked:    blocked,
 			Speed:      speed,
 			Upload:     upload,
+			Limit:      flyoutLimit(childMap(app, "limit")),
 			Score:      numberVal(app, "sortScore"),
 			HasTraffic: down+up > 0,
 			CanMove:    optionalFlag(app, "switchable", true) && identity != "",
@@ -412,6 +417,32 @@ func flyoutApps(ctx flyoutContext, combining bool) []FlyoutApp {
 		apps = apps[:3]
 	}
 	return apps
+}
+
+// flyoutLimit says what an app is held to, in the window's words, or nothing
+// while its limit is off.
+func flyoutLimit(limit map[string]any) string {
+	if !flagVal(limit, "on") {
+		return ""
+	}
+	down, up := "", ""
+	if rate := numberVal(limit, "down"); rate > 0 {
+		down = limitRate(rate) + " down"
+	}
+	if rate := numberVal(limit, "up"); rate > 0 {
+		up = limitRate(rate) + " up"
+	}
+	return "Limited to " + joinMidDot(down, up)
+}
+
+// limitRate matches ui/app.js limitParts: the number that was typed, not a
+// reading rounded to three digits.
+func limitRate(bytesPerSecond float64) string {
+	megabytes := roundAwayFromZero(bytesPerSecond*100/byteMB) / 100
+	if bytesPerSecond >= 1000*1024 && roundAwayFromZero(megabytes*byteMB) == bytesPerSecond {
+		return strconv.FormatFloat(megabytes, 'f', -1, 64) + " MB/s"
+	}
+	return strconv.FormatFloat(roundAwayFromZero(bytesPerSecond*10/1024)/10, 'f', -1, 64) + " KB/s"
 }
 
 func isVirtualLine(line map[string]any) bool {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"runtime"
 	"strconv"
 	"unsafe"
@@ -17,6 +18,7 @@ import (
 )
 
 var _ platform.ReadyUDP = (*udpSocket)(nil)
+var _ platform.ReceiveSizer = (*udpSocket)(nil)
 
 // Watch hands the socket's only handle to the shared event-select readiness.
 // Nothing is copied: the engine created this socket natively and owns it.
@@ -36,6 +38,27 @@ func (s *udpSocket) Watch(wake func()) (platform.Readiness, error) {
 	}
 	s.watch = watch
 	return watch, nil
+}
+
+// SetReceiveBuffer sets how much may wait unread; 0 is Windows' own size.
+func (s *udpSocket) SetReceiveBuffer(bytes int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return net.ErrClosed
+	}
+	h := s.handle.Handle("UDP receive buffer")
+	if s.defaultReceive == 0 {
+		size, err := windows.GetsockoptInt(h, windows.SOL_SOCKET, windows.SO_RCVBUF)
+		if err != nil {
+			return os.NewSyscallError("getsockopt SO_RCVBUF", err)
+		}
+		s.defaultReceive = size
+	}
+	if bytes == 0 {
+		bytes = s.defaultReceive
+	}
+	return setReceiveBuffer(h, bytes)
 }
 
 func (s *udpSocket) TryReadFrom(b []byte) (int, netip.AddrPort, error) {

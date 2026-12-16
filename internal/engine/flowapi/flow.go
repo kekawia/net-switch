@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/kekawia/net-switch/internal/engine/limit"
 	"github.com/kekawia/net-switch/internal/engine/platform"
 )
 
@@ -67,6 +68,22 @@ type NamedTicket interface {
 	WantsName(platform.Owner) bool
 	// ResolveNamed is Resolve given that name, "" when none was read.
 	ResolveNamed(platform.Owner, string) (Decision, error)
+}
+
+// LimitedTicket is a Ticket whose policy can hold the app to a speed.
+type LimitedTicket interface {
+	// Limit is the app's allowances, nil while it never had a limit. Relays
+	// ask on every turn, so a limit set during a download takes hold at once;
+	// once there, the allowances stay the same for the ticket's life.
+	Limit() *limit.App
+}
+
+// LimitOf is the allowances of the ticket's app, nil while it has none.
+func LimitOf(t Ticket) *limit.App {
+	if limited, ok := t.(LimitedTicket); ok {
+		return limited.Limit()
+	}
+	return nil
 }
 
 type Output interface{ Send([]byte) bool }

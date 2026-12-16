@@ -83,6 +83,31 @@ func nativePlaces(list []AppPlaces, known map[string]bool, rules apppath.Rules) 
 	return out
 }
 
+// nativeLimits keys limits as nativePlaces does places. Control checks them as
+// they are saved; a number the engine would refuse, from a damaged settings
+// file, is left out here so it never costs the whole revision.
+func nativeLimits(list []AppLimit, rules apppath.Rules) map[string]policy.AppLimit {
+	var out map[string]policy.AppLimit
+	valid := func(rate int64) int64 {
+		if rate < policy.MinAppLimit {
+			return 0
+		}
+		return rate
+	}
+	for _, l := range list {
+		id, ok := AppIdentity(l.Path, rules)
+		limit := policy.AppLimit{Down: valid(l.Down), Up: valid(l.Up)}
+		if !ok || limit == (policy.AppLimit{}) {
+			continue
+		}
+		if out == nil {
+			out = map[string]policy.AppLimit{}
+		}
+		out[id] = limit
+	}
+	return out
+}
+
 // NativeRevision compiles a durable Control revision using explicit OS identity rules.
 // It performs no I/O and is shared by the IPC client and policy decision evidence.
 func NativeRevision(r Revision, rules apppath.Rules) (policy.Revision, error) {
@@ -157,6 +182,7 @@ func NativeRevision(r Revision, rules apppath.Rules) (policy.Revision, error) {
 			config.BlockedApps = append(config.BlockedApps, id)
 		}
 	}
+	config.AppLimits = nativeLimits(p.Limits, rules)
 	blocked := map[string]bool{}
 	for _, id := range p.Blocked {
 		if known[id] && !blocked[id] {

@@ -274,13 +274,16 @@ func (c *Core) State() map[string]any {
 			})
 		}
 	}
-	// Apps with places or cut off stay listed while they have no connections,
-	// so they can be changed back.
+	// Apps with places, a limit or cut off stay listed while they have no
+	// connections, so they can be changed back.
 	var keptPaths []string
 	for _, a := range c.placesLocked() {
 		keptPaths = append(keptPaths, a.Path)
 	}
 	keptPaths = append(keptPaths, c.blockedAppsLocked()...)
+	for _, l := range c.activeLimitsLocked() {
+		keptPaths = append(keptPaths, l.Path)
+	}
 	rows := apps.MergeRowsWith(c.tracker.Snapshot(c.pinsLocked()), c.outside, c.pinsLocked(), c.pathRules())
 	for _, a := range apps.KeepRows(rows, keptPaths, c.pathRules()) {
 		row := c.describeLocked(a.Path, a.Identity)
@@ -305,6 +308,9 @@ func (c *Core) State() map[string]any {
 		// Left out unless the app is cut off from the internet, likewise.
 		if c.isBlockedLocked(a.Key, a.Identity) {
 			row["blocked"] = true
+		}
+		if l := c.limitOfLocked(a.Key, a.Identity); l != nil {
+			row["limit"] = map[string]any{"on": !l.Off, "down": l.Down, "up": l.Up}
 		}
 		if len(c.unsupportedUDP.Apps) > 0 {
 			drop := c.unsupportedUDP.Apps[a.Identity]

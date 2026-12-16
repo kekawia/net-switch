@@ -215,7 +215,7 @@ func knownRoute(method, path string) bool {
 		return false
 	}
 	switch path {
-	case "/api/routing", "/api/app-line", "/api/app-places", "/api/lines/add", "/api/lines/remove", "/api/lines/update", "/api/lines/order", "/api/reconnect", "/api/update/check", "/api/update/dismiss", "/api/combine", "/api/settings", "/api/setup/cable-default", "/api/setup/keep-both", "/api/setup/undo", "/api/quit":
+	case "/api/routing", "/api/app-line", "/api/app-places", "/api/app-limit", "/api/lines/add", "/api/lines/remove", "/api/lines/update", "/api/lines/order", "/api/reconnect", "/api/update/check", "/api/update/dismiss", "/api/combine", "/api/settings", "/api/setup/cable-default", "/api/setup/keep-both", "/api/setup/undo", "/api/quit":
 		return true
 	}
 	return false

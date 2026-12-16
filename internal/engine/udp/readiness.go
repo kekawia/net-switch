@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kekawia/net-switch/internal/engine/flowapi"
+	"github.com/kekawia/net-switch/internal/engine/limit"
 	"github.com/kekawia/net-switch/internal/engine/platform"
 )
 
@@ -51,7 +53,9 @@ func (s *session) startReady(socket platform.ReadyUDP) bool {
 		s.mu.Unlock()
 		return false
 	}
-	watch, err := socket.Watch(r.notify)
+	wake := r.notify
+	s.up.Call, s.down.Call = wake, wake
+	watch, err := socket.Watch(wake)
 	if err != nil {
 		s.mu.Unlock()
 		s.n.ReadErrors.Add(1)
@@ -141,6 +145,8 @@ func (r *readySession) finish() {
 	r.watch.Detach()
 	s.close()
 	r.socket.Close()
+	s.up.Leave()
+	s.down.Leave()
 	if r.pending != nil {
 		s.n.control.ReleasePending(r.pending.bytes)
 		r.pending = nil
@@ -149,33 +155,76 @@ func (r *readySession) finish() {
 	s.n.wg.Done()
 }
 
+// outcome is how one way's share of a step ended.
+type outcome int
+
+const (
+	ran     outcome = iota // moved what there was, or a bounded amount
+	blocked                // the socket takes no more now
+	paused                 // not its turn under the app's limit: it will be called
+	ended                  // the session is over
+)
+
+// takeTurn moves one way's datagrams: up to what the app's limit lets through
+// now, or limit.Most bytes.
+func takeTurn(way *limit.Allowance, t *limit.Turn, move func(budget int) (int, outcome)) outcome {
+	budget := way.Ask(t)
+	if budget == 0 {
+		return paused
+	}
+	moved, how := move(budget)
+	way.Pay(t, moved)
+	return how
+}
+
 func (r *readySession) step() {
-	s, n := r.s, r.s.n
+	s := r.s
 	s.mu.Lock()
-	closed := s.closed
+	closed, waiting := s.closed, r.pending != nil || len(s.queue) != 0
 	s.mu.Unlock()
-	if closed || n.ctx.Err() != nil {
+	if closed || s.n.ctx.Err() != nil {
 		r.finish()
 		return
 	}
-	blocked := false
+	app := flowapi.LimitOf(s.ticket)
+	sent := ran
+	if waiting {
+		sent = takeTurn(app.Way(true), &s.up, r.send)
+	}
+	if sent == ended {
+		r.finish()
+		return
+	}
+	down := app.Way(false)
+	s.holdReplies(down.Queue())
+	received := takeTurn(down, &s.down, r.receive)
+	if received == ended {
+		r.finish()
+		return
+	}
+	if err := r.watch.Arm(received != paused && !time.Now().Before(r.readAfter), sent == blocked); err != nil {
+		r.finish()
+		return
+	}
+	s.mu.Lock()
+	more := len(s.queue) != 0 || s.closed
+	s.mu.Unlock()
+	if more && sent == ran {
+		r.notify()
+	}
+}
+
+func (r *readySession) send(budget int) (sent int, how outcome) {
+	s, n := r.s, r.s.n
 	for range 32 {
-		s.mu.Lock()
-		if r.pending == nil && len(s.queue) != 0 {
-			d := s.queue[0]
-			s.queue[0] = datagram{}
-			s.queue = s.queue[1:]
-			s.bytes -= d.bytes
-			r.pending = &d
-		}
-		fresh := !s.closed && n.now().Sub(s.validated) < IdentityMaxAge
-		sessionOwner := s.owner
-		app := sessionOwner.AppID
-		s.mu.Unlock()
-		if r.pending == nil {
+		if sent >= budget {
 			break
 		}
-		d := r.pending
+		d, sessionOwner, fresh := s.next(r.pending)
+		r.pending = d
+		if d == nil {
+			break
+		}
 		if validator, ok := n.owners.(platform.ProvenanceDatagramValidator); ok {
 			switch validator.ValidateUDPDatagram(sessionOwner, d.provenance) {
 			case platform.DatagramDrop:
@@ -187,24 +236,23 @@ func (r *readySession) step() {
 				n.Dropped.Add(1)
 				n.control.ReleasePending(d.bytes)
 				r.pending = nil
-				r.finish()
-				return
+				return sent, ended
 			}
 		}
 		if fresh {
 			written, err := r.socket.TryWriteTo(d.payload, d.destination, d.df)
 			if errors.Is(err, platform.ErrWouldBlock) {
-				blocked = true
-				break
+				return sent, blocked
 			}
 			if err == nil {
+				sent += written
 				s.ticket.Add(uint64(written), 0)
 				s.mu.Lock()
 				s.last = n.now()
 				s.mu.Unlock()
 			} else if errors.Is(err, platform.ErrDatagramDropped) {
 				n.Dropped.Add(1)
-			} else if n.control.AllowReject(app) {
+			} else if n.control.AllowReject(sessionOwner.AppID) {
 				var big *platform.TooBig
 				var mtu uint32
 				if errors.As(err, &big) {
@@ -218,15 +266,19 @@ func (r *readySession) step() {
 		n.control.ReleasePending(d.bytes)
 		r.pending = nil
 	}
-	for i := 0; i < 32 && !time.Now().Before(r.readAfter); i++ {
+	return sent, ran
+}
+
+func (r *readySession) receive(budget int) (received int, how outcome) {
+	s, n := r.s, r.s.n
+	for i := 0; i < 32 && received < budget && !time.Now().Before(r.readAfter); i++ {
 		reply, err := s.readAvailable(r.socket.TryReadFrom)
 		if errors.Is(err, platform.ErrWouldBlock) {
 			r.backoff = 0
 			break
 		}
 		if errors.Is(err, net.ErrClosed) {
-			r.finish()
-			return
+			return received, ended
 		}
 		if err != nil {
 			switch {
@@ -243,6 +295,7 @@ func (r *readySession) step() {
 			break
 		}
 		r.backoff = 0
+		received += reply.size
 		s.mu.Lock()
 		fresh := !s.closed && n.now().Sub(s.validated) < IdentityMaxAge
 		s.mu.Unlock()
@@ -258,14 +311,5 @@ func (r *readySession) step() {
 			n.Dropped.Add(1)
 		}
 	}
-	if err := r.watch.Arm(!time.Now().Before(r.readAfter), blocked); err != nil {
-		r.finish()
-		return
-	}
-	s.mu.Lock()
-	more := len(s.queue) != 0 || s.closed
-	s.mu.Unlock()
-	if more && !blocked {
-		r.notify()
-	}
+	return received, ran
 }

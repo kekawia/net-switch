@@ -288,6 +288,29 @@ func TestRatesAndLitMeters(t *testing.T) {
 	}
 }
 
+func TestFlyoutSaysWhatAnAppIsLimitedTo(t *testing.T) {
+	cable, _, _, _, _, _ := fixtureLines()
+	for _, tc := range []struct {
+		limit any
+		text  string
+	}{
+		{nil, ""},
+		{map[string]any{"on": false, "down": 1153434.0, "up": 0.0}, ""},
+		{map[string]any{"on": true, "down": 1153434.0, "up": 0.0}, "Limited to 1.1 MB/s down"},
+		{map[string]any{"on": true, "down": 0.0, "up": 204800.0}, "Limited to 200 KB/s up"},
+		{map[string]any{"on": true, "down": 1153434.0, "up": 51200.0}, "Limited to 1.1 MB/s down · 50 KB/s up"},
+		// What was typed comes back, not a reading of three digits.
+		{map[string]any{"on": true, "down": 1500 * testKB, "up": 10.5 * testKB}, "Limited to 1500 KB/s down · 10.5 KB/s up"},
+		{map[string]any{"on": true, "down": 1310720.0, "up": 125 * 1048576.0}, "Limited to 1.25 MB/s down · 125 MB/s up"},
+	} {
+		app := testApp("Steam", 100, 100*testKB, map[string]any{"limit": tc.limit})
+		view := FlyoutFromState(testState("on", "", []map[string]any{cable}, []map[string]any{app}, nil))
+		if view.Apps[0].Limit != tc.text {
+			t.Errorf("%v: %q, want %q", tc.limit, view.Apps[0].Limit, tc.text)
+		}
+	}
+}
+
 func TestFlyoutStatesAndUsageError(t *testing.T) {
 	cable, wifi, phone, wifi2, _, _ := fixtureLines()
 	busy := []map[string]any{

@@ -1465,7 +1465,7 @@ body[data-stale] .notices {
   /* The edge columns size to their content: each row's side padding counts
      in them, so a fixed width would squeeze the icon. Long line names give
      way before an app's name does. */
-  grid-template-columns: max-content minmax(180px, 1fr) max-content minmax(0, max-content);
+  grid-template-columns: max-content minmax(180px, 1fr) 180px minmax(0, max-content);
   align-content: start;
   column-gap: 12px;
   margin: 0;
@@ -1482,6 +1482,10 @@ body[data-stale] .notices {
   min-height: 40px;
   padding: 4px 16px;
   transition: background-color 150ms ease;
+}
+
+.row:has(.row-sub:not([hidden])) {
+  min-height: 52px;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -1563,42 +1567,69 @@ body[data-stale] .notices {
 }
 
 .row-sub {
-  display: flex;
-  align-items: center;
-  gap: 5px;
   overflow: hidden;
+  margin-top: 2px;
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: 13px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
 .place-dot {
-  flex: none;
+  display: inline-block;
   width: 6px;
   height: 6px;
+  margin-right: 5px;
   border-radius: 50%;
   background: var(--lane);
+  vertical-align: 2px;
 }
 
-/* Download, then upload, each in a column every row shares. "Blocked" stands
-   alone at the end. */
+/* Download, then upload, each ending in a column every row shares. "Blocked"
+   stands alone at the end. One button, as wide as what it says: the speed
+   limit. Its highlight reaches past the column, into the gap. */
 .row-rates {
+  justify-self: end;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 12px;
+  min-height: 28px;
+  margin-right: -7px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   color: var(--ink-2);
   white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
 }
 
-.row-rates > * {
+.row-rates:disabled {
+  cursor: default;
+}
+
+.row-rates .up {
   width: 84px;
   justify-content: flex-end;
-  text-align: right;
 }
 
 .row[data-idle] .row-rates {
   color: var(--ink-3);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .row .row-rates:enabled:hover {
+    background: var(--bar-track);
+  }
+
+  .row .row-rates:enabled:hover,
+  .row .row-rates:enabled:hover .up {
+    color: var(--ink);
+  }
 }
 
 .row[data-blocked] .row-open {
@@ -2453,6 +2484,44 @@ body[data-stale] .notices {
   flex: 1;
 }
 
+/* An app's speed limit: both directions and Save on one row, an error under them. */
+.limit-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.limit-form .field-error {
+  grid-column: 1 / -1;
+}
+
+/* The unit sits in the box, at its end. */
+.limit-box {
+  position: relative;
+  display: flex;
+}
+
+.limit-box .input {
+  flex: 1;
+  padding-right: 72px;
+}
+
+.limit-box .pick {
+  position: absolute;
+  inset: 1px 1px 1px auto;
+}
+
+.limit-box .pick select {
+  height: 100%;
+  padding: 0 28px 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background-color: transparent;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
 /* Add or change a proxy. */
 .proxy-host-row {
   display: grid;
@@ -2587,8 +2656,17 @@ body[data-stale] .notices {
 
 /* The upload goes under the download, which keeps the room for an app's name. */
 @media (max-width: 880px) {
+  .rows {
+    grid-template-columns: max-content minmax(180px, 1fr) 84px minmax(0, max-content);
+  }
+
+  .row-rates .up {
+    width: auto;
+  }
+
   .row-rates {
     flex-direction: column;
+    justify-content: center;
     align-items: flex-end;
     gap: 0;
     font-size: 13px;

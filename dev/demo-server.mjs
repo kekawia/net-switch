@@ -325,8 +325,11 @@ function state() {
   const main = lines[0];
 
   const rows = apps.map((app, index) => {
-    // A cut-off app gets no connection while routing is on.
-    const down = routingOn && !app.blocked ? wobble(app.kb * KB, index) : 0;
+    // A cut-off app gets no connection while routing is on, and a limited one
+    // stays just under its limit.
+    const held = (rate, limit) => (app.limit?.on && limit ? Math.min(rate, limit * 0.98) : rate);
+    const down = held(routingOn && !app.blocked ? wobble(app.kb * KB, index) : 0, app.limit?.down);
+    const up = held(down * 0.03, app.limit?.up);
     const pinned = lines.find((line) => line.id === app.line);
     let parts;
     if (pinned) parts = { [targetOf(pinned)]: 1 };
@@ -355,13 +358,14 @@ function state() {
       switchable: true,
       reconnectable: !app.service,
       line: app.line,
-      rate: { down, up: down * 0.03 },
+      rate: { down, up },
       lineDown,
       sortScore: down,
       connections,
       outside: null,
       ...(app.places?.length ? { places: app.places } : {}),
       ...(app.blocked ? { blocked: true } : {}),
+      ...(app.limit ? { limit: app.limit } : {}),
     };
   });
 
@@ -525,6 +529,25 @@ const actions = {
       else places.push({ ...place, line });
     }
     app.places = places;
+    return state();
+  },
+  'POST /api/app-limit': async ({ path: appPath, on, down, up }) => {
+    await sleep(QUICK_MS);
+    const app = apps.find((item) => appPath?.includes(`\\${item.name}.exe`));
+    if (!app) throw clientError('Choose an app, then try again.');
+    if (on !== undefined) {
+      if (!app.limit) throw clientError('Enter a speed first, then try again.');
+      app.limit = { ...app.limit, on };
+      return state();
+    }
+    const cut = app.service ? '' : ` To stop ${app.name} completely, cut its internet access above.`;
+    for (const [field, rate] of [['down', down], ['up', up]]) {
+      if (rate === null) continue;
+      if (typeof rate !== 'number') throw clientError('Enter only a number, like 500.', field);
+      if (rate < 10 * KB) throw clientError(`Use 10 KB/s or more.${cut}`, field);
+      if (rate > 10 * GB) throw clientError('No line is that fast. Leave it empty for no limit.', field);
+    }
+    app.limit = down || up ? { on: true, down: down || 0, up: up || 0 } : null;
     return state();
   },
   'POST /api/reconnect': async ({ key }) => {

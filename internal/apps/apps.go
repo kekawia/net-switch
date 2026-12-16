@@ -480,8 +480,8 @@ type OutsideSample struct {
 	BeforeRouting bool     `json:"beforeRouting"`
 }
 type OutsideID struct {
-	ID   string
-	Line string
+	ID, Line      string
+	BeforeRouting bool
 }
 type OutsideApp struct {
 	Key, Path, Identity     string
@@ -560,7 +560,7 @@ func (o *OutsideTracker) Ingest(samples []OutsideSample, now int64) {
 			a.Identity = s.AppID
 		}
 		a.Connections++
-		a.IDs = append(a.IDs, OutsideID{s.ID, s.Line})
+		a.IDs = append(a.IDs, OutsideID{s.ID, s.Line, s.BeforeRouting})
 		a.BeforeRouting = a.BeforeRouting && s.BeforeRouting
 		if s.Down == nil {
 			continue

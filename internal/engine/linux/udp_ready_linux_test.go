@@ -6,12 +6,50 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/kekawia/net-switch/internal/engine/platform"
 	"golang.org/x/sys/unix"
 )
+
+func TestUDPReceiveBufferReturnsToTheSystems(t *testing.T) {
+	if os.Getenv("NETSWITCH_ISOLATED_NETNS") != "1" {
+		t.Skip("needs the rights CI's isolated network namespace has")
+	}
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	s := &udpSocket{conn: conn, raw: raw, errors: make(chan platform.DatagramError, 1), done: make(chan struct{})}
+	defer s.Close()
+	size := func() (n int) {
+		t.Helper()
+		var option error
+		if err := raw.Control(func(fd uintptr) { n, option = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF) }); err != nil || option != nil {
+			t.Fatal(err, option)
+		}
+		return n
+	}
+	own := size()
+	for _, want := range []int{4 << 20, 100 << 10, 0} {
+		if err := s.SetReceiveBuffer(want); err != nil {
+			t.Fatal(err)
+		}
+		if want == 0 {
+			want = own / 2
+		}
+		if got := size(); got != 2*want {
+			t.Fatalf("receive buffer %d, want %d", got, 2*want)
+		}
+	}
+}
 
 func TestEpollUDPRepliesAndErrorsKeepOneMapping(t *testing.T) {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})

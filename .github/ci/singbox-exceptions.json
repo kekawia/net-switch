@@ -3,7 +3,7 @@
   "exceptions": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "730e1e59bbff98ab476730ed8b68b67b76afd90ed0d7b20c0a6c0366b5bcd4f4",
+      "sha256": "d0531315943af38dfc0fb9c6e2b5547f8825503c4f1fe04b5fff0d407c4c7eb9",
       "matches": 1,
       "category": "historical-doc",
       "reason": "Historical architecture and retirement documentation"
@@ -80,7 +80,7 @@
     },
     {
       "path": "internal/lifecycle/remote_native_test.go",
-      "sha256": "969bf575259be0effb3fec6e9b03ac90ac6ce5aa5789f0a5338387d1be553b94",
+      "sha256": "a2070b64453214ec95db649495d7c873a756fcab704851b8d298ea69422d7220",
       "matches": 1,
       "category": "stand-in-refusal",
       "reason": "Stand-in refusal literal and negative test rejecting legacy sing-box config"

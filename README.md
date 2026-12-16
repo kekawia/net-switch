@@ -24,6 +24,8 @@ two, or as many as you have.
   pick the line those connections take.
 - **Cut an app off.** One button stops an app from using the internet until you
   turn it back on.
+- **Limit an app's speed.** Keep a download from slowing down your game or call:
+  click the app's speed and type the most it may use.
 - **Combine your lines.** New connections from the apps you haven't placed are
   spread across your lines. Downloads that open several connections at once
   (Steam, browsers, speed tests, download managers) can use all of them. **Auto**

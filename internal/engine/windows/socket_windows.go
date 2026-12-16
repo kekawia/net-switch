@@ -98,6 +98,10 @@ func setFamilyDefaults(h windows.Handle, v6, datagram bool) error {
 	return nil
 }
 
+func setReceiveBuffer(h windows.Handle, bytes int) error {
+	return os.NewSyscallError("setsockopt SO_RCVBUF", windows.SetsockoptInt(h, windows.SOL_SOCKET, windows.SO_RCVBUF, bytes))
+}
+
 func socketAddress(a netip.AddrPort) (windows.Sockaddr, error) {
 	if a.Addr().Is4() {
 		return &windows.SockaddrInet4{Port: int(a.Port()), Addr: a.Addr().As4()}, nil
