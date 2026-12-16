@@ -126,6 +126,59 @@ func TestAppLimitMistakes(t *testing.T) {
 	}
 }
 
+// Connections from before routing don't pass through the engine, so it can't
+// hold them to a limit or refuse them: they are closed, once each, and the app
+// opens them again through the engine.
+func TestConnectionsFromBeforeRoutingDontEscapeALimitOrACutOff(t *testing.T) {
+	const steam, discord, services = `C:\Games\steam.exe`, `C:\Apps\Discord.exe`, `C:\Windows\System32\svchost.exe`
+	c, _, _, files := testCore(t, map[string]any{"lines": testLines(), "blockedApps": []any{discord}})
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c.adapters = []map[string]any{{"alias": "Ethernet", "ipv4s": []any{"192.0.2.1"}}}
+	// Routing is on since 2026-10-19 12:00.
+	before, after := "2026-10-19T11:00:00.0000000Z", "2026-10-19T12:30:00.0000000Z"
+	var list []any
+	for i, o := range []struct{ path, created string }{{steam, before}, {steam, after}, {discord, before}, {services, before}, {`C:\Apps\Firefox.exe`, before}} {
+		list = append(list, map[string]any{
+			"id":  fmt.Sprintf("192.0.2.1:%d>198.51.100.10:443|%d|%s", 41000+i, 100+i, o.created),
+			"pid": float64(100 + i), "path": o.path, "local": "192.0.2.1", "created": o.created, "processStarted": fmt.Sprint("7:", i), "down": float64(100), "up": float64(20),
+		})
+	}
+	line, err := js.Marshal(map[string]any{"estats": true, "outside": list})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := func() string {
+		t.Helper()
+		files.outsideCloses = nil
+		if !c.HelperLine(line) {
+			t.Fatal("the list of connections was refused")
+		}
+		pids := []int{}
+		for _, call := range files.outsideCloses {
+			for _, tuple := range array(call) {
+				pids = append(pids, int(js.Number(js.Object(tuple)["pid"])))
+			}
+		}
+		return fmt.Sprint(pids)
+	}
+	if got := closed(); got != "[102]" {
+		t.Errorf("at the start closed %s, want only the cut-off app's", got)
+	}
+	for _, path := range []string{steam, services} {
+		if err := limitAction(c, map[string]any{"path": path, "down": float64(1 << 20)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := closed(); got != "[100]" {
+		t.Errorf("after the limits closed %s, want only the limited app's from before routing", got)
+	}
+	if got := closed(); got != "[]" {
+		t.Errorf("closed %s again", got)
+	}
+}
+
 func TestAppLimitsSurviveAServiceRestart(t *testing.T) {
 	files := &memoryFiles{data: map[string][]byte{}}
 	b, err := js.Marshal(map[string]any{"lines": testLines()})

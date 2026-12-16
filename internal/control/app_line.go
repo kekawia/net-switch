@@ -332,6 +332,48 @@ func (c *Core) cutConnections(ctx context.Context, path, identity string) {
 	}
 }
 
+// closeEarlierLocked closes the connections that cut-off and limited apps
+// opened before routing: those don't pass through Net Switch, so it can't
+// refuse them or hold them to a speed. The app opens them again through it.
+// Each is closed once: the list of them can be some seconds old.
+func (c *Core) closeEarlierLocked(s engine.Snapshot) {
+	held := map[string]bool{}
+	for _, path := range c.blockedAppsLocked() {
+		held[c.appKey(path)] = true
+	}
+	for _, l := range c.activeLimitsLocked() {
+		held[c.appKey(l.Path)] = true
+	}
+	if len(held) == 0 {
+		return
+	}
+	for _, a := range c.outside.Entries() {
+		if !held[a.Key] && !(a.Identity != "" && held[c.appKey(a.Identity)]) {
+			continue
+		}
+		// Windows services share theirs with Windows itself.
+		if c.describeLocked(a.Path, a.Identity)["reconnectable"] != true {
+			continue
+		}
+		var ids []string
+		for _, id := range a.IDs {
+			if id.BeforeRouting && !c.earlierClosed[id.ID] {
+				c.earlierClosed[id.ID] = true
+				ids = append(ids, id.ID)
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		move := appMove{key: a.Key, s: s, tuples: c.outsideTuplesLocked(ids)}
+		c.op.Background(func() {
+			if _, err := c.closeAppConnections(c.ctx, move, "reconnect", "reopened"); err != nil {
+				c.log("could not close %s's connections from before routing: %v", move.key, err)
+			}
+		})
+	}
+}
+
 // closeAppConnections closes an app's routed connections through a saved
 // closure intent, so a retry never closes ones it opened afterwards, then its
 // connections from before routing through the system. verb names it in the log.

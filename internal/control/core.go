@@ -137,6 +137,7 @@ type Core struct {
 	tracker                                      AppTracker
 	outside                                      *apps.OutsideTracker
 	outsideStarts                                map[string]string
+	earlierClosed                                map[string]bool // see closeEarlierLocked
 	evidence                                     map[string]map[string]int64
 	usage                                        *usage.Usage
 	exhausted                                    map[string]bool
@@ -263,6 +264,7 @@ func New(ctx context.Context, o Options) (*Core, error) {
 	c.infoAttempted = map[string]bool{}
 	c.infoQueued = map[string]bool{}
 	c.outsideStarts = map[string]string{}
+	c.earlierClosed = map[string]bool{}
 	c.evidence = map[string]map[string]int64{}
 	c.deferClosures = map[string]uint64{}
 	c.closureRetries = map[string]closureRetry{}
@@ -588,6 +590,7 @@ func (c *Core) resetLocked() {
 	c.tracker.Reset()
 	c.outside.Reset()
 	c.outsideStarts = map[string]string{}
+	c.earlierClosed = map[string]bool{}
 	c.evidence = map[string]map[string]int64{}
 	c.connections = map[string]int{}
 	c.unsupportedUDP = flows.UnsupportedUDPSummary{}
@@ -1807,6 +1810,7 @@ func (c *Core) HelperLine(data []byte) bool {
 			c.outsideStarts[js.Text(a["id"])] = js.Text(a["processStarted"])
 		}
 		c.outside.Ingest(samples, now)
+		c.closeEarlierLocked(s)
 	}
 	return true
 }
