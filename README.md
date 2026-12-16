@@ -34,8 +34,8 @@ two, or as many as you have.
   picky website, can be kept there.
 - **Fail over.** If a line drops, or stays connected but stops reaching the
   internet, its apps move to the next line that works, in the order you set.
-  When it comes back, new connections go back to it, and nothing that is
-  working gets cut off.
+  When it comes back, new connections go back to it, and a big download over
+  several lines uses it again.
 - **Phone data under control.** Mark a line as metered to count what it uses,
   keep it for the apps you choose only, and give it a daily or monthly cap.
   Once the cap is reached, its apps use your other lines until the cap resets.

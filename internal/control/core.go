@@ -138,6 +138,7 @@ type Core struct {
 	outside                                      *apps.OutsideTracker
 	outsideStarts                                map[string]string
 	earlierClosed                                map[string]bool // see closeEarlierLocked
+	spreads                                      spreads         // see spread.go
 	evidence                                     map[string]map[string]int64
 	usage                                        *usage.Usage
 	exhausted                                    map[string]bool
@@ -265,6 +266,7 @@ func New(ctx context.Context, o Options) (*Core, error) {
 	c.infoQueued = map[string]bool{}
 	c.outsideStarts = map[string]string{}
 	c.earlierClosed = map[string]bool{}
+	c.spreads = newSpreads()
 	c.evidence = map[string]map[string]int64{}
 	c.deferClosures = map[string]uint64{}
 	c.closureRetries = map[string]closureRetry{}
@@ -591,6 +593,7 @@ func (c *Core) resetLocked() {
 	c.outside.Reset()
 	c.outsideStarts = map[string]string{}
 	c.earlierClosed = map[string]bool{}
+	c.spreads = newSpreads()
 	c.evidence = map[string]map[string]int64{}
 	c.connections = map[string]int{}
 	c.unsupportedUDP = flows.UnsupportedUDPSummary{}
@@ -1463,6 +1466,11 @@ func prepareAdapters(v any) ([]map[string]any, error) {
 		}
 		a["kind"] = kind
 		a["connected"] = a["status"] == "Up" && js.Truth(a["gateway"])
+		if a["status"] != "Up" {
+			// Windows still lists the address of an adapter that has just
+			// disconnected. Nothing gets through it any more.
+			a["ipv4s"] = []any{}
+		}
 		out = append(out, a)
 	}
 	return out, nil
