@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kekawia/net-switch/internal/engine/flows"
+	"github.com/kekawia/net-switch/internal/engine/limit"
 	"github.com/kekawia/net-switch/internal/engine/platform"
 	"github.com/kekawia/net-switch/internal/engine/policy"
 	ns "github.com/kekawia/net-switch/internal/engine/stack"
@@ -27,7 +28,10 @@ func TestAppResetAbortsRemoteInsteadOfFIN(t *testing.T) {
 	defer client.Close()
 	defer server.Close()
 	done := make(chan error, 1)
-	go func() { done <- Splice(context.Background(), app, remote, func(uint64, uint64) {}, func() {}) }()
+	noLimits := func() *limit.App { return nil }
+	go func() {
+		done <- Splice(context.Background(), app, remote, noLimits, func(uint64, uint64) {}, func() {})
+	}()
 	client.Abort(errors.New("app RST"))
 	if _, err := server.Read(make([]byte, 1)); err == nil || err == io.EOF {
 		t.Fatalf("server saw clean FIN: %v", err)

@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/kekawia/net-switch/internal/engine/flowapi"
+	"github.com/kekawia/net-switch/internal/engine/limit"
 	"github.com/kekawia/net-switch/internal/engine/platform"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/waiter"
@@ -41,6 +43,8 @@ const maxBulkLoans = 4
 
 type relayDirection struct {
 	blocked, finished bool
+	paused            bool // waits for its turn under the app's limit
+	turn              limit.Turn
 }
 
 // Endpoint I/O consumes these adapters synchronously. Reuse them per worker
@@ -85,6 +89,7 @@ type readyRelay struct {
 	wq                             *waiter.Queue
 	entry                          waiter.Entry
 	up, down                       relayDirection
+	window                         int  // the small receive buffer it was dialed with, or 0
 	waitBuffer                     bool // worker only
 	app                            string
 	queued, granted                bool // workers.bufferMu
@@ -251,11 +256,18 @@ func (w *relayWorkers) close() {
 	w.wg.Wait()
 }
 
-func (f *Forwarder) startReadyRelay(ctx context.Context, r *readyRelay, remote platform.ReadyTCP, app string) error {
+// startReadyRelay takes over a connected remote; window is the receive buffer
+// it was dialed with, 0 for the system's own.
+func (f *Forwarder) startReadyRelay(ctx context.Context, r *readyRelay, remote platform.ReadyTCP, app string, window int) error {
 	c, wq := r.c, &r.queue
 	r.workers, r.initializing, r.ctx, r.remote, r.wq, r.app, r.forward = f.relays, true, f.ctx, remote, wq, app, f
+	if _, ok := remote.(platform.ReceiveSizer); ok {
+		r.window = window
+	}
 	r.cancelled.Store(ctx.Err() != nil)
-	watch, err := remote.Watch(r.notify)
+	wake := r.notify
+	r.up.turn.Call, r.down.turn.Call = wake, wake
+	watch, err := remote.Watch(wake)
 	if err != nil {
 		return err
 	}
@@ -291,6 +303,8 @@ func (r *readyRelay) close(abort bool) {
 	}
 	r.watch.Detach()
 	r.wq.EventUnregister(&r.entry)
+	r.up.turn.Leave()
+	r.down.turn.Leave()
 	r.workers.bufferMu.Lock()
 	if r.granted {
 		r.granted = false
@@ -456,11 +470,45 @@ func (r *readyRelay) directDown(d *relayDirection, b []byte, loans int, usage bu
 	return 0, false, false, io.ErrNoProgress
 }
 
+// direction moves one way's next share of bytes and reports whether there may
+// be more: up to what the app's limit lets through now, or limit.Most.
 func (r *readyRelay) direction(d *relayDirection, up bool, scratch *relayScratch) (bool, error) {
+	d.blocked, d.paused = false, false
 	if d.finished {
 		return false, nil
 	}
-	d.blocked = false
+	app := flowapi.LimitOf(r.c.ticket)
+	if r.window != 0 {
+		r.widen(app.Way(false).Window())
+	}
+	way := app.Way(up)
+	budget := way.Ask(&d.turn)
+	if budget == 0 {
+		d.paused = true
+		return false, nil
+	}
+	moved, more, err := r.move(d, up, budget, scratch)
+	way.Pay(&d.turn, moved)
+	return more, err
+}
+
+// widen lets a connection that was dialed with a small receive buffer grow
+// with its app's limit, so a download under way speeds up too. want 0 means
+// the limit asks for none; the system's own sizing can't be turned back on.
+func (r *readyRelay) widen(want int) {
+	last := want == 0
+	if last {
+		want = 1 << 20
+	}
+	if want > r.window && r.remote.(platform.ReceiveSizer).SetReceiveBuffer(want) == nil {
+		r.window = want
+	}
+	if last {
+		r.window = 0
+	}
+}
+
+func (r *readyRelay) move(d *relayDirection, up bool, budget int, scratch *relayScratch) (moved int, more bool, err error) {
 	var usage bufferUsageEndpoint
 	if !up {
 		usage, _ = r.c.ep.(bufferUsageEndpoint)
@@ -471,14 +519,14 @@ func (r *readyRelay) direction(d *relayDirection, up bool, scratch *relayScratch
 	}
 	// A busy flow yields after a bounded amount of work, so it cannot starve
 	// other readiness events, the ordered TUN reader, or process lookups.
-	for moved, operations := 0, 0; moved < 256<<10 && operations < 32; operations++ {
+	for operations := 0; moved < budget && operations < 32; operations++ {
 		want := 1
 		if runtime.GOOS == "windows" && !up && r.c.down.Load() >= 512<<10 {
-			want = min(maxBulkLoans, ((256<<10)-moved+RelayBuffer-1)/RelayBuffer)
+			want = min(maxBulkLoans, (budget-moved+RelayBuffer-1)/RelayBuffer)
 		}
 		loans := r.workers.borrow(r, want)
 		if loans == 0 {
-			return false, nil
+			return moved, false, nil
 		}
 		b := scratch.buffer[:]
 		if loans > 1 {
@@ -487,34 +535,34 @@ func (r *readyRelay) direction(d *relayDirection, up bool, scratch *relayScratch
 			}
 			b = scratch.bulk[:loans*RelayBuffer]
 		}
-		b = b[:min(len(b), (256<<10)-moved)]
+		b = b[:min(len(b), budget-moved)]
 		if usage != nil {
 			n, cont, fallback, err := r.directDown(d, b, loans, usage, scratch)
 			moved += n
 			if !fallback {
 				if err != nil {
-					return false, err
+					return moved, false, err
 				}
 				if cont {
 					continue
 				}
-				return false, nil
+				return moved, false, nil
 			}
 		}
 		peeked, readErr := r.read(up, b, scratch)
 		if peeked < 0 || peeked > len(b) {
 			r.workers.giveBack(r, loans)
-			return false, io.ErrShortBuffer
+			return moved, false, io.ErrShortBuffer
 		}
 		if peeked > 0 {
 			n, err := r.write(up, b[:peeked], scratch)
 			if n < 0 || n > peeked {
 				r.workers.giveBack(r, loans)
-				return false, io.ErrShortWrite
+				return moved, false, io.ErrShortWrite
 			}
 			if consumeErr := r.discard(up, b[:n], scratch); consumeErr != nil {
 				r.workers.giveBack(r, loans)
-				return false, consumeErr
+				return moved, false, consumeErr
 			}
 			r.workers.giveBack(r, loans)
 			if n > 0 {
@@ -523,13 +571,13 @@ func (r *readyRelay) direction(d *relayDirection, up bool, scratch *relayScratch
 			}
 			if errors.Is(err, platform.ErrWouldBlock) {
 				d.blocked = true
-				return false, nil
+				return moved, false, nil
 			}
 			if err != nil {
-				return false, err
+				return moved, false, err
 			}
 			if n == 0 {
-				return false, io.ErrNoProgress
+				return moved, false, io.ErrNoProgress
 			}
 			// Re-peek even after a short successful write. EOF is propagated
 			// only once every byte before it has actually been consumed.
@@ -537,17 +585,17 @@ func (r *readyRelay) direction(d *relayDirection, up bool, scratch *relayScratch
 		}
 		r.workers.giveBack(r, loans)
 		if errors.Is(readErr, platform.ErrWouldBlock) {
-			return false, nil
+			return moved, false, nil
 		}
 		if errors.Is(readErr, io.EOF) {
-			return false, r.finishReadEOF(d, up)
+			return moved, false, r.finishReadEOF(d, up)
 		}
 		if readErr != nil {
-			return false, readErr
+			return moved, false, readErr
 		}
-		return false, io.ErrNoProgress
+		return moved, false, io.ErrNoProgress
 	}
-	return true, nil
+	return moved, true, nil
 }
 
 func (r *readyRelay) step(scratch *relayScratch) {
@@ -570,7 +618,7 @@ func (r *readyRelay) step(scratch *relayScratch) {
 		r.close(false)
 		return
 	}
-	if err := r.watch.Arm(!r.waitBuffer && !r.down.finished && !r.down.blocked && !down, r.up.blocked && !up); err != nil {
+	if err := r.watch.Arm(!r.waitBuffer && !r.down.finished && !r.down.blocked && !r.down.paused && !down, r.up.blocked && !up); err != nil {
 		r.close(true)
 		return
 	}

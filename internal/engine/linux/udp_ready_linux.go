@@ -23,6 +23,29 @@ func (s *udpSocket) Watch(wake func()) (platform.Readiness, error) {
 	return w, nil
 }
 
+var _ platform.ReceiveSizer = (*udpSocket)(nil)
+
+// SetReceiveBuffer sets how much may wait unread; 0 is the system's own size.
+// Past net.core.rmem_max that takes CAP_NET_ADMIN, as the lines' marks do.
+func (s *udpSocket) SetReceiveBuffer(bytes int) error {
+	var err error
+	control := s.raw.Control(func(fd uintptr) {
+		if s.defaultReceive == 0 {
+			var size int
+			if size, err = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF); err != nil {
+				return
+			}
+			// Linux doubles what it is asked for and reports the double.
+			s.defaultReceive = size / 2
+		}
+		if bytes == 0 {
+			bytes = s.defaultReceive
+		}
+		err = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, bytes)
+	})
+	return errors.Join(control, err)
+}
+
 func (s *udpSocket) TryReadFrom(b []byte) (int, netip.AddrPort, error) {
 	var n, flags int
 	var from unix.Sockaddr

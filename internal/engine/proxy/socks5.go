@@ -440,6 +440,14 @@ func (c *socks5UDPConn) WaitReadable(ctx context.Context) error {
 	return c.udp.WaitReadable(ctx)
 }
 
+// SetReceiveBuffer implements platform.ReceiveSizer on the socket to the proxy.
+func (c *socks5UDPConn) SetReceiveBuffer(bytes int) error {
+	if socket, ok := c.udp.(platform.ReceiveSizer); ok {
+		return socket.SetReceiveBuffer(bytes)
+	}
+	return nil
+}
+
 func (c *socks5UDPConn) ReadFrom(b []byte) (int, netip.AddrPort, error) {
 	if c.closed.Load() {
 		return 0, netip.AddrPort{}, net.ErrClosed

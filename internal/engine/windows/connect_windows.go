@@ -39,9 +39,9 @@ var tcpConnectedOptions = [...]struct {
 // dial creates one outbound TCP socket natively, with one handle owned from
 // birth: the line's interface and port-reuse options, a bind to the line's
 // source, registration on this completion port, then ConnectEx and
-// SO_UPDATE_CONNECT_CONTEXT (SYSTEM-DESIGN 5.1).
+// SO_UPDATE_CONNECT_CONTEXT (SYSTEM-DESIGN 5.1). receive is prepareTCP's.
 // https://learn.microsoft.com/windows/win32/api/mswsock/nc-mswsock-lpfn_connectex
-func (p *readiness) dial(ctx context.Context, a Adapter, source netip.Addr, remote netip.AddrPort) (*readySocket, error) {
+func (p *readiness) dial(ctx context.Context, a Adapter, source netip.Addr, remote netip.AddrPort, receive int) (*readySocket, error) {
 	v6 := remote.Addr().Is6()
 	network := "tcp4"
 	if v6 {
@@ -60,7 +60,7 @@ func (p *readiness) dial(ctx context.Context, a Adapter, source netip.Addr, remo
 	if err != nil {
 		return nil, fail(err)
 	}
-	connectEx, err := prepareTCP(socket, a, local, v6)
+	connectEx, err := prepareTCP(socket, a, local, v6, receive)
 	if err != nil {
 		return nil, fail(closeFailed(socket, "TCP native setup failure close", err))
 	}
@@ -91,10 +91,17 @@ func (p *readiness) dial(ctx context.Context, a Adapter, source netip.Addr, remo
 
 // prepareTCP applies the socket options of the old Go dial path in its order,
 // binds to the line's source and looks up ConnectEx for this socket's provider.
-func prepareTCP(socket winhandle.Owner, a Adapter, local netip.AddrPort, v6 bool) (uintptr, error) {
+// receive is a fixed receive buffer, 0 for Windows' own sizing. Only one set
+// before connecting keeps the first window small.
+func prepareTCP(socket winhandle.Owner, a Adapter, local netip.AddrPort, v6 bool, receive int) (uintptr, error) {
 	h := socket.Handle("TCP native socket setup")
 	if err := setFamilyDefaults(h, v6, false); err != nil {
 		return 0, err
+	}
+	if receive != 0 {
+		if err := setReceiveBuffer(h, receive); err != nil {
+			return 0, err
+		}
 	}
 	if err := setLineInterface(h, a, v6); err != nil {
 		return 0, err

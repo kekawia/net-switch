@@ -281,7 +281,16 @@ type FlowIdentity struct {
 	Owner       Owner
 	Source      netip.AddrPort
 	Destination netip.AddrPort
+	// ReceiveBuffer is the receive buffer a TCP socket connects with, 0 for
+	// the system's own. Only a small one set before connecting keeps a limited
+	// app's new connections from taking in a burst (limit.Allowance.Window).
+	ReceiveBuffer int
 }
+
+// ReceiveSizer is an optional extension of TCPConn and UDPConn. A TCP socket
+// can only grow: what its sender was promised stays promised. For a UDP socket
+// 0 is the system's own size. Only the socket's reader may call it.
+type ReceiveSizer interface{ SetReceiveBuffer(bytes int) error }
 
 // FlowDialer is an optional LineDialer extension that is told which flow a
 // socket is for. Dialers without it get the plain calls.

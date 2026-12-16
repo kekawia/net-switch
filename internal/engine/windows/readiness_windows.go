@@ -679,6 +679,14 @@ func (c *readySocket) SetLinger(seconds int) error {
 	}
 	return windows.SetsockoptLinger(c.handle.Handle("TCP linger"), windows.SOL_SOCKET, windows.SO_LINGER, &linger)
 }
+func (c *readySocket) SetReceiveBuffer(bytes int) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return net.ErrClosed
+	}
+	return setReceiveBuffer(c.handle.Handle("TCP receive buffer"), bytes)
+}
 func (c *readySocket) shutdown(how int) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -706,3 +714,4 @@ func (c *readySocket) Close() error {
 }
 
 var _ platform.ReadyTCP = (*readySocket)(nil)
+var _ platform.ReceiveSizer = (*readySocket)(nil)

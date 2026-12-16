@@ -30,14 +30,28 @@ type Config struct {
 	// BlockedApps are apps cut off from the internet, keyed like AppLines:
 	// every new connection of theirs is refused, whatever its line or place.
 	// Left out when empty, so policies without any hash as before.
-	BlockedApps []string          `json:"blockedApps,omitempty"`
-	Combine     bool              `json:"combine"`
-	AutoBalance bool              `json:"autoBalance,omitempty"`
-	Shares      map[string]uint64 `json:"shares"`
-	Lanes       map[string]string `json:"lanes"`
-	Blocked     []string          `json:"blocked"`
-	IPv6        bool              `json:"ipv6"`
+	BlockedApps []string `json:"blockedApps,omitempty"`
+	// AppLimits are apps held to a speed, keyed like AppLines. Left out when
+	// empty, as BlockedApps is.
+	AppLimits   map[string]AppLimit `json:"appLimits,omitempty"`
+	Combine     bool                `json:"combine"`
+	AutoBalance bool                `json:"autoBalance,omitempty"`
+	Shares      map[string]uint64   `json:"shares"`
+	Lanes       map[string]string   `json:"lanes"`
+	Blocked     []string            `json:"blocked"`
+	IPv6        bool                `json:"ipv6"`
 }
+
+// AppLimit is one app's highest download and upload speed, in bytes per
+// second, over all its connections and lines together; 0 is no limit.
+type AppLimit struct {
+	Down int64 `json:"down,omitempty"`
+	Up   int64 `json:"up,omitempty"`
+}
+
+// MinAppLimit is the lowest limit: under it an app's connections time out.
+const MinAppLimit = 10 << 10
+
 type Revision struct {
 	N      uint64 `json:"n"`
 	Hash   string `json:"hash"`
@@ -133,6 +147,11 @@ func Compile(r Revision) (*Policy, error) {
 		}
 		p.blockedApps[app] = true
 	}
+	for app, l := range c.AppLimits {
+		if app == "" || len(app) > 512 || l == (AppLimit{}) || l.Down != 0 && l.Down < MinAppLimit || l.Up != 0 && l.Up < MinAppLimit {
+			return nil, errors.New("invalid app limit")
+		}
+	}
 	var err error
 	if p.places, p.named, err = compilePlaces(c.Places, ids); err != nil {
 		return nil, err
@@ -162,6 +181,9 @@ func Compile(r Revision) (*Policy, error) {
 	}
 	return p, nil
 }
+
+// AppLimits returns the limited apps. The caller must not change it.
+func (p *Policy) AppLimits() map[string]AppLimit { return p.config.AppLimits }
 
 // ShareTarget is one open combining candidate resolved through Lanes.
 type ShareTarget struct {

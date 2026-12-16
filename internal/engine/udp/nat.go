@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kekawia/net-switch/internal/engine/flowapi"
+	"github.com/kekawia/net-switch/internal/engine/limit"
 	"github.com/kekawia/net-switch/internal/engine/packet"
 	"github.com/kekawia/net-switch/internal/engine/platform"
 	"github.com/kekawia/net-switch/internal/engine/proxy"
@@ -38,6 +39,7 @@ type datagram struct {
 	df                bool
 	bytes             int
 	provenance        any
+	arrived           time.Time // only under a limit
 }
 type session struct {
 	workers         sync.WaitGroup
@@ -62,6 +64,8 @@ type session struct {
 	done            chan struct{}
 	cancel          context.CancelFunc
 	ready           atomic.Pointer[readySession]
+	up, down        limit.Turn // sender's and reader's
+	holds           int        // reader only: the receive buffer set for a limit
 }
 type shard struct {
 	sync.Mutex
@@ -277,7 +281,11 @@ func (n *NAT) receiveWithProvenance(source, destination netip.AddrPort, ownedByt
 		return
 	}
 	payload, raw, df := copyPacket()
-	s.queue = append(s.queue, datagram{destination: destination, payload: payload, original: raw, df: df, bytes: bytes, provenance: provenance})
+	d := datagram{destination: destination, payload: payload, original: raw, df: df, bytes: bytes, provenance: provenance}
+	if flowapi.LimitOf(s.ticket) != nil {
+		d.arrived = n.now()
+	}
+	s.queue = append(s.queue, d)
 	s.bytes += bytes
 	for old := n.PeakQueuePackets.Load(); uint64(len(s.queue)) > old && !n.PeakQueuePackets.CompareAndSwap(old, uint64(len(s.queue))); old = n.PeakQueuePackets.Load() {
 	}
@@ -525,18 +533,10 @@ func (s *session) run() {
 		case <-s.wake:
 		}
 		for {
-			s.mu.Lock()
-			if s.closed || len(s.queue) == 0 {
-				s.mu.Unlock()
+			d, sessionOwner, fresh := s.next(nil)
+			if d == nil {
 				break
 			}
-			d := s.queue[0]
-			s.queue[0] = datagram{}
-			s.queue = s.queue[1:]
-			s.bytes -= d.bytes
-			fresh := n.now().Sub(s.validated) < IdentityMaxAge
-			sessionOwner := s.owner
-			s.mu.Unlock()
 			if validator, ok := n.owners.(platform.ProvenanceDatagramValidator); ok {
 				switch validator.ValidateUDPDatagram(sessionOwner, d.provenance) {
 				case platform.DatagramDrop:
@@ -554,6 +554,10 @@ func (s *session) run() {
 			}
 			d.provenance = nil
 			if fresh {
+				if flowapi.LimitOf(s.ticket).Way(true).Wait(ctx, &s.up, len(d.payload)) != nil {
+					n.control.ReleasePending(d.bytes)
+					return
+				}
 				written, err := socket.WriteTo(d.payload, d.destination, d.df)
 				if err == nil {
 					s.ticket.Add(uint64(written), 0)
@@ -645,6 +649,8 @@ func (s *session) read(ctx context.Context) {
 	n := s.n
 	defer s.close()
 	for {
+		way := flowapi.LimitOf(s.ticket).Way(false)
+		s.holdReplies(way.Queue())
 		reply, err := s.readPacket(ctx)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
@@ -666,6 +672,10 @@ func (s *session) read(ctx context.Context) {
 				return
 			}
 			continue
+		}
+		if way.Wait(ctx, &s.down, reply.size) != nil {
+			reply.release()
+			return
 		}
 		s.mu.Lock()
 		fresh := !s.closed && n.now().Sub(s.validated) < IdentityMaxAge

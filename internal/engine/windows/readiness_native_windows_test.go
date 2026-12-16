@@ -382,7 +382,7 @@ func TestTCPReadinessUnexpectedCancelIsFatal(t *testing.T) {
 				}
 				panic(failure)
 			}()
-			p.dial(ctx, line, loopbackSource(false), closed)
+			p.dial(ctx, line, loopbackSource(false), closed, 0)
 		}()
 		for start := time.Now(); p.pendingConn.Load() == 0; time.Sleep(time.Millisecond) {
 			if time.Since(start) > 5*time.Second {

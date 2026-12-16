@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kekawia/net-switch/internal/engine/flowapi"
+	"github.com/kekawia/net-switch/internal/engine/limit"
 	"github.com/kekawia/net-switch/internal/engine/platform"
 )
 
@@ -50,6 +51,7 @@ type Controller struct {
 	ReadBytes                         atomic.Int64
 	Limit                             int64
 	ReplyLimit                        int64
+	AppLimit                          *limit.App // every ticket's
 }
 
 func (c *Controller) Begin(_ string, _ platform.Tuple) (flowapi.Ticket, error) {
@@ -102,6 +104,7 @@ func (t *Ticket) Resolve(platform.Owner) (flowapi.Decision, error) {
 	t.c.Resolved.Add(1)
 	return flowapi.Decision{Line: t.c.Line, Lane: t.c.Line, Revision: 1}, nil
 }
+func (t *Ticket) Limit() *limit.App          { return t.c.AppLimit }
 func (*Ticket) Buffers() (int, int)          { return 64 << 10, 64 << 10 }
 func (*Ticket) Established(netip.Addr)       {}
 func (t *Ticket) Add(up, down uint64)        { t.c.Up.Add(up); t.c.Down.Add(down) }

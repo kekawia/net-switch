@@ -180,6 +180,8 @@ type udpSocket struct {
 	// route now; route counts how its route errors were settled.
 	routeLost func() bool
 	route     *routeCounters
+	// defaultReceive is the system's receive buffer, read before the first change.
+	defaultReceive int
 }
 
 // routeCounters count UDP sends that failed again with a route error after
