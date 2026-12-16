@@ -5,9 +5,9 @@ package winengine
 import (
 	"context"
 	"net"
-	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -45,30 +45,29 @@ func TestTCPReceiveBufferHoldsTheFarEndBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer peer.Close()
-	// Without a send buffer, a write returns only what the reader took in.
-	if err := peer.SetWriteBuffer(0); err != nil {
-		t.Fatal(err)
+	go peer.Write(make([]byte, 8<<20)) // ends when the test closes it
+	// held is what arrived and nobody read.
+	held := func() uint32 {
+		t.Helper()
+		const FIONREAD = 0x4004667f
+		var n, returned uint32
+		if err := windows.WSAIoctl(c.handle.Handle("TCP bytes held"), FIONREAD, nil, 0, (*byte)(unsafe.Pointer(&n)), 4, &returned, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
-	var accepted atomic.Int64
-	go func() {
-		for block := make([]byte, 4<<10); ; {
-			n, err := peer.Write(block)
-			accepted.Add(int64(n))
-			if err != nil {
-				return
+	fill := func(atLeast uint32) uint32 {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); held() < atLeast; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("it holds only %d bytes, want %d", held(), atLeast)
 			}
 		}
-	}()
-	settled := func() int64 {
-		for {
-			before := accepted.Load()
-			time.Sleep(300 * time.Millisecond)
-			if accepted.Load() == before {
-				return before
-			}
-		}
+		time.Sleep(300 * time.Millisecond)
+		return held()
 	}
-	if got := settled(); got == 0 || got > 64<<10 {
+	// Windows' own size would hold 64 KB here.
+	if got := fill(1); got > 32<<10 {
 		t.Errorf("a connection dialed with 16 KB took in %d bytes nobody read", got)
 	}
 	if err := c.SetReceiveBuffer(1 << 20); err != nil {
@@ -78,9 +77,7 @@ func TestTCPReceiveBufferHoldsTheFarEndBack(t *testing.T) {
 	if _, err := c.TryRead(make([]byte, 16<<10)); err != nil {
 		t.Fatal(err)
 	}
-	if got := settled(); got < 512<<10 {
-		t.Errorf("after growing to 1 MB it holds only %d bytes", got)
-	}
+	fill(512 << 10)
 	c.Close()
 	if err := c.SetReceiveBuffer(1 << 20); err == nil {
 		t.Error("a closed socket took a size")
