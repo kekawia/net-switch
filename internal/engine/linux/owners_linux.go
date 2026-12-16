@@ -96,7 +96,7 @@ type Owners struct {
 
 	udpIdentityExpiredGeneration            atomic.Uint64
 	udpGenerationQueryAfterIdentityDeadline atomic.Uint64
-	udpLateIdentityDiscarded                atomic.Uint64
+	udpLateIdentities                       atomic.Uint64
 	udpDumpGaps, udpDumpGapsRecovered       atomic.Uint64
 	// Fault callbacks are assigned only by the acceptance build.
 	fault        func(context.Context) error
@@ -111,7 +111,7 @@ type lookupStats struct {
 	ExactRepliesAfterDeadline               uint64
 	UDPIdentityExpiredGeneration            uint64
 	UDPGenerationQueryAfterIdentityDeadline uint64
-	UDPLateIdentityDiscarded                uint64
+	UDPLateIdentities                       uint64 // apps known just after the identity deadline, and kept
 	// Sessions a reconcile dump found no socket for, and how many of those a
 	// confirming dump then listed (a live socket the first dump skipped).
 	UDPDumpGaps, UDPDumpGapsRecovered uint64
@@ -168,7 +168,7 @@ func (o *Owners) Stats() any {
 	s.ExpiredBeforeHolderScan = o.expiredBeforeHolderScan.Load()
 	s.UDPIdentityExpiredGeneration = o.udpIdentityExpiredGeneration.Load()
 	s.UDPGenerationQueryAfterIdentityDeadline = o.udpGenerationQueryAfterIdentityDeadline.Load()
-	s.UDPLateIdentityDiscarded = o.udpLateIdentityDiscarded.Load()
+	s.UDPLateIdentities = o.udpLateIdentities.Load()
 	s.UDPDumpGaps, s.UDPDumpGapsRecovered = o.udpDumpGaps.Load(), o.udpDumpGapsRecovered.Load()
 	if size, err := descriptorTableSize(); err == nil {
 		s.FDTableSize = size
@@ -478,25 +478,15 @@ func (o *Owners) udpOwner(ctx context.Context, tuple platform.Tuple) (owner plat
 		if o.afterUDPOwnerResolution != nil {
 			o.afterUDPOwnerResolution(identity, owner)
 		}
-		// Clear a previous setup's unknown marker before the final identity
-		// deadline check, so waiting for this shard cannot accept late identity.
-		if owner.AppID != "" && cookie != 0 {
-			o.recordUDPUnknown(tuple.Source, cookie, false)
-		}
 		stopped := lookupContextError(identity)
-		discarded := stopped != nil && owner.AppID != ""
-		if stopped != nil && owner.Generation != "" {
-			owner = platform.Owner{Generation: owner.Generation}
-			if !errors.Is(err, stopped) && !errors.Is(err, platform.ErrAmbiguous) {
-				err = fmt.Errorf("UDP identity context: %w", stopped)
-			}
+		if stopped != nil && owner.Generation != "" && owner.AppID == "" && !errors.Is(err, stopped) && !errors.Is(err, platform.ErrAmbiguous) {
+			err = fmt.Errorf("UDP identity context: %w", stopped)
 		}
-		// Holder hints are not the admission result: the final deadline check
-		// can discard a known identity after holders cached it. Record unknown
-		// per source so reconciliation keeps that decision, without invalidating
-		// known sessions using another local address of the same wildcard socket.
-		if owner.Generation != "" && owner.AppID == "" && cookie != 0 {
-			o.recordUDPUnknown(tuple.Source, cookie, true)
+		// Record the decision per source, so reconciliation keeps an unknown
+		// admission without invalidating known sessions that use another local
+		// address of the same wildcard socket.
+		if owner.Generation != "" && cookie != 0 {
+			o.recordUDPUnknown(tuple.Source, cookie, owner.AppID == "")
 		}
 		// A queued reply may outlive its deadline. Check the outer context
 		// after recording the outcome too; only identity expiry allows recovery.
@@ -505,15 +495,19 @@ func (o *Owners) udpOwner(ctx context.Context, tuple platform.Tuple) (owner plat
 			err = fmt.Errorf("UDP setup context: %w", errors.Join(outerStopped, err))
 			return
 		}
-		if errors.Is(stopped, context.DeadlineExceeded) && owner.Generation != "" {
-			o.udpIdentityExpiredGeneration.Add(1)
-			deadline, _ := identity.Deadline()
-			if !queryStarted.IsZero() && !queryStarted.Before(deadline) {
-				o.udpGenerationQueryAfterIdentityDeadline.Add(1)
-			}
-			if discarded {
-				o.udpLateIdentityDiscarded.Add(1)
-			}
+		if !errors.Is(stopped, context.DeadlineExceeded) || owner.Generation == "" {
+			return
+		}
+		if owner.AppID != "" {
+			// The holder was found in time, and only this last step is late.
+			// Dropping it would keep the session on the wrong line until it closes.
+			o.udpLateIdentities.Add(1)
+			return
+		}
+		o.udpIdentityExpiredGeneration.Add(1)
+		deadline, _ := identity.Deadline()
+		if !queryStarted.IsZero() && !queryStarted.Before(deadline) {
+			o.udpGenerationQueryAfterIdentityDeadline.Add(1)
 		}
 	}()
 	if o.afterUDPIdentityContext != nil {
@@ -994,6 +988,7 @@ func (o *Owners) holders(ctx context.Context, r socketRow) (owner platform.Owner
 	// seen along the way. The index is only a hint; accept rechecks the live fd
 	// and PID start time on every use. Regular files never enter the index.
 	var heavy []uint32
+	passes := map[uint32]*descriptorPass{}
 	scan := func(pid uint32, complete bool) (scanErr error) {
 		if err := checkHints(); err != nil {
 			return err
@@ -1094,7 +1089,6 @@ func (o *Owners) holders(ctx context.Context, r socketRow) (owner platform.Owner
 		}
 		current.start = start
 		window := current
-		current.next += 64
 		o.windows[pid] = current
 		o.mu.Unlock()
 		// Shared descriptor jobs now serialize identical work. A caller's
@@ -1109,17 +1103,10 @@ func (o *Owners) holders(ctx context.Context, r socketRow) (owner platform.Owner
 			}
 		}()
 		defer closeDirectory()
-		position := window.next
 		lastPosition = window.high
-		if position > 0 {
-			if _, err := f.Seek(position, 0); err != nil {
-				return scanFailure(err)
-			}
-		}
 		maxFD := window.high
 		maxSeen := window.extent
 		advancing := false
-		whole := false
 		matched := false
 		var inspectionErr error
 		visit := func(fd []byte) bool {
@@ -1337,11 +1324,7 @@ func (o *Owners) holders(ctx context.Context, r socketRow) (owner platform.Owner
 					advancing = true
 					_, readErr := visitFDs(128)
 					advancing = false
-					whole = errors.Is(readErr, io.EOF) && !expired()
-					if whole {
-						return nil
-					}
-					if matched {
+					if matched || errors.Is(readErr, io.EOF) {
 						return nil
 					}
 				}
@@ -1401,31 +1384,52 @@ func (o *Owners) holders(ctx context.Context, r socketRow) (owner platform.Owner
 				}
 			}
 		}
+		if expired() {
+			return nil
+		}
+		pass := passes[pid]
+		if pass == nil || pass.directory != metadata.Ino {
+			pass = newDescriptorPass(metadata.Ino)
+			passes[pid] = pass
+		}
+		o.mu.Lock()
+		current = o.windows[pid]
+		position, unread := pass.next(current.next)
+		if unread && position == current.next && current.directory == metadata.Ino {
+			current.next += descriptorWindow
+			o.windows[pid] = current
+		}
+		o.mu.Unlock()
+		if !unread {
+			return nil
+		}
 		if _, err := f.Seek(position, 0); err != nil {
 			return nil
 		}
-		for !expired() {
-			names, readErr := visitFDs(64)
-			whole = position == 0 && errors.Is(readErr, io.EOF) && !expired()
-			if matched {
-				return nil
+		_, readErr := visitFDs(descriptorWindow)
+		if matched {
+			return nil
+		}
+		if errors.Is(readErr, io.EOF) {
+			pass.end = position
+			o.mu.Lock()
+			if current := o.windows[pid]; current.directory == metadata.Ino && current.next > position {
+				current.next = 0
+				o.windows[pid] = current
 			}
-			if readErr != nil || names < 64 {
-				if !complete && position > 0 {
-					heavy = append(heavy, pid)
-				}
-				o.mu.Lock()
-				if current := o.windows[pid]; current.directory == metadata.Ino {
-					current.next = 0
-					o.windows[pid] = current
-				}
-				o.mu.Unlock()
-				break
+			o.mu.Unlock()
+		} else if readErr != nil {
+			// The process ended or its descriptors were replaced: look once more.
+			if !complete {
+				heavy = append(heavy, pid)
 			}
-			// A large unrelated process must not consume the rest of this
-			// lookup's budget. Resume its next window after visiting its peers.
+			return nil
+		}
+		pass.read[position] = true
+		// A large unrelated process must not consume the rest of this
+		// lookup's budget. Resume its next window after visiting its peers.
+		if pass.unfinished() {
 			heavy = append(heavy, pid)
-			break
 		}
 		return nil
 	}

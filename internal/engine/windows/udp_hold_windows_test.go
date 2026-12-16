@@ -72,9 +72,10 @@ func TestUDPGenerationHoldSharesOneSlowRead(t *testing.T) {
 				}
 				return udpHoldTable(keys, 123, 1000), nil
 			}
-			o.identify = func(uint32) (platform.Owner, error) {
-				t.Error("expired identity must not run after the slow snapshot")
-				return platform.Owner{}, nil
+			// The app a slow read finds is kept, so its session opens on the
+			// app's own line (spec 5.6).
+			o.identify = func(pid uint32) (platform.Owner, error) {
+				return platform.Owner{PID: pid, AppID: "app"}, nil
 			}
 			var workers sync.WaitGroup
 			for i, key := range keys {
@@ -82,18 +83,18 @@ func TestUDPGenerationHoldSharesOneSlowRead(t *testing.T) {
 					start := winclock.Now()
 					owner, err := o.UDP(t.Context(), key)
 					took := winclock.Since(start)
-					want := platform.Owner{Generation: (socketOwner{123, 1000 + uint64(i)}).generation()}
-					if owner != want || !errors.Is(err, context.DeadlineExceeded) || took < ownerLookupBound || took >= ownerOverloadHold {
+					want := platform.Owner{PID: 123, AppID: "app", Generation: (socketOwner{123, 1000 + uint64(i)}).generation()}
+					if owner != want || err != nil || took < ownerLookupBound || took >= ownerOverloadHold {
 						t.Errorf("held source %s: %+v %v after %v; want %+v", key, owner, err, took, want)
 					}
 				})
 			}
 			workers.Wait()
 			stats := o.Stats()
-			if reads.Load() != 1 || stats.UDPRefreshes != 1 || stats.UDPHolds != count || stats.UDPHeldGenerations != count || stats.UDPIdentityExpiredGeneration != count || stats.UDPGenerationRefusals != 0 || stats.UDPReadMaxUS < uint64(ownerLookupBound.Microseconds()) {
-				t.Fatalf("slow read was duplicated or generations lost: %+v; reads=%d", stats, reads.Load())
+			if reads.Load() != 1 || stats.UDPRefreshes != 1 || stats.UDPHolds != count || stats.UDPHeldGenerations != count || stats.UDPLateIdentities != count || stats.UDPIdentityExpiredGeneration != 0 || stats.UDPGenerationRefusals != 0 || stats.UDPReadMaxUS < uint64(ownerLookupBound.Microseconds()) {
+				t.Fatalf("slow read was duplicated or owners lost: %+v; reads=%d", stats, reads.Load())
 			}
-			t.Logf("one shared native read; holds=%d generations=%d unknown=%d refusals=%d", stats.UDPHolds, stats.UDPHeldGenerations, stats.UDPIdentityExpiredGeneration, stats.UDPGenerationRefusals)
+			t.Logf("one shared native read; holds=%d generations=%d late=%d unknown=%d refusals=%d", stats.UDPHolds, stats.UDPHeldGenerations, stats.UDPLateIdentities, stats.UDPIdentityExpiredGeneration, stats.UDPGenerationRefusals)
 		})
 	}
 }
@@ -125,32 +126,44 @@ func TestUDPGenerationHoldTimeoutRecordsReason(t *testing.T) {
 	t.Logf("generation refusal: reason=%s stage=%s durationUS=%d", f.Error, f.Stage, f.DurationUS)
 }
 
-func TestUDPGenerationIdentityOnlyExpiry(t *testing.T) {
-	for _, late := range []bool{false, true} {
-		o := NewOwners()
-		key := netip.MustParseAddrPort("192.0.2.1:40000")
-		o.readUDP = func(context.Context, uint32, *[]uint64) ([]byte, error) {
-			return udpHoldTable([]netip.AddrPort{key}, 123, 1000), nil
-		}
-		known := platform.Owner{PID: 123, StartTime: 99, AppID: "app", Path: "app.exe"}
-		o.identify = func(uint32) (platform.Owner, error) {
-			if late {
-				winclock.System.Wait(t.Context(), ownerLookupBound+time.Millisecond)
+// The table row names the app's process, so the app is known even when naming
+// it crosses 50 ms (nightly run 49597132275: 51.3 ms, and the session stayed on
+// the main line until it closed). Past the hold, the session is still admitted
+// with its generation, as an unknown owner.
+func TestUDPKeepsTheAppFoundWithinTheHold(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		wait          time.Duration
+		late, expired uint64
+	}{
+		{"on time", 0, 0, 0},
+		{"late", ownerLookupBound + time.Millisecond, 1, 0},
+		{"past the hold", ownerOverloadHold + time.Millisecond, 0, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			o := NewOwners()
+			key := netip.MustParseAddrPort("192.0.2.1:40000")
+			o.readUDP = func(context.Context, uint32, *[]uint64) ([]byte, error) {
+				return udpHoldTable([]netip.AddrPort{key}, 123, 1000), nil
 			}
-			return known, nil
-		}
-		owner, err := o.UDP(t.Context(), key)
-		known.Generation = (socketOwner{123, 1000}).generation()
-		if late {
-			if owner != (platform.Owner{Generation: known.Generation}) || !errors.Is(err, context.DeadlineExceeded) || o.Stats().UDPIdentityExpiredGeneration != 1 {
-				t.Fatalf("late identity was accepted or lost its generation: %+v %v", owner, err)
+			want := platform.Owner{PID: 123, StartTime: 99, AppID: "app", Path: "app.exe"}
+			o.identify = func(uint32) (platform.Owner, error) {
+				winclock.System.Wait(t.Context(), test.wait)
+				return platform.Owner{PID: 123, StartTime: 99, AppID: "app", Path: "app.exe"}, nil
 			}
-		} else if err != nil || owner != known {
-			t.Fatalf("fast identity changed: %+v %v", owner, err)
-		}
-		if o.Stats().UDPGenerationRefusals != 0 {
-			t.Fatal("identity-only expiry was counted as a generation refusal")
-		}
+			var wantErr error
+			if test.expired != 0 {
+				want, wantErr = platform.Owner{}, context.DeadlineExceeded
+			}
+			want.Generation = (socketOwner{123, 1000}).generation()
+			owner, err := o.UDP(t.Context(), key)
+			if owner != want || !errors.Is(err, wantErr) {
+				t.Fatalf("owner: %+v %v, want %+v %v", owner, err, want, wantErr)
+			}
+			if stats := o.Stats(); stats.UDPLateIdentities != test.late || stats.UDPIdentityExpiredGeneration != test.expired || stats.UDPGenerationRefusals != 0 {
+				t.Fatalf("late %d, unknown %d, refused %d", stats.UDPLateIdentities, stats.UDPIdentityExpiredGeneration, stats.UDPGenerationRefusals)
+			}
+		})
 	}
 }
 
@@ -193,6 +206,8 @@ func TestUDPGenerationCancellationDoesNotPoisonSharedRead(t *testing.T) {
 		}
 		return udpHoldTable([]netip.AddrPort{key}, 123, 1000), nil
 	}
+	known := platform.Owner{PID: 123, AppID: "app"}
+	o.identify = func(uint32) (platform.Owner, error) { return known, nil }
 	var workers sync.WaitGroup
 	for _, canceled := range []bool{false, true} {
 		workers.Go(func() {
@@ -205,13 +220,13 @@ func TestUDPGenerationCancellationDoesNotPoisonSharedRead(t *testing.T) {
 				if owner != (platform.Owner{}) || !errors.Is(err, context.Canceled) {
 					t.Errorf("canceled waiter: %+v %v", owner, err)
 				}
-			} else if owner.Generation != (socketOwner{123, 1000}).generation() || !errors.Is(err, context.DeadlineExceeded) {
+			} else if err != nil || owner.AppID != known.AppID || owner.Generation != (socketOwner{123, 1000}).generation() {
 				t.Errorf("peer lost shared read: %+v %v", owner, err)
 			}
 		})
 	}
 	workers.Wait()
-	if stats := o.Stats(); stats.UDPRefreshes != 1 || stats.UDPGenerationRefusals != 1 || stats.UDPIdentityExpiredGeneration != 1 {
+	if stats := o.Stats(); stats.UDPRefreshes != 1 || stats.UDPGenerationRefusals != 1 || stats.UDPLateIdentities != 1 || stats.UDPIdentityExpiredGeneration != 0 {
 		t.Fatalf("shared cancellation attribution: %+v", stats)
 	}
 }

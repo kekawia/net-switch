@@ -42,6 +42,7 @@ test('native adapters match the PowerShell scan field by field', needsHelper, as
   }
   assert.deepEqual(native.adapters.map((a) => a.alias).sort(), shell.map((a) => a.alias).sort(),
     `Visible adapter list differs. Native: ${JSON.stringify(native.adapters)}; PowerShell: ${JSON.stringify(shell)}`);
+  const isWireless = (adapter) => /802\.11|Wireless LAN/i.test(adapter.mediaType);
   for (const adapter of shell) {
     const actual = native.adapters.find((a) => a.index === adapter.index);
     assert.ok(actual, adapter.alias);
@@ -50,7 +51,7 @@ test('native adapters match the PowerShell scan field by field', needsHelper, as
       // Link negotiation can change between the two reads. Windows providers
       // also order multiple addresses differently; the chosen ipv4 must be a
       // member of the same set, not necessarily the same first item.
-      if (field === 'linkSpeed' && /802\.11|Wireless LAN/i.test(adapter.mediaType)) {
+      if (field === 'linkSpeed' && isWireless(adapter)) {
         assert.match(actual[field], /^\d+(\.\d+)? [KMGT]?bps$/);
         if (actual[field] !== expected) t.diagnostic(`${adapter.alias}: speed changed ${actual[field]} -> ${expected}`);
       } else if (field === 'ipv4s') {
@@ -62,8 +63,13 @@ test('native adapters match the PowerShell scan field by field', needsHelper, as
       }
     }
   }
-  const sortRoutes = (routes) => routes.toSorted((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-  assert.deepEqual(sortRoutes(native.defaultRoutes), sortRoutes(await readDefaultRoutes()));
+  // Windows derives an automatic metric from the link speed, so a wireless
+  // route's metric can change between the two reads as well.
+  const wirelessAddresses = new Set(shell.filter(isWireless).flatMap((adapter) => adapter.ipv4s));
+  const comparable = (routes) => routes
+    .map((route) => (wirelessAddresses.has(route.interfaceAddress) ? { ...route, metric: typeof route.metric } : route))
+    .toSorted((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  assert.deepEqual(comparable(native.defaultRoutes), comparable(await readDefaultRoutes()));
   assert.equal(native.policy === 'absent' ? null : native.policy, await readMinimizeConnectionsPolicy());
   t.diagnostic(`${native.adapters.length} adapters, ${native.defaultRoutes.length} default routes; all stable fields matched`);
 });

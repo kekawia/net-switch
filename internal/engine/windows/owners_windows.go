@@ -151,6 +151,7 @@ type LookupHistogram struct {
 	UDPHeldGenerations           uint64          `json:"udpHeldGenerations"`
 	UDPGenerationRefusals        uint64          `json:"udpGenerationRefusals"`
 	UDPIdentityExpiredGeneration uint64          `json:"udpIdentityExpiredGeneration"`
+	UDPLateIdentities            uint64          `json:"udpLateIdentities"` // apps named between 50 ms and the hold, and kept
 	TCPParallelPeak              int             `json:"tcpParallelPeak"`   // most reads in flight for one family
 	TCPHolds                     uint64          `json:"tcpHolds"`          // lookups held past 50 ms for a fresh read
 	TCPHeldFound                 uint64          `json:"tcpHeldFound"`      // held lookups that found the owner
@@ -180,6 +181,7 @@ type Owners struct {
 	udpReadHist, udpRefreshHist, udpWaitHist                                          [len(lookupBounds)]atomic.Uint64
 	udpReadMaxUS, udpPeakRows                                                         atomic.Uint64
 	udpHolds, udpHeldGenerations, udpGenerationRefusals, udpIdentityExpiredGeneration atomic.Uint64
+	udpLateIdentities                                                                 atomic.Uint64
 	hist                                                                              [len(lookupBounds)]atomic.Uint64
 	snapshotHist, processHist                                                         [len(lookupBounds)]atomic.Uint64
 	refreshHist                                                                       [len(lookupBounds)]atomic.Uint64
@@ -264,6 +266,7 @@ func (o *Owners) Stats() LookupHistogram {
 	h.UDPReadMaxUS, h.UDPPeakRows = o.udpReadMaxUS.Load(), o.udpPeakRows.Load()
 	h.UDPHolds, h.UDPHeldGenerations = o.udpHolds.Load(), o.udpHeldGenerations.Load()
 	h.UDPGenerationRefusals, h.UDPIdentityExpiredGeneration = o.udpGenerationRefusals.Load(), o.udpIdentityExpiredGeneration.Load()
+	h.UDPLateIdentities = o.udpLateIdentities.Load()
 	for family := range 2 {
 		h.UDPParallelPeak = max(h.UDPParallelPeak, o.udpReads[family].peakInFlight())
 		h.TCPParallelPeak = max(h.TCPParallelPeak, o.tcpReads[family].peakInFlight())
@@ -784,19 +787,26 @@ func (o *Owners) UDP(ctx context.Context, key netip.AddrPort) (owner platform.Ow
 	ctx, cancel := o.UDPLookupContext(ctx)
 	defer cancel()
 	defer func() {
-		// Native APIs cannot be interrupted. Never publish an overdue result,
-		// even if the timer goroutine has not run yet.
-		if stopped := ctx.Err(); stopped != nil {
+		// Native APIs cannot be interrupted. Never publish an overdue app,
+		// even if the timer goroutine has not run yet. The socket generation
+		// its row gave still admits the session, as an unknown owner.
+		stopped := ctx.Err()
+		if stopped == nil && winclock.Since(start) >= ownerOverloadHold {
+			stopped = context.DeadlineExceeded
+		}
+		if errors.Is(stopped, context.DeadlineExceeded) {
+			owner, err = platform.Owner{Generation: owner.Generation}, stopped
+		} else if stopped != nil {
 			owner, err = platform.Owner{}, stopped
-		} else if winclock.Since(start) >= ownerOverloadHold {
-			owner, err = platform.Owner{}, context.DeadlineExceeded
 		}
 		if owner.Generation == "" {
 			o.udpGenerationRefusals.Add(1)
-		} else if winclock.Since(start) >= ownerLookupBound {
-			owner = platform.Owner{Generation: owner.Generation}
-			err = context.DeadlineExceeded
+		} else if stopped != nil {
 			o.udpIdentityExpiredGeneration.Add(1)
+		} else if err == nil && winclock.Since(start) >= ownerLookupBound {
+			// The app is known, only late. As for TCP (identifyTCP), dropping it
+			// would send the whole session out the wrong line.
+			o.udpLateIdentities.Add(1)
 		}
 		o.measure(start, err)
 		kind := "udp-identity"
@@ -829,9 +839,6 @@ func (o *Owners) UDP(ctx context.Context, key netip.AddrPort) (owner platform.Ow
 		o.udpHeldGenerations.Add(1)
 	}
 	stage = "process identity"
-	if winclock.Since(start) >= ownerLookupBound {
-		return owner, context.DeadlineExceeded
-	}
 	identify := o.process
 	if o.identify != nil {
 		identify = o.identify

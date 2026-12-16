@@ -6,6 +6,15 @@ change behavior.
 
 ## [Unreleased]
 
+- **Games and calls start on the line you picked.** When the PC was busy,
+  finding out which app had opened a connection could take a moment too long.
+  Net Switch then treated it as an unknown app, so a game or call could stay
+  on the main line until it ended. It now uses the app's name when it comes a
+  little late.
+- **Linux: apps with many open files keep their line.** On systems where Net
+  Switch can't use eBPF, it could, rarely, miss the app behind a new
+  connection while looking up several at once.
+
 ## [1.1.0] - 2026-12-15
 
 To update, use **Update now** in Net Switch, or download the installer below
