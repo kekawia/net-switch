@@ -77,7 +77,7 @@ type Routes struct {
 	fwStepped       bool
 	// Used while routing starts, then only by the monitor Capture starts.
 	deliveryOpen  bool   // the engine answers the delivery check, and data goes over whole
-	deliveryDrops uint64 // the TUN's dropped packets at recheckDelivery's last look
+	deliveryDrops uint64 // the TUN's dropped packets at recheckDelivery's last answer
 	timings       *phaseTimings
 	trace         *packetTrace
 }

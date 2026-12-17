@@ -2,13 +2,14 @@ package winengine
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"syscall"
 	"time"
 	"unsafe"
 
-	"github.com/kekawia/net-switch/internal/engine/platform"
+	"github.com/kekawia/net-switch/internal/engine"
 	"github.com/kekawia/net-switch/internal/winclock"
 	"github.com/kekawia/net-switch/internal/wintun"
 	"golang.org/x/sys/windows"
@@ -30,38 +31,42 @@ const (
 // or behind a firewall that blocks fragments, they do not. Everywhere else
 // nothing changes. See internal/wintun/README.md, "Unread data holds the ring".
 //
-// It runs before capture, so no app's traffic is on the TUN yet.
+// It runs before capture, so no app's traffic is on the TUN yet. Where it gets
+// no answer, something blocks the private address, and it isn't asked again.
 func (r *Routes) CheckDelivery(ctx context.Context) {
-	r.deliveryOpen = true
-	r.checkDelivery(ctx)
+	held, err := r.checkDelivery(ctx)
+	r.deliveryOpen = err == nil && !held
 }
 
 // recheckDelivery asks again when the TUN has dropped packets since the last
-// look: what copied the data before, such as Defender's inspection, can be
-// switched off while routing is on.
+// answer: what copied the data before, such as Defender's inspection, can be
+// switched off while routing is on. While the ring is full the question gets
+// lost too, so it is repeated at each tick until there is an answer.
 func (r *Routes) recheckDelivery(ctx context.Context) {
-	if drops := r.TunStats().DroppedPackets; r.deliveryOpen && drops != r.deliveryDrops {
-		r.deliveryDrops = drops
-		r.checkDelivery(ctx)
+	drops := r.TunStats().DroppedPackets
+	if !r.deliveryOpen || drops == r.deliveryDrops {
+		return
+	}
+	if held, err := r.checkDelivery(ctx); err == nil {
+		r.deliveryOpen, r.deliveryDrops = !held, drops
 	}
 }
 
-func (r *Routes) checkDelivery(ctx context.Context) {
+func (r *Routes) checkDelivery(ctx context.Context) (held bool, err error) {
 	tun := r.statsTun.Load()
-	if tun == nil || !r.keepsUnread(ctx, tun) {
-		return
+	if held, err = r.keepsUnread(ctx, tun); held {
+		tun.SplitData(true, true)
+		ipv4, ipv6 := r.deliveryArrives(ctx, false), r.deliveryArrives(ctx, true)
+		tun.SplitData(ipv4, ipv6)
 	}
-	r.deliveryOpen = false
-	tun.SplitData(true, true)
-	ipv4, ipv6 := r.deliveryArrives(ctx, false), r.deliveryArrives(ctx, true)
-	tun.SplitData(ipv4, ipv6)
+	return held, err
 }
 
 // askDelivery has the engine's own stack send an answer over the TUN.
 func (r *Routes) askDelivery(ctx context.Context, v6 bool) (*net.TCPConn, error) {
-	index, network, address := r.healthIndex.Load(), "tcp4", platform.DeliveryCheckIPv4
+	index, network, address := r.healthIndex.Load(), "tcp4", engine.DeliveryCheckIPv4
 	if v6 {
-		network, address = "tcp6", platform.DeliveryCheckIPv6
+		network, address = "tcp6", engine.DeliveryCheckIPv6
 	}
 	dialer := net.Dialer{Timeout: deliveryTimeout, Control: func(_, _ string, c syscall.RawConn) (err error) {
 		if controlErr := c.Control(func(fd uintptr) {
@@ -88,18 +93,18 @@ func (r *Routes) askDelivery(ctx context.Context, v6 bool) (*net.TCPConn, error)
 
 // keepsUnread leaves an answer unread and reports whether Windows still has not
 // returned its ring entry after deliveryHeld.
-func (r *Routes) keepsUnread(ctx context.Context, tun *wintun.Session) bool {
+func (r *Routes) keepsUnread(ctx context.Context, tun *wintun.Session) (bool, error) {
 	conn, err := r.askDelivery(ctx, false)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer conn.Close()
 	if !within(ctx, deliveryTimeout, func() bool { return unreadBytes(conn) != 0 }) {
-		return false
+		return false, errors.New("no answer arrived")
 	}
 	before := tun.Stats().Rings
 	if before == nil {
-		return false // closing, or a recovery is replacing the rings
+		return false, errors.New("the rings are closing or being replaced")
 	}
 	returned := within(ctx, deliveryHeld, func() bool {
 		now := tun.Stats().Rings
@@ -109,7 +114,7 @@ func (r *Routes) keepsUnread(ctx context.Context, tun *wintun.Session) bool {
 		mask := now.Capacity - 1
 		return (now.ReceiveTail-now.ReceiveHead)&mask <= (now.ReceiveTail-before.ReceiveTail)&mask
 	})
-	return !returned && ctx.Err() == nil
+	return !returned && ctx.Err() == nil, ctx.Err()
 }
 
 func (r *Routes) deliveryArrives(ctx context.Context, v6 bool) bool {
@@ -119,7 +124,7 @@ func (r *Routes) deliveryArrives(ctx context.Context, v6 bool) bool {
 	}
 	defer conn.Close()
 	defer context.AfterFunc(ctx, func() { conn.Close() })()
-	_, err = io.ReadFull(conn, make([]byte, platform.DeliveryAnswer))
+	_, err = io.ReadFull(conn, make([]byte, engine.DeliveryAnswer))
 	return err == nil
 }
 

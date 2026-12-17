@@ -51,8 +51,8 @@ func TestDeliveryCheckIsAnsweredBeforeCapture(t *testing.T) {
 			t.Error("the check ran with apps' traffic already captured")
 		}
 		for source, target := range map[netip.AddrPort]netip.AddrPort{
-			netip.MustParseAddrPort("198.18.0.1:32768"):          platform.DeliveryCheckIPv4,
-			netip.MustParseAddrPort("[fdfe:dcba:9876::1]:32768"): platform.DeliveryCheckIPv6,
+			netip.MustParseAddrPort("198.18.0.1:32768"):          DeliveryCheckIPv4,
+			netip.MustParseAddrPort("[fdfe:dcba:9876::1]:32768"): DeliveryCheckIPv6,
 		} {
 			ip := map[bool]int{false: 20, true: 40}[source.Addr().Is6()]
 			tun.In <- segment(source, target, 100, 0, 0x02)
@@ -65,7 +65,7 @@ func TestDeliveryCheckIsAnsweredBeforeCapture(t *testing.T) {
 					case tcp[13]&0x12 == 0x12:
 						tun.In <- segment(source, target, 101, seq+1, 0x18, 1)
 					case len(data) != 0:
-						if answered = true; len(data) != platform.DeliveryAnswer {
+						if answered = true; len(data) != DeliveryAnswer {
 							t.Errorf("%s answered %d bytes", target, len(data))
 						}
 					}

@@ -49,19 +49,6 @@ type BatchWriter interface {
 	WriteBatch([][]byte) (int, error)
 }
 
-// DeliveryChecker finds out, before capture, how the OS takes TCP data from the
-// TUN, and adapts the TUN to it. It connects through the TUN to the two
-// addresses below, next to the TUN's own, where the engine's stack sends
-// DeliveryAnswer bytes for a byte it receives. No app's traffic is involved.
-type DeliveryChecker interface{ CheckDelivery(context.Context) }
-
-const DeliveryAnswer = 32
-
-var (
-	DeliveryCheckIPv4 = netip.MustParseAddrPort("198.18.0.2:7")
-	DeliveryCheckIPv6 = netip.MustParseAddrPort("[fdfe:dcba:9876::2]:7")
-)
-
 // ChecksumVerifier describes only packets returned by this device's reader.
 // Fragments and protocols it did not verify must return false.
 type ChecksumVerifier interface {

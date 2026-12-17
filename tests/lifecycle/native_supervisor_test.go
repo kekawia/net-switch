@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kekawia/net-switch/internal/engine"
 	"github.com/kekawia/net-switch/internal/engine/host"
-	"github.com/kekawia/net-switch/internal/engine/platform"
 	"github.com/kekawia/net-switch/internal/engine/policy"
 	"github.com/kekawia/net-switch/internal/engine/protocol"
 	"github.com/kekawia/net-switch/internal/lifecycle"
@@ -237,7 +237,7 @@ func nativeSupervisorCases(t *testing.T, ctx context.Context, fixture tunFixture
 				began := time.Now()
 				nativeMust(t, c, "start", map[string]any{"revision": rev}, nil)
 				started, split := time.Since(began), nativeSplitPackets(t, c)
-				for _, address := range []netip.AddrPort{platform.DeliveryCheckIPv4, platform.DeliveryCheckIPv6} {
+				for _, address := range []netip.AddrPort{engine.DeliveryCheckIPv4, engine.DeliveryCheckIPv6} {
 					conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", address.String())
 					if err != nil {
 						t.Fatal(address, err)
@@ -247,7 +247,7 @@ func nativeSupervisorCases(t *testing.T, ctx context.Context, fixture tunFixture
 					if _, err := conn.Write([]byte{1}); err != nil {
 						t.Fatal(address, err)
 					}
-					if _, err := io.ReadFull(conn, make([]byte, platform.DeliveryAnswer)); err != nil {
+					if _, err := io.ReadFull(conn, make([]byte, engine.DeliveryAnswer)); err != nil {
 						t.Errorf("%s: an app's data did not arrive: %v", address, err)
 					}
 				}

@@ -27,6 +27,10 @@ and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
   its address for a while, so Net Switch could take half a minute to see that
   the line was gone, and missed short drops altogether. Now it takes about two
   seconds.
+- **One slow app no longer freezes the others.** On a PC where Microsoft
+  Defender is off, one app that was slow to pick up its data could stop every
+  other connection for one to four seconds, on lines faster than about
+  30 Mbps. Now the others carry on.
 - **Long line names no longer hide app names.** A line called something like
   "Wi-Fi stick on the upstairs network" pushed the names out of the app list.
   Now the line's name is shortened instead; point at it to read it in full.

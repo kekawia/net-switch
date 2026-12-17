@@ -1,14 +1,15 @@
 package engine
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
-	"github.com/kekawia/net-switch/internal/engine/platform"
 	ns "github.com/kekawia/net-switch/internal/engine/stack"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -44,10 +45,23 @@ func (c *forwardingCheck) Close() {
 	c.accepts.Wait()
 }
 
-// startDelivery answers platform.DeliveryChecker. Any app can connect here; all
+// DeliveryChecker finds out, before capture, how the OS takes TCP data from the
+// TUN, and adapts the TUN to it. It connects through the TUN to the two
+// addresses below, next to the TUN's own, where the engine's stack sends
+// DeliveryAnswer bytes for a byte it receives. No app's traffic is involved.
+type DeliveryChecker interface{ CheckDelivery(context.Context) }
+
+const DeliveryAnswer = 32
+
+var (
+	DeliveryCheckIPv4 = netip.MustParseAddrPort("198.18.0.2:7")
+	DeliveryCheckIPv6 = netip.MustParseAddrPort("[fdfe:dcba:9876::2]:7")
+)
+
+// startDelivery answers a DeliveryChecker. Any app can connect here; all
 // it gets is one answer of zeros.
 func (c *forwardingCheck) startDelivery(s *gv.Stack) error {
-	ipv6 := tcpip.AddrFrom16(platform.DeliveryCheckIPv6.Addr().As16())
+	ipv6 := tcpip.AddrFrom16(DeliveryCheckIPv6.Addr().As16())
 	if err := s.AddProtocolAddress(ns.NIC, tcpip.ProtocolAddress{Protocol: header.IPv6ProtocolNumber, AddressWithPrefix: ipv6.WithPrefix()}, gv.AddressProperties{}); err != nil {
 		return errors.New(err.String())
 	}
@@ -56,8 +70,8 @@ func (c *forwardingCheck) startDelivery(s *gv.Stack) error {
 		address tcpip.Address
 		port    uint16
 	}{
-		{header.IPv4ProtocolNumber, tcpip.AddrFrom4(platform.DeliveryCheckIPv4.Addr().As4()), platform.DeliveryCheckIPv4.Port()},
-		{header.IPv6ProtocolNumber, ipv6, platform.DeliveryCheckIPv6.Port()},
+		{header.IPv4ProtocolNumber, tcpip.AddrFrom4(DeliveryCheckIPv4.Addr().As4()), DeliveryCheckIPv4.Port()},
+		{header.IPv6ProtocolNumber, ipv6, DeliveryCheckIPv6.Port()},
 	} {
 		listener, err := gonet.ListenTCP(s, tcpip.FullAddress{NIC: ns.NIC, Addr: at.address, Port: at.port}, at.network)
 		if err != nil {
@@ -85,7 +99,7 @@ func answerDelivery(conn net.Conn) {
 	if _, err := io.ReadFull(conn, make([]byte, 1)); err != nil {
 		return
 	}
-	if _, err := conn.Write(make([]byte, platform.DeliveryAnswer)); err != nil {
+	if _, err := conn.Write(make([]byte, DeliveryAnswer)); err != nil {
 		return
 	}
 	_, _ = io.Copy(io.Discard, conn) // until the other side has seen enough
@@ -163,7 +177,7 @@ func (e *Engine) startForwardingCheck() error {
 			}
 		}
 	}()
-	if _, ok := e.deps.Routes.(platform.DeliveryChecker); ok {
+	if _, ok := e.deps.Routes.(DeliveryChecker); ok {
 		return c.startDelivery(e.stack)
 	}
 	return nil

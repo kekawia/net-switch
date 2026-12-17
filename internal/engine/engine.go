@@ -387,7 +387,7 @@ func (e *Engine) Start(ctx context.Context, r policy.Revision) (policy.Applied, 
 			return policy.Applied{}, errors.Join(stepErr, cleanup)
 		}
 	}
-	if checker, ok := e.deps.Routes.(platform.DeliveryChecker); ok && e.health != nil {
+	if checker, ok := e.deps.Routes.(DeliveryChecker); ok && e.health != nil {
 		checker.CheckDelivery(ctx)
 	}
 	if err := e.deps.Routes.Capture(ctx); err != nil {
