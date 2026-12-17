@@ -764,7 +764,6 @@ func (e *Env) cappedFloods(names []string, sockets, rate int) (refusals, sends m
 			"--rate", strconv.Itoa(rate), "--timeout", "2000", "--times"}})
 	}
 	refusals, sends = map[string]map[int64]int{}, map[string]map[int64]int{}
-	kernelTotal := map[int64]int{}
 	var firstWhole, lastWhole int64 // the whole seconds every app sent through
 	sent, refused, answered := 0, 0, 0
 	for i, name := range names {
@@ -781,24 +780,21 @@ func (e *Env) cappedFloods(names []string, sockets, rate int) (refusals, sends m
 		refusals[name], sends[name] = map[int64]int{}, map[int64]int{}
 		e.T.Require(len(r.TimestampErrors) == 0 && len(r.KernelRefusedAt) == r.Refused && len(r.RefusedAt) == r.Refused,
 			"capped %s has one kernel timestamp per refusal (%d kernel, %d handled, %d refused, errors %v)", name, len(r.KernelRefusedAt), len(r.RefusedAt), r.Refused, r.TimestampErrors)
-		kernelSeconds := map[int64]int{}
-		var minDelay, maxDelay int64
+		// The kernel's stamps say when a refusal arrived. The app's own reader
+		// wakes a little later: twice a burst at the end of a second counted
+		// for the next one that way (1,133 and 1,165 in a second, where 1,013
+		// and 1,021 had arrived).
+		handled := map[int64]int{}
+		var maxDelay int64
 		for index, stamp := range r.KernelRefusedAt {
-			kernelSeconds[stamp/1000]++
-			kernelTotal[stamp/1000]++
-			delay := r.RefusedAt[index] - stamp
-			if index == 0 || delay < minDelay {
-				minDelay = delay
-			}
-			maxDelay = max(maxDelay, delay)
-		}
-		for _, t := range r.RefusedAt {
-			refusals[name][t/1000]++
+			refusals[name][stamp/1000]++
+			handled[r.RefusedAt[index]/1000]++
+			maxDelay = max(maxDelay, r.RefusedAt[index]-stamp)
 		}
 		for _, t := range r.SentAt {
 			sends[name][t/1000]++
 		}
-		e.T.Logf("REFUSAL CLOCK %s: kernel=%v handled=%v handling-delay-ms=%d..%d", name, kernelSeconds, refusals[name], minDelay, maxDelay)
+		e.T.Logf("REFUSAL CLOCK %s: kernel=%v handled=%v, at most %d ms later", name, refusals[name], handled, maxDelay)
 		if i == 0 {
 			firstWhole, lastWhole = first/1000+1, last/1000-1
 		} else {
@@ -808,7 +804,6 @@ func (e *Env) cappedFloods(names []string, sockets, rate int) (refusals, sends m
 		sent += r.Sent
 		refused += r.Refused
 	}
-	e.T.Logf("REFUSAL CLOCK all apps: kernel buckets=%v; existing verdict still uses handled buckets", kernelTotal)
 	// The window comes from send times the apps really recorded; check it
 	// before walking it.
 	e.T.Require(lastWhole-firstWhole >= 1 && lastWhole-firstWhole < 60,
