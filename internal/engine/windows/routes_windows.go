@@ -75,8 +75,11 @@ type Routes struct {
 	fwPort          uint16
 	fwKey           [32]byte
 	fwStepped       bool
-	timings         *phaseTimings
-	trace           *packetTrace
+	// Used while routing starts, then only by the monitor Capture starts.
+	deliveryOpen  bool   // the engine answers the delivery check, and data goes over whole
+	deliveryDrops uint64 // the TUN's dropped packets at recheckDelivery's last look
+	timings       *phaseTimings
+	trace         *packetTrace
 }
 
 func NewRoutes(store journal.Store, lock journal.Locker, instance string) (*Routes, error) {
@@ -240,6 +243,7 @@ func (r *Routes) openTun(ctx context.Context) (platform.TunDevice, error) {
 	}
 	r.tun = s
 	r.statsTun.Store(s)
+	r.deliveryOpen, r.deliveryDrops = false, 0
 	r.capture = nil
 	for _, prefix := range CapturePrefixes() {
 		fp := maps.Clone(base)
@@ -526,6 +530,9 @@ func (r *Routes) monitor(ctx context.Context, done chan struct{}) {
 				onFW(*fw)
 				return
 			}
+		}
+		if err == nil && up {
+			r.recheckDelivery(ctx)
 		}
 	}
 }

@@ -3,8 +3,12 @@ package engine
 import (
 	"crypto/subtle"
 	"errors"
+	"io"
 	"net"
+	"sync"
+	"time"
 
+	"github.com/kekawia/net-switch/internal/engine/platform"
 	ns "github.com/kekawia/net-switch/internal/engine/stack"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -20,9 +24,11 @@ type forwardingInfo struct {
 }
 type forwardingCheck struct {
 	*gonet.UDPConn
-	tcpLn   *gonet.TCPListener
-	done    chan struct{}
-	tcpDone chan struct{}
+	tcpLn    *gonet.TCPListener
+	done     chan struct{}
+	tcpDone  chan struct{}
+	delivery []*gonet.TCPListener
+	accepts  sync.WaitGroup // the delivery listeners' accept loops
 }
 
 func (c *forwardingCheck) Close() {
@@ -32,6 +38,57 @@ func (c *forwardingCheck) Close() {
 		_ = c.tcpLn.Close()
 		<-c.tcpDone
 	}
+	for _, listener := range c.delivery {
+		_ = listener.Close()
+	}
+	c.accepts.Wait()
+}
+
+// startDelivery answers platform.DeliveryChecker. Any app can connect here; all
+// it gets is one answer of zeros.
+func (c *forwardingCheck) startDelivery(s *gv.Stack) error {
+	ipv6 := tcpip.AddrFrom16(platform.DeliveryCheckIPv6.Addr().As16())
+	if err := s.AddProtocolAddress(ns.NIC, tcpip.ProtocolAddress{Protocol: header.IPv6ProtocolNumber, AddressWithPrefix: ipv6.WithPrefix()}, gv.AddressProperties{}); err != nil {
+		return errors.New(err.String())
+	}
+	for _, at := range []struct {
+		network tcpip.NetworkProtocolNumber
+		address tcpip.Address
+		port    uint16
+	}{
+		{header.IPv4ProtocolNumber, tcpip.AddrFrom4(platform.DeliveryCheckIPv4.Addr().As4()), platform.DeliveryCheckIPv4.Port()},
+		{header.IPv6ProtocolNumber, ipv6, platform.DeliveryCheckIPv6.Port()},
+	} {
+		listener, err := gonet.ListenTCP(s, tcpip.FullAddress{NIC: ns.NIC, Addr: at.address, Port: at.port}, at.network)
+		if err != nil {
+			return err
+		}
+		c.delivery = append(c.delivery, listener)
+		c.accepts.Go(func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				go answerDelivery(conn)
+			}
+		})
+	}
+	return nil
+}
+
+func answerDelivery(conn net.Conn) {
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		return
+	}
+	if _, err := io.ReadFull(conn, make([]byte, 1)); err != nil {
+		return
+	}
+	if _, err := conn.Write(make([]byte, platform.DeliveryAnswer)); err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, conn) // until the other side has seen enough
 }
 
 func (e *Engine) ForwardingCheck() (int, uint16) {
@@ -106,5 +163,8 @@ func (e *Engine) startForwardingCheck() error {
 			}
 		}
 	}()
+	if _, ok := e.deps.Routes.(platform.DeliveryChecker); ok {
+		return c.startDelivery(e.stack)
+	}
 	return nil
 }

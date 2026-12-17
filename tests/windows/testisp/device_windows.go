@@ -48,6 +48,11 @@ func openDevice() (*observedDevice, error) {
 		a.Close()
 		return nil, err
 	}
+	// GitHub's servers run without Defender's network inspection, so on this
+	// card too one connection with unread data would stop all the others
+	// (internal/wintun/README.md, "Unread data holds the ring"). The engine
+	// finds that out for its own card; here it is known.
+	s.SplitData(true, true)
 	return &observedDevice{adapter: a, session: s}, nil
 }
 

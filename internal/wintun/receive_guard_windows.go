@@ -42,7 +42,7 @@ type receiveGuard struct {
 	counts       guardCounts
 }
 
-type guardCounts struct{ ignoredHeads, shiftedEntries, headProbes uint64 }
+type guardCounts struct{ ignoredHeads, shiftedEntries, headProbes, splitPackets uint64 }
 
 // receiveReserve is room ordinary packets never use, kept for the stall probe.
 const receiveReserve = 64

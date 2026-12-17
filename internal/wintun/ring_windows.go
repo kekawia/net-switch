@@ -94,11 +94,12 @@ func (r ring) data() []byte               { return r.bytes[ringHeader:] }
 
 // put writes one entry at offset: the packet, then extra zero bytes that count
 // as part of it. The caller has checked that it fits.
-func (r ring) put(offset uint32, p []byte, extra uint32) {
-	data := r.data()
-	binary.LittleEndian.PutUint32(data[offset:offset+4], uint32(len(p))+extra)
-	copy(data[offset+4:], p)
-	clear(data[offset+4+uint32(len(p)):][:extra])
+func (r ring) put(offset uint32, p piece, extra uint32) {
+	data := r.data()[offset:]
+	binary.LittleEndian.PutUint32(data, uint32(p.size())+extra)
+	n := 4 + copy(data[4:], p.header)
+	n += copy(data[n:], p.body)
+	clear(data[n:][:extra])
 }
 
 // Go atomics are sequentially consistent (stronger than the ABI's acquire and
@@ -116,7 +117,10 @@ type rings struct {
 	ownerExitedFirst        bool // set by end(): the owner ended before we requested a stop
 	head, tail              uint32
 	placeholders, oversized uint64       // protected by the session's read lock
-	guard                   receiveGuard // protected by the session's write lock
+	guard                   receiveGuard // protected by the session's write lock, as are the next three
+	split                   uint32       // the IP versions whose TCP data goes in two fragments
+	splitID                 uint32       // names the fragments that belong together
+	splitHeaders            [2][40 + fragmentHeader + 60]byte
 	closeProfile            CloseDetails
 }
 
@@ -476,31 +480,48 @@ func (r *rings) write(packets [][]byte) (written, dropped int, err error) {
 			dropped++
 			continue
 		}
-		size := aligned(uint32(len(p)) + 4)
-		extra, old := g.shift(size, capacity)
-		if len(p)+int(extra) > MaxPacketSize {
-			dropped++ // too large to carry the extra bytes
-			continue
+		entries, n := r.pieces(p)
+		if n == 2 {
+			// Both fragments or neither: one alone is a lost packet that Windows
+			// would wait a minute for.
+			if entries[0].space()+entries[1].space()+receiveReserve > room {
+				full = true
+				dropped++
+				continue
+			}
+			g.counts.splitPackets++
 		}
-		if size += extra; uint64(size)+receiveReserve > room {
-			full = true
+		fits := true
+		for _, e := range entries[:n] {
+			size := aligned(uint32(e.size()) + 4)
+			extra, old := g.shift(size, capacity)
+			if e.size()+int(extra) > MaxPacketSize {
+				fits = false // too large to carry the extra bytes
+				break
+			}
+			if size += extra; uint64(size)+receiveReserve > room {
+				full, fits = true, false
+				break
+			}
+			r.receive.put(tail, e, extra)
+			g.wrote(size, old)
+			room -= uint64(size)
+			if extra != 0 {
+				g.counts.shiftedEntries++
+			}
+			if wordBoundaryHooksEnabled {
+				wordInspection.add(data[tail+4:tail+4+uint32(e.size())], tail, written)
+			}
+			if integrityHooksEnabled && n == 1 {
+				inspection.add(data[tail+4:tail+4+uint32(len(p))], p)
+			}
+			tail = (tail + size) & (capacity - 1)
+		}
+		if fits {
+			written++
+		} else {
 			dropped++
-			continue
 		}
-		r.receive.put(tail, p, extra)
-		g.wrote(size, old)
-		room -= uint64(size)
-		if extra != 0 {
-			g.counts.shiftedEntries++
-		}
-		if wordBoundaryHooksEnabled {
-			wordInspection.add(data[tail+4:tail+4+uint32(len(p))], tail, written)
-		}
-		if integrityHooksEnabled {
-			inspection.add(data[tail+4:tail+4+uint32(len(p))], p)
-		}
-		tail = (tail + size) & (capacity - 1)
-		written++
 	}
 	// Stall probe. The account says the ring is full and the raw Head is one it
 	// refused. If the ring in fact drained while nothing was being written,
@@ -513,7 +534,7 @@ func (r *rings) write(packets [][]byte) (written, dropped int, err error) {
 		size := aligned(uint32(len(headProbe)) + 4)
 		extra, old := g.shift(size, capacity)
 		if size += extra; uint64(size) <= room {
-			r.receive.put(tail, headProbe, extra)
+			r.receive.put(tail, piece{body: headProbe}, extra)
 			g.wrote(size, old)
 			tail = (tail + size) & (capacity - 1)
 			g.probed = true
