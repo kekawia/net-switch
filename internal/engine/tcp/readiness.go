@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/kekawia/net-switch/internal/engine/flowapi"
 	"github.com/kekawia/net-switch/internal/engine/limit"
@@ -89,8 +90,11 @@ type readyRelay struct {
 	wq                             *waiter.Queue
 	entry                          waiter.Entry
 	up, down                       relayDirection
-	window                         int  // the small receive buffer it was dialed with, or 0
-	waitBuffer                     bool // worker only
+	window                         int       // the receive buffer it was given, 0 for the system's own; worker only, like the next three
+	grown                          int       // what it needs without a limit
+	looked                         time.Time // at what it needs
+	seen                           uint64    // c.down then
+	waitBuffer                     bool      // worker only
 	app                            string
 	queued, granted                bool // workers.bufferMu
 }
@@ -256,14 +260,9 @@ func (w *relayWorkers) close() {
 	w.wg.Wait()
 }
 
-// startReadyRelay takes over a connected remote; window is the receive buffer
-// it was dialed with, 0 for the system's own.
-func (f *Forwarder) startReadyRelay(ctx context.Context, r *readyRelay, remote platform.ReadyTCP, app string, window int) error {
+func (f *Forwarder) startReadyRelay(ctx context.Context, r *readyRelay, remote platform.ReadyTCP, app string) error {
 	c, wq := r.c, &r.queue
 	r.workers, r.initializing, r.ctx, r.remote, r.wq, r.app, r.forward = f.relays, true, f.ctx, remote, wq, app, f
-	if _, ok := remote.(platform.ReceiveSizer); ok {
-		r.window = window
-	}
 	r.cancelled.Store(ctx.Err() != nil)
 	wake := r.notify
 	r.up.turn.Call, r.down.turn.Call = wake, wake
@@ -477,11 +476,10 @@ func (r *readyRelay) direction(d *relayDirection, up bool, scratch *relayScratch
 	if d.finished {
 		return false, nil
 	}
-	app := flowapi.LimitOf(r.c.ticket)
-	if r.window != 0 {
-		r.widen(app.Way(false).Window())
+	way := flowapi.LimitOf(r.c.ticket).Way(up)
+	if !up {
+		r.fit(way.Window())
 	}
-	way := app.Way(up)
 	budget := way.Ask(&d.turn)
 	if budget == 0 {
 		d.paused = true
@@ -492,19 +490,41 @@ func (r *readyRelay) direction(d *relayDirection, up bool, scratch *relayScratch
 	return more, err
 }
 
-// widen lets a connection that was dialed with a small receive buffer grow
-// with its app's limit, so a download under way speeds up too. want 0 means
-// the limit asks for none; the system's own sizing can't be turned back on.
-func (r *readyRelay) widen(want int) {
-	last := want == 0
-	if last {
-		want = 1 << 20
+// fit keeps the receive buffer within most, what the app's limit leaves this
+// connection, so a download under way follows the limit too; 0 is no limit.
+//
+// The system sizes the buffer until it outgrows a limit, and never again after
+// that. From then on it holds what the connection moves in a second, which
+// grows as long as the buffer is what holds it back. A bigger one would keep
+// the line busy after the next limit: the sender may still send everything
+// that was once offered to it.
+func (r *readyRelay) fit(most int) {
+	if most == 0 && r.window == 0 {
+		return
 	}
-	if want > r.window && r.remote.(platform.ReceiveSizer).SetReceiveBuffer(want) == nil {
+	remote, ok := r.remote.(platform.TCPReceiveSizer)
+	if !ok {
+		return
+	}
+	if now := time.Now(); now.Sub(r.looked) >= time.Second {
+		down := r.c.down.Load()
+		if r.window != 0 {
+			moved := float64(down-r.seen) / now.Sub(r.looked).Seconds()
+			r.grown = max(r.grown, min(16<<20, int(moved)))
+		} else if size, err := remote.ReceiveBuffer(); err == nil {
+			r.grown = size
+		}
+		r.looked, r.seen = now, down
+	}
+	want := r.grown
+	if most != 0 {
+		want = min(want, most)
+	}
+	if r.window == 0 && want == r.grown || want > r.window*3/4 && want < r.window*3/2 {
+		return // still the system's, or the share changed a little, as it does all the time
+	}
+	if remote.SetReceiveBuffer(want) == nil {
 		r.window = want
-	}
-	if last {
-		r.window = 0
 	}
 }
 

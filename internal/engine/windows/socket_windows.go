@@ -102,6 +102,35 @@ func setReceiveBuffer(h windows.Handle, bytes int) error {
 	return os.NewSyscallError("setsockopt SO_RCVBUF", windows.SetsockoptInt(h, windows.SOL_SOCKET, windows.SO_RCVBUF, bytes))
 }
 
+// allowSmallerReceiveBuffer lets SO_RCVBUF also shrink a connected TCP
+// socket's buffer. Without it Windows takes the smaller size but goes on
+// offering the sender the old one.
+// https://learn.microsoft.com/windows/win32/winsock/sio-set-compatibility-mode
+func allowSmallerReceiveBuffer(h windows.Handle) error {
+	mode := struct{ behavior, system uint32 }{1, 0x06000000} // WsaBehaviorReceiveBuffering, NTDDI_LONGHORN
+	var returned uint32
+	return os.NewSyscallError("WSAIoctl SIO_SET_COMPATIBILITY_MODE", windows.WSAIoctl(h, 0x9800012c,
+		(*byte)(unsafe.Pointer(&mode)), uint32(unsafe.Sizeof(mode)), nil, 0, &returned, nil, 0))
+}
+
+// tcpInfo is TCP_INFO_v0, with the fields used here named.
+type tcpInfo struct {
+	_       [11]uint32
+	RcvBuf  uint32
+	_       uint64
+	BytesIn uint64
+	_       [6]uint32
+}
+
+// https://learn.microsoft.com/windows/win32/winsock/sio-tcp-info
+func readTCPInfo(h windows.Handle) (tcpInfo, error) {
+	var version, returned uint32
+	var info tcpInfo
+	err := windows.WSAIoctl(h, 0xd8000027, (*byte)(unsafe.Pointer(&version)), uint32(unsafe.Sizeof(version)),
+		(*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), &returned, nil, 0)
+	return info, os.NewSyscallError("WSAIoctl SIO_TCP_INFO", err)
+}
+
 func socketAddress(a netip.AddrPort) (windows.Sockaddr, error) {
 	if a.Addr().Is4() {
 		return &windows.SockaddrInet4{Port: int(a.Port()), Addr: a.Addr().As4()}, nil

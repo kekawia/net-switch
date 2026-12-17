@@ -56,7 +56,7 @@ func dialNative(t *testing.T, pool *readiness, listener *net.TCPListener) (*read
 	remote := unmapped(listener.Addr().(*net.TCPAddr).AddrPort())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := pool.dial(ctx, loopbackLine(t), loopbackSource(remote.Addr().Is6()), remote, 0)
+	c, err := pool.dial(ctx, loopbackLine(t), loopbackSource(remote.Addr().Is6()), remote)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestNativeTCPDialRefusalIsWinsockError(t *testing.T) {
 	closed := unmapped(listener.Addr().(*net.TCPAddr).AddrPort())
 	listener.Close()
 	started := time.Now()
-	c, err := pool.dial(context.Background(), loopbackLine(t), loopbackSource(false), closed, 0)
+	c, err := pool.dial(context.Background(), loopbackLine(t), loopbackSource(false), closed)
 	t.Logf("refused after %s: %v; stats %v", time.Since(started), err, pool.stats())
 	if c != nil || !errors.Is(err, windows.WSAECONNREFUSED) {
 		t.Fatalf("closed loopback port: socket=%v err=%v", c, err)
@@ -396,7 +396,7 @@ func TestNativeTCPDialCancelDrainsConnectEx(t *testing.T) {
 			packets := pool.completed.Load() // this fresh pool's only socket is the one below
 			done := make(chan error, 1)
 			go func() {
-				c, err := pool.dial(ctx, line, loopbackSource(false), closed, 0)
+				c, err := pool.dial(ctx, line, loopbackSource(false), closed)
 				if c != nil {
 					c.Close()
 				}

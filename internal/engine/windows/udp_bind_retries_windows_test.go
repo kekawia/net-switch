@@ -133,7 +133,7 @@ func TestTCPDialRetriesStopAtTheBoundAndRecordTheFlow(t *testing.T) {
 		Addresses: []netip.Addr{netip.MustParseAddr("198.19.0.1")}}})
 	refused := os.NewSyscallError("connectex", windows.WSAEADDRINUSE)
 	calls, refuse := 0, 0
-	d := &Dialer{Routes: routes, nativeDial: func(_ context.Context, _ Adapter, source netip.Addr, remote netip.AddrPort, _ int) (*readySocket, error) {
+	d := &Dialer{Routes: routes, nativeDial: func(_ context.Context, _ Adapter, source netip.Addr, remote netip.AddrPort) (*readySocket, error) {
 		calls++
 		if calls <= refuse {
 			return nil, refused
@@ -172,7 +172,7 @@ func TestTCPDialRetriesStopAtTheBoundAndRecordTheFlow(t *testing.T) {
 	// A fresh attempt that gets its port and is then refused by the peer is
 	// not a final port refusal: neither counted for the gate nor recorded.
 	calls = 0
-	d.nativeDial = func(context.Context, Adapter, netip.Addr, netip.AddrPort, int) (*readySocket, error) {
+	d.nativeDial = func(context.Context, Adapter, netip.Addr, netip.AddrPort) (*readySocket, error) {
 		calls++
 		if calls == 1 {
 			return nil, refused

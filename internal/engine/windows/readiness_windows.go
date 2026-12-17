@@ -685,7 +685,20 @@ func (c *readySocket) SetReceiveBuffer(bytes int) error {
 	if c.closed {
 		return net.ErrClosed
 	}
-	return setReceiveBuffer(c.handle.Handle("TCP receive buffer"), bytes)
+	h := c.handle.Handle("TCP receive buffer")
+	if err := allowSmallerReceiveBuffer(h); err != nil {
+		return err
+	}
+	return setReceiveBuffer(h, bytes)
+}
+func (c *readySocket) ReceiveBuffer() (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return 0, net.ErrClosed
+	}
+	info, err := readTCPInfo(c.handle.Handle("TCP receive buffer size"))
+	return int(info.RcvBuf), err
 }
 func (c *readySocket) shutdown(how int) error {
 	c.mu.Lock()
@@ -714,4 +727,4 @@ func (c *readySocket) Close() error {
 }
 
 var _ platform.ReadyTCP = (*readySocket)(nil)
-var _ platform.ReceiveSizer = (*readySocket)(nil)
+var _ platform.TCPReceiveSizer = (*readySocket)(nil)

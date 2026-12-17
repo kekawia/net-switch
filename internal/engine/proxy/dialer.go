@@ -202,9 +202,6 @@ func (d *Dialer) DialFlowTCP(ctx context.Context, line string, dst netip.AddrPor
 		}
 		return d.base.DialTCP(ctx, line, dst)
 	}
-	// A proxy's connection hides the socket under it, so a small buffer could
-	// not grow again once the app's limit is gone.
-	flow.ReceiveBuffer = 0
 	return d.dialProxyTCP(ctx, line, rt, creds, dst, &flow)
 }
 
