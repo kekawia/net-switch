@@ -225,6 +225,41 @@ in `TestRingReceiveHeadReplay`, and `TestRingReceiveHeadAccountFollowsTheRing`
 checks that its account of the ring never drifts on healthy traffic. Neither
 hosted test is part of the integrity sequence.
 
+### Unread data holds the ring
+
+The driver hands packets to Windows by reference, and the ring's space comes
+back strictly in order. Windows keeps a TCP packet in the ring until the app
+reads it, or for one to two seconds. So one app that leaves a hundred bytes
+unread blocks all space behind them. Once the other connections have received
+4 MiB more, which takes about a second at 34 Mbit/s, nothing fits any more:
+their packets are dropped and everything stands still for one to four and a
+half seconds. Every release from 1.0.0 to 1.1.0 did this.
+
+Where Microsoft Defender's network inspection (`WdNisSvc`) runs, the data is
+copied on arrival and the space comes back at once. Measured on 2026-12-17 on
+the same hosted Server 2022 and Server 2025 machines, with one app not reading
+while another received 25 MiB/s: with the inspection off the other connection
+stopped for 1.4 to 2.5 seconds in every round, with it on never for more than
+22 ms. GitHub's servers have it off; its Windows 11 ARM64 machines never showed
+the fault. Unread UDP never held the ring.
+
+Windows joins the fragments of a packet in memory of its own, which frees the
+ring. So `SplitData` makes the writer put each TCP packet that carries data
+into the ring as two fragments (`split_windows.go`, counted in
+`SplitPackets`). It costs 6 to 14% of the speed at 1 to 1.5 Gbit/s on the
+hosted machines, and some PCs never deliver fragments: with Windows'
+reassembly limit set to zero, or behind a firewall that blocks them. So the
+engine asks first (`internal/engine/windows/delivery_windows.go`). Before
+capture it has its own stack send a few bytes over the TUN, leaves them unread,
+and looks whether the ring entry comes back within 200 ms. If it does, data
+goes over whole, as always. If not, it turns splitting on for each IP version
+whose fragments demonstrably arrive. It asks again when the ring has dropped
+packets, because the inspection can be switched off while routing is on.
+
+`unread-data-holds-up-no-other-app` in the native service suite reproduces the
+fault with the whole product, and `data-arrives-where-windows-joins-nothing`
+runs it with the reassembly limit at zero.
+
 ## Registration owner
 
 During removal the 0.14.1 driver itself closes the registering handle to its

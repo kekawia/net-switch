@@ -67,7 +67,7 @@ func unguardedWrite(r *rings, packets [][]byte) (written int, err error) {
 		if size > (head-tail-4)&(capacity-1) {
 			continue
 		}
-		r.receive.put(tail, p, 0)
+		r.receive.put(tail, piece{body: p}, 0)
 		tail = (tail + size) & (capacity - 1)
 		written++
 	}

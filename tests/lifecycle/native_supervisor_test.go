@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kekawia/net-switch/internal/engine"
 	"github.com/kekawia/net-switch/internal/engine/host"
 	"github.com/kekawia/net-switch/internal/engine/policy"
 	"github.com/kekawia/net-switch/internal/engine/protocol"
@@ -136,51 +140,124 @@ func nativeSupervisorCases(t *testing.T, ctx context.Context, fixture tunFixture
 				peers = append(peers, peer)
 				t.Cleanup(func() { peer.Close() })
 			}
-			var workers sync.WaitGroup
-			var bytes atomic.Uint64
-			errors := make(chan error, 8)
 			loadStarted := time.Now()
-			until := loadStarted.Add(60 * time.Second)
-			for _, peer := range peers {
-				workers.Go(func() {
-					marker := strings.Repeat("x", 32<<10)
-					payload := "ping " + marker + "\n"
-					reader := bufio.NewReaderSize(peer, 40<<10)
-					for time.Now().Before(until) {
-						peer.SetDeadline(time.Now().Add(5 * time.Second))
-						if _, err := io.WriteString(peer, payload); err != nil {
-							errors <- err
-							return
-						}
-						reply, err := reader.ReadSlice('\n')
-						if err == nil {
-							err = nativeLoadReply(marker, string(reply), runtime.GOOS == "linux")
-						}
-						if err != nil {
-							errors <- err
-							return
-						}
-						bytes.Add(uint64(len(marker)))
-					}
-				})
-			}
-			workers.Wait()
+			bytes, longest := nativeLoad(t, peers, 60*time.Second)
 			loadElapsed := time.Since(loadStarted)
-			t.Logf("NATIVE_LOAD_FINISHED elapsed=%s echoed_payload_bytes=%d requested_stop=true", loadElapsed, bytes.Load())
-			close(errors)
-			for err := range errors {
-				t.Error("load flow", err)
-			}
+			t.Logf("NATIVE_LOAD_FINISHED elapsed=%s echoed_payload_bytes=%d longest_round_trip=%s requested_stop=true", loadElapsed, bytes, longest)
 			nativeMust(t, c, "stop", nil, nil)
 			if err := service.WaitStopped(ctx, service.Engine); err != nil {
 				t.Fatal(err)
 			}
 			out, err := host.ReadOutcome(data, c.instance)
-			if err != nil || out.Child == nil || out.Child.Forced || !out.Child.Completed || out.Child.HostHealthPasses == 0 || bytes.Load() == 0 || loadElapsed < 60*time.Second {
-				t.Fatalf("load incomplete: elapsed=%s bytes=%d child=%+v cleanup=%s error=%v", loadElapsed, bytes.Load(), out.Child, out.State, err)
+			if err != nil || out.Child == nil || out.Child.Forced || !out.Child.Completed || out.Child.HostHealthPasses == 0 || bytes == 0 || loadElapsed < 60*time.Second {
+				t.Fatalf("load incomplete: elapsed=%s bytes=%d child=%+v cleanup=%s error=%v", loadElapsed, bytes, out.Child, out.State, err)
 			}
-			t.Logf("NATIVE_HEALTH_LOAD seconds=60 streams=8 echoed_bytes=%d passes=%d failures=%d retries=0", bytes.Load(), out.Child.HostHealthPasses, out.Child.HostHealthFailures)
+			t.Logf("NATIVE_HEALTH_LOAD seconds=60 streams=8 echoed_bytes=%d passes=%d failures=%d retries=0", bytes, out.Child.HostHealthPasses, out.Child.HostHealthFailures)
 		})
+		// An app that leaves what it received unread must not hold up the others
+		// (internal/wintun/README.md, "Unread data holds the ring"). Before 1.2.0
+		// one such app stopped them for 3 to 4.5 seconds on GitHub's servers.
+		t.Run("unread-data-holds-up-no-other-app", func(t *testing.T) {
+			c, _ := start(t)
+			dial := func() net.Conn {
+				conn, err := fixture.dial(ctx, "tcp4", fixture.target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { conn.Close() })
+				return conn
+			}
+			var busy, idle []net.Conn
+			for range 7 {
+				busy = append(busy, dial())
+			}
+			for range 3 {
+				idle = append(idle, dial())
+			}
+			marker := strings.Repeat("z", 100)
+			var asks sync.WaitGroup
+			asks.Go(func() {
+				for _, conn := range idle {
+					time.Sleep(2 * time.Second)
+					if _, err := io.WriteString(conn, "ping "+marker+"\n"); err != nil {
+						t.Error("app that does not read", err)
+					}
+				}
+			})
+			bytes, longest := nativeLoad(t, busy, 10*time.Second)
+			asks.Wait()
+			t.Logf("NATIVE_UNREAD echoed_bytes=%d longest_round_trip=%s split_packets=%d", bytes, longest, nativeSplitPackets(t, c))
+			if bytes == 0 || longest > time.Second {
+				t.Errorf("the other apps stood still for %s", longest)
+			}
+			for _, conn := range idle {
+				conn.SetDeadline(time.Now().Add(5 * time.Second))
+				reply, err := bufio.NewReader(conn).ReadString('\n')
+				if err == nil {
+					err = nativeLoadReply(marker, reply, runtime.GOOS == "linux")
+				}
+				if err != nil {
+					t.Error("data left unread", err)
+				}
+			}
+		})
+		if runtime.GOOS == "windows" {
+			// Where Windows is set never to join fragments, as was once advised
+			// against two attacks, split data would not arrive, so it must go over
+			// whole. The engine's private endpoint sends the data here, because the
+			// test line's own card always splits.
+			t.Run("data-arrives-where-windows-joins-nothing", func(t *testing.T) {
+				limits := func(script string) string {
+					b, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; "+script).CombinedOutput()
+					if err != nil {
+						t.Fatalf("reassembly limit: %v: %s", err, b)
+					}
+					return strings.TrimSpace(string(b))
+				}
+				set := func(ipv4, ipv6 string) string {
+					return "Set-NetIPv4Protocol -ReassemblyLimit " + ipv4 + "; Set-NetIPv6Protocol -ReassemblyLimit " + ipv6
+				}
+				before := strings.Fields(limits(`"$((Get-NetIPv4Protocol).ReassemblyLimit) $((Get-NetIPv6Protocol).ReassemblyLimit)"`))
+				if len(before) != 2 {
+					t.Fatal("reassembly limits", before)
+				}
+				t.Cleanup(func() { limits(set(before[0], before[1])) })
+				limits(set("0", "0"))
+				if err := service.Start(ctx, service.Engine); err != nil {
+					t.Fatal(err)
+				}
+				c, _ := attachNative(t, ctx, data)
+				t.Cleanup(func() {
+					stop, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+					defer cancel()
+					if err := service.Stop(stop, service.Engine); err != nil {
+						t.Error(err)
+					}
+				})
+				began := time.Now()
+				nativeMust(t, c, "start", map[string]any{"revision": rev}, nil)
+				started, split := time.Since(began), nativeSplitPackets(t, c)
+				for _, address := range []netip.AddrPort{engine.DeliveryCheckIPv4, engine.DeliveryCheckIPv6} {
+					conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", address.String())
+					if err != nil {
+						t.Fatal(address, err)
+					}
+					defer conn.Close()
+					conn.SetDeadline(time.Now().Add(5 * time.Second))
+					if _, err := conn.Write([]byte{1}); err != nil {
+						t.Fatal(address, err)
+					}
+					if _, err := io.ReadFull(conn, make([]byte, engine.DeliveryAnswer)); err != nil {
+						t.Errorf("%s: an app's data did not arrive: %v", address, err)
+					}
+				}
+				after := nativeSplitPackets(t, c)
+				t.Logf("NATIVE_NO_JOINING start=%s split_by_the_check=%d split_since=%d", started, split, after-split)
+				if after != split {
+					t.Errorf("%d packets were still split", after-split)
+				}
+			})
+		}
 		for _, hang := range []bool{false, true} {
 			name := "slow-start-and-clean-stop"
 			if hang {
@@ -502,6 +579,54 @@ func nativeSupervisorCases(t *testing.T, ctx context.Context, fixture tunFixture
 			}
 		})
 	}
+}
+
+// nativeLoad keeps every connection busy with 32 KiB round trips and returns
+// the bytes echoed and the longest round trip.
+func nativeLoad(t *testing.T, peers []net.Conn, length time.Duration) (echoed uint64, longest time.Duration) {
+	t.Helper()
+	var workers sync.WaitGroup
+	var bytes atomic.Uint64
+	trips := make([]time.Duration, len(peers))
+	until := time.Now().Add(length)
+	for i, peer := range peers {
+		workers.Go(func() {
+			marker := strings.Repeat("x", 32<<10)
+			payload := "ping " + marker + "\n"
+			reader := bufio.NewReaderSize(peer, 40<<10)
+			for began := time.Now(); began.Before(until); began = time.Now() {
+				peer.SetDeadline(began.Add(5 * time.Second))
+				_, err := io.WriteString(peer, payload)
+				var reply []byte
+				if err == nil {
+					reply, err = reader.ReadSlice('\n')
+				}
+				if err == nil {
+					err = nativeLoadReply(marker, string(reply), runtime.GOOS == "linux")
+				}
+				trips[i] = max(trips[i], time.Since(began))
+				if err != nil {
+					t.Error("load flow", err)
+					return
+				}
+				bytes.Add(uint64(len(marker)))
+			}
+		})
+	}
+	workers.Wait()
+	return bytes.Load(), slices.Max(trips)
+}
+
+// nativeSplitPackets counts the packets that went to Windows in two fragments.
+func nativeSplitPackets(t *testing.T, c *nativeClient) uint64 {
+	t.Helper()
+	var reply struct {
+		Engine struct {
+			Wintun struct{ SplitPackets uint64 } `json:"wintun"`
+		}
+	}
+	nativeMust(t, c, "stats", nil, &reply)
+	return reply.Engine.Wintun.SplitPackets
 }
 
 func nativeLoadReply(marker, reply string, annotated bool) error {

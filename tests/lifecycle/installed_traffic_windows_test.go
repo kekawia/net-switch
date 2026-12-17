@@ -628,12 +628,11 @@ func TestInstalledNativeTraffic(t *testing.T) {
 		if got := secondary.count(t, tlsFixture.target) - before; got != 3 {
 			t.Fatal("initial secondary TLS count", got)
 		}
-		r = f.change(t, "/api/app-line", map[string]any{"path": exe, "line": "aa"})
-		for _, h := range first {
-			h.refresh(t, tlsFixture.target)
-		}
-		f.assertHeld(t, first, tlsFixture.target, "bb", "bb", secondary.Address, first[0].flow.Revision)
+		// Picking a line closes those of the app's connections that Control has
+		// listed by then (TestPickingALineMovesTheAppsConnections), so none is
+		// held across this change. The 100 below are held across a lane change.
 		closeHeld(first)
+		r = f.change(t, "/api/app-line", map[string]any{"path": exe, "line": "aa"})
 		before = secondary.count(t, tlsFixture.target)
 		many := openInstalledTLS(t, tlsFixture, 100)
 		f.assertHeld(t, many, tlsFixture.target, "aa", "aa", primary.Address, r)
