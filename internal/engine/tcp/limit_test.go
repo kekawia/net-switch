@@ -172,17 +172,44 @@ func TestReceiveBufferFollowsTheLimit(t *testing.T) {
 		app := limited(100<<10, 0)
 		_, expect := open(app, 64<<10)
 		expect(16 << 10)
-		app.Way(false).Set(1 << 20)
-		expect(16<<10, 157286)
-		app.Way(false).Set(900 << 10) // too little to bother
-		expect(16<<10, 157286)
-		app.Way(false).Set(200 << 10)
-		expect(16<<10, 157286, 30720)
+		app.Way(false).Set(300 << 10)
+		expect(16<<10, 46080)
+		app.Way(false).Set(250 << 10) // too little to bother
+		expect(16<<10, 46080)
+		app.Way(false).Set(100 << 10)
+		expect(16<<10, 46080, 16<<10)
 		app.Way(false).Set(0)
-		expect(16<<10, 157286, 30720, 1<<20)
-		app.Way(false).Set(1 << 20)
-		expect(16<<10, 157286, 30720, 1<<20, 157286)
+		expect(16<<10, 46080, 16<<10, 64<<10) // what it had
+		app.Way(false).Set(100 << 10)
+		expect(16<<10, 46080, 16<<10, 64<<10, 16<<10)
 	})
+	// The system won't grow it again, so it follows what the download moves,
+	// and no further: all that is offered still arrives after the next limit.
+	for name, high := range map[string]int64{"limit gone": 0, "limit raised": 1 << 30} {
+		t.Run(name, func(t *testing.T) {
+			app := limited(0, 0)
+			peer, expect := open(app, 64<<10)
+			peer.fill(8 << 20) // long ago, so it says nothing about the speed now
+			expect()
+			app.Way(false).Set(100 << 10)
+			expect(16 << 10)
+			app.Way(false).Set(high)
+			expect(16<<10, 64<<10)
+			peer.fill(600 << 10)
+			waitFor(t, "data stuck", func() bool { return peer.left() == 0 })
+			time.Sleep(time.Second)
+			peer.fill(4 << 10)
+			waitFor(t, "data stuck", func() bool { return peer.left() == 0 })
+			size, _ := peer.ReceiveBuffer()
+			if size < 100<<10 || size > 616<<10 {
+				t.Fatalf("a download that moved 600 KB in a second has a receive buffer of %d KB", size>>10)
+			}
+			time.Sleep(time.Second)
+			expect(16<<10, 64<<10, size) // slower now, and left alone
+			app.Way(false).Set(100 << 10)
+			expect(16<<10, 64<<10, size, 16<<10)
+		})
+	}
 	t.Run("under way before the limit", func(t *testing.T) {
 		app := limited(0, 0)
 		_, expect := open(app, 4<<20)
