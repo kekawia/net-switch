@@ -4,22 +4,26 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
-## [Unreleased]
+## [1.2.0] - 2026-12-17
+
+To update, use **Update now** in Net Switch, or download the installer below
+and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
 
 - **Limit an app's speed.** When a download makes your game lag or your call
   break up, click the app's speed, type the most it may use and press
   **Save**. It slows down at once and the download goes on. You can limit
   downloads, uploads or both, and turn the limit off and on again later
-  without typing the number.
-- **Upload speeds are back.** 1.1.0 showed only downloads. Every line and
-  every app now shows both, in the window and in the tray panel: the plain
-  number is the download, the one after ↑ the upload.
+  without typing the number. It works while routing is on.
+- **Upload speeds are back.** In 1.1.0, the line cards and the app list showed
+  only downloads. Every line and every app now shows both, in the window and
+  in the tray panel: the plain number is the download, the one after ↑ the
+  upload.
 - **A download uses both lines again after one dropped.** If a line dropped
   during a download over two lines and came back, the open connections stayed
   on the other line and the download ran at the speed of one. Now Net Switch
   closes a few of them, and the app opens them again on the line that is back.
   Putting an app on **Shared** does the same for a download that is running.
-- **A Wi-Fi line that disconnects is noticed at once.** Windows keeps listing
+- **A Wi-Fi line that disconnects is noticed sooner.** Windows keeps listing
   its address for a while, so Net Switch could take half a minute to see that
   the line was gone, and missed short drops altogether. Now it takes about two
   seconds.
@@ -37,6 +41,10 @@ change behavior.
 - **Linux: apps with many open files keep their line.** On systems where Net
   Switch can't use eBPF, it could, rarely, miss the app behind a new
   connection while looking up several at once.
+
+The installers still aren't code-signed (see the
+[code signing policy](README.md#code-signing-policy)), so Windows SmartScreen
+may warn you: choose **More info**, then **Run anyway**.
 
 ## [1.1.0] - 2026-12-15
 
