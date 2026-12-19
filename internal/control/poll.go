@@ -55,6 +55,8 @@ func (c *Core) Poll(ctx context.Context) error {
 	}
 	gen := c.generation
 	if s.Status != "on" {
+		c.prevTCPUp = nil
+		c.prevTCPUpAt = 0
 		for id, l := range c.lanes {
 			l.peakCount = 0
 			c.usage.NotePeak(id, nil, now)
@@ -76,6 +78,8 @@ func (c *Core) Poll(ctx context.Context) error {
 			c.monitorFailures++
 			if c.monitorFailures == 3 {
 				c.tracker.Reset()
+				c.prevTCPUp = nil
+				c.prevTCPUpAt = 0
 				for id, l := range c.lanes {
 					l.peakCount = 0
 					c.usage.NotePeak(id, nil, now)
@@ -102,10 +106,46 @@ func (c *Core) Poll(ctx context.Context) error {
 		}
 	}
 	c.tracker.Ingest(routed, now)
+	tcpUpBytes := map[string]float64{}
+	nextTCPUp := map[string]float64{}
+	seconds := 0.0
+	if c.prevTCPUpAt != 0 && now > c.prevTCPUpAt {
+		seconds = float64(now-c.prevTCPUpAt) / 1000
+	}
+	for _, v := range connections {
+		if !v.TCP {
+			continue
+		}
+		nextTCPUp[v.ID] = v.Upload
+		line := apps.ConnectionLine(&v.Connection)
+		if line == nil || seconds == 0 {
+			continue
+		}
+		delta := 0.0
+		if prev, ok := c.prevTCPUp[v.ID]; ok {
+			delta = math.Max(0, v.Upload-prev)
+		} else if c.prevTCPUpAt != 0 {
+			if start, err := time.Parse(time.RFC3339Nano, v.Start); err == nil && start.UnixMilli() >= c.prevTCPUpAt-2000 {
+				delta = v.Upload
+			}
+		}
+		if delta > 0 {
+			tcpUpBytes[*line] += delta
+		}
+	}
+	c.prevTCPUp, c.prevTCPUpAt = nextTCPUp, now
 	for id, l := range c.lanes {
 		r := c.tracker.LineRate(id)
-		if r.Down >= lineBusyBps || r.Up >= lineBusyBps {
+		tcpUp := 0.0
+		if seconds > 0 {
+			tcpUp = tcpUpBytes[id] / seconds
+		}
+		uploadBusy := tcpUp >= lineUploadBusyBps || (r.Up >= lineUploadBusyBps && r.Down > 0)
+		if r.Down >= lineBusyBps || uploadBusy {
 			l.busyAt = ptr(now)
+		}
+		if uploadBusy {
+			l.uploadBusyAt = ptr(now)
 		}
 		l.peakWindow[l.peakNext] = r.Down
 		l.peakNext = (l.peakNext + 1) % len(l.peakWindow)
@@ -203,6 +243,7 @@ func (c *Core) sampleSelectedLinesLocked(s engine.Snapshot, only string) {
 			l.probeAt = nil
 			l.routeReadAt = nil
 			l.busyAt = nil
+			l.uploadBusyAt = nil
 			l.offlineAt = nil
 			delete(c.evidence, item.ID)
 		}
@@ -313,9 +354,16 @@ const (
 	confirmStaggerMS = 2000
 	// pingKeepMS: how long a busy line shows the same ping before a new one.
 	pingKeepMS = 60000
-	// lineBusyBps: routed traffic at or above this rate means the line is busy
-	// carrying real work, not silently dead.
+	// lineBusyBps: routed download traffic at or above this rate means the line
+	// is busy carrying real work, not silently dead.
 	lineBusyBps = 16 * 1024
+	// lineUploadBusyBps: upload at or above this rate on a slow asymmetric
+	// uplink (such as 1 Mbps ADSL) can fill the router's upload queue and
+	// choke downloads and internet tests.
+	lineUploadBusyBps = 8 * 1024
+	// uploadDrainMS: after an upload burst stops, the router's upload buffer
+	// can take several seconds to drain before pings and tests answer again.
+	uploadDrainMS = 5000
 )
 
 func (l *lane) downSince() (int64, bool) {
@@ -489,8 +537,12 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 		// confirmStaggerMS apart, rather than one after another up to 15 s apart:
 		// on a silent line each waits out its 10 s timeout, so in sequence the
 		// apps waited about 40 s. A line nobody waits on, or one actively
-		// downloading from remote servers, keeps that schedule.
-		confirm := waiting[item.ID] && !l.health.Offline && !l.health.AwaitingPass && c.tracker.LineRate(item.ID).Down < lineBusyBps
+		// downloading, uploading, or draining a recent upload, keeps that schedule.
+		r := c.tracker.LineRate(item.ID)
+		carryingNow := r.Down >= lineBusyBps ||
+			(r.Up >= lineUploadBusyBps && r.Down > 0) ||
+			(l.uploadBusyAt != nil && now-*l.uploadBusyAt <= uploadDrainMS)
+		confirm := waiting[item.ID] && !l.health.Offline && !l.health.AwaitingPass && !carryingNow
 		running := l.confirming
 		if l.probing {
 			running++
@@ -635,12 +687,19 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 			}
 			if result.Outcome == engine.LineFailed {
 				rate := c.tracker.LineRate(id)
-				busy := rate.Down >= lineBusyBps || rate.Up >= lineBusyBps || (l.busyAt != nil && *l.busyAt >= now)
+				busy := rate.Down >= lineBusyBps ||
+					(rate.Up >= lineUploadBusyBps && rate.Down > 0) ||
+					(l.busyAt != nil && *l.busyAt >= now) ||
+					(l.uploadBusyAt != nil && *l.uploadBusyAt >= now-uploadDrainMS)
 				if !busy && !l.health.Offline && !l.health.AwaitingPass && c.evidenceCountSinceLocked(id, now+1) >= 2 {
 					busy = true
 				}
-				if busy {
-					c.laneLogLocked(l, "probe-busy", fmt.Sprintf("%s didn't answer an internet test in time, but it is carrying traffic, so it still counts as working", c.labelLocked(id)))
+				if busy && !l.health.AwaitingPass {
+					if l.health.Offline {
+						c.laneLogLocked(l, "probe-busy", fmt.Sprintf("%s didn't answer a recovery test in time while carrying traffic", c.labelLocked(id)))
+					} else {
+						c.laneLogLocked(l, "probe-busy", fmt.Sprintf("%s didn't answer an internet test in time, but it is carrying traffic, so it still counts as working", c.labelLocked(id)))
+					}
 					return
 				}
 				if !l.health.Offline {

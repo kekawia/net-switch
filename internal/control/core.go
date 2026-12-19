@@ -104,6 +104,7 @@ type lane struct {
 	confirming         int
 	round, passedRound uint64
 	busyAt             *int64
+	uploadBusyAt       *int64
 	offlineAt          *int64
 
 	// Sustained routed internet download speed (3 consecutive polls) so a
@@ -148,6 +149,8 @@ type Core struct {
 	earlierClosed                                map[string]bool // see closeEarlierLocked
 	spreads                                      spreads         // see spread.go
 	evidence                                     map[string]map[string]int64
+	prevTCPUp                                    map[string]float64
+	prevTCPUpAt                                  int64
 	usage                                        *usage.Usage
 	exhausted                                    map[string]bool
 	closePending                                 map[string]bool
@@ -276,6 +279,8 @@ func New(ctx context.Context, o Options) (*Core, error) {
 	c.earlierClosed = map[string]bool{}
 	c.spreads = newSpreads()
 	c.evidence = map[string]map[string]int64{}
+	c.prevTCPUp = nil
+	c.prevTCPUpAt = 0
 	c.deferClosures = map[string]uint64{}
 	c.closureRetries = map[string]closureRetry{}
 	if c.op.Crash == nil {
@@ -595,7 +600,7 @@ func (c *Core) syncLanesLocked() {
 			a.routeSequence = 0
 			a.probing = false
 			a.waitingSince, a.passedAt, a.confirming = nil, 0, 0
-			a.busyAt, a.offlineAt = nil, nil
+			a.busyAt, a.uploadBusyAt, a.offlineAt = nil, nil, nil
 		}
 	}
 	for id := range c.lanes {
@@ -613,6 +618,8 @@ func (c *Core) resetLocked() {
 	c.earlierClosed = map[string]bool{}
 	c.spreads = newSpreads()
 	c.evidence = map[string]map[string]int64{}
+	c.prevTCPUp = nil
+	c.prevTCPUpAt = 0
 	c.connections = map[string]int{}
 	c.unsupportedUDP = flows.UnsupportedUDPSummary{}
 	c.monitorFailures = 0
@@ -624,7 +631,7 @@ func (c *Core) resetLocked() {
 		l.routeSequence = 0
 		l.probing = false
 		l.waitingSince, l.passedAt, l.confirming = nil, 0, 0
-		l.busyAt = nil
+		l.busyAt, l.uploadBusyAt = nil, nil
 		l.delay = nil
 		now := c.now()
 		l.health.RestartKeeping(l.health.Offline, l.health.AwaitingPass, now)

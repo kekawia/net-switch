@@ -145,7 +145,7 @@ func TestReceiveBufferFollowsTheLimit(t *testing.T) {
 	// open connects for an app with this limit, with a buffer of the system's
 	// own size, and returns a check that a few more bytes get through and which
 	// sizes the socket was told since.
-	open := func(app *limit.App, size int) (*sizedPeer, func(sizes ...int)) {
+	open := func(t *testing.T, app *limit.App, size int) (*sizedPeer, func(sizes ...int)) {
 		t.Helper()
 		peer := &sizedPeer{readyPeer: newReadyPeer(), size: size}
 		_, dial := harness(t, &testfake.Controller{Line: "A", AppLimit: app}, testfake.Dialer{TCPFunc: func(context.Context, string, netip.AddrPort) (platform.TCPConn, error) {
@@ -160,17 +160,30 @@ func TestReceiveBufferFollowsTheLimit(t *testing.T) {
 		return peer, func(sizes ...int) {
 			t.Helper()
 			peer.fill(4 << 10)
-			waitFor(t, "data stuck", func() bool { return peer.left() == 0 })
-			peer.mu.Lock()
-			defer peer.mu.Unlock()
-			if !slices.Equal(peer.sizes, sizes) {
-				t.Fatalf("receive buffers %v, want %v", peer.sizes, sizes)
+			// If the previous relay step was still inside its read loop when
+			// fill ran, fill's wake schedules one follow-up step that runs fit.
+			// Wait for both the bytes to drain and any expected resize to land.
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+				peer.mu.Lock()
+				done := peer.download.Len() == 0 && len(peer.sizes) >= len(sizes)
+				got := append([]int(nil), peer.sizes...)
+				left := peer.download.Len()
+				peer.mu.Unlock()
+				if done {
+					if !slices.Equal(got, sizes) {
+						t.Fatalf("receive buffers %v, want %v", got, sizes)
+					}
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("receive buffers %v, want %v (left %d)", got, sizes, left)
+				}
 			}
 		}
 	}
 	t.Run("started under the limit", func(t *testing.T) {
 		app := limited(100<<10, 0)
-		_, expect := open(app, 64<<10)
+		_, expect := open(t, app, 64<<10)
 		expect(16 << 10)
 		app.Way(false).Set(300 << 10)
 		expect(16<<10, 46080)
@@ -188,7 +201,7 @@ func TestReceiveBufferFollowsTheLimit(t *testing.T) {
 	for name, high := range map[string]int64{"limit gone": 0, "limit raised": 1 << 30} {
 		t.Run(name, func(t *testing.T) {
 			app := limited(0, 0)
-			peer, expect := open(app, 64<<10)
+			peer, expect := open(t, app, 64<<10)
 			peer.fill(8 << 20) // long ago, so it says nothing about the speed now
 			expect()
 			app.Way(false).Set(100 << 10)
@@ -212,7 +225,7 @@ func TestReceiveBufferFollowsTheLimit(t *testing.T) {
 	}
 	t.Run("under way before the limit", func(t *testing.T) {
 		app := limited(0, 0)
-		_, expect := open(app, 4<<20)
+		_, expect := open(t, app, 4<<20)
 		expect()
 		app.Way(false).Set(1 << 20)
 		expect(157286)
@@ -221,7 +234,7 @@ func TestReceiveBufferFollowsTheLimit(t *testing.T) {
 		expect(157286, 4<<20)
 	})
 	t.Run("outgrows the limit later", func(t *testing.T) {
-		peer, expect := open(limited(2<<20, 0), 256<<10)
+		peer, expect := open(t, limited(2<<20, 0), 256<<10)
 		expect()
 		peer.mu.Lock()
 		peer.size = 1 << 20
@@ -230,7 +243,7 @@ func TestReceiveBufferFollowsTheLimit(t *testing.T) {
 		expect(314572)
 	})
 	t.Run("no limit", func(t *testing.T) {
-		_, expect := open(nil, 4<<20)
+		_, expect := open(t, nil, 4<<20)
 		expect()
 	})
 }
