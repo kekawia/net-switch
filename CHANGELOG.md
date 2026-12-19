@@ -4,57 +4,45 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
-## [Unreleased]
+## [1.2.1] - 2026-12-19
 
-- **Uploading on a line no longer makes Net Switch mark it down.** Active TCP
-  uploads (even when upload congestion stops downloads) and two-way UDP uploads
-  now hold off extra confirming tests and excuse timed-out tests during the
-  upload and its brief router buffer drain, while a dead line with one-way UDP
-  traffic still fails over cleanly.
-- **Remote proxies work on Windows.** SOCKS5 (TCP and UDP), HTTP, and HTTPS
+To update, use **Update now** in Net Switch, or download the installer below
+and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
+
+- **Busy, uploading, or spiky lines stay up.** Active downloads and uploads no
+  longer trigger extra internet tests or false drops when latency spikes or an
+  upload slows down the line. When every line is struggling, apps stay on a
+  connected line instead of moving back onto an unplugged one.
+- **Lines that come back are noticed sooner.** When apps are already reaching
+  sites over a returning line while an old internet check is still timing out,
+  Net Switch runs a fresh check right away and brings the line back on the
+  first pass. A brief blip on one line also no longer cancels download
+  spreading on another.
+- **Remote proxies and proxy DNS work properly.** SOCKS5, HTTP, and HTTPS
   proxies sent through a physical or VPN line now connect and pass tests on
-  Windows instead of failing on the proxy handshake.
-- **DNS lookups keep working when all apps use a proxy.** Turning off **Only
-  apps I choose** on a proxy line now sends DNS lookups over your normal
-  connection as promised, instead of letting HTTP/HTTPS or TCP-only proxies
-  refuse them or letting a hostname proxy loop into itself.
-- **Local network copies and Wi-Fi changes no longer throw off Combine (Auto)
-  or download spreading.** Line top speeds are learned from sustained internet
-  traffic through Net Switch rather than raw adapter counters, Wi-Fi top speeds
-  reset when you join a different Wi-Fi network, and download spreading keeps
-  going even when older connections finish while new ones reopen.
-- **The tray panel waits for routing to start, stop, and quit.** Clicking the
-  routing switch or Quit in the tray panel no longer flashes "Net Switch isn't
-  responding." when starting or stopping takes more than a couple of seconds.
+  Windows. Turning off **Only apps I choose** on a proxy line now sends DNS
+  lookups over your normal connection as promised.
+- **Combine (Auto) and download spreading stay accurate.** Line top speeds are
+  learned from sustained internet traffic instead of local network copies or
+  short bursts, Wi-Fi top speeds reset when you join a different Wi-Fi network,
+  and download spreading keeps going even when older connections finish while
+  new ones open.
+- **The tray panel waits for routing and Quit.** Clicking the routing switch or
+  **Quit** in the tray panel no longer flashes "Net Switch isn't responding."
+  when starting or stopping takes more than a couple of seconds.
 - **Paused app speed limits stay in the app list.** Pausing an app's speed
-  limit now keeps the app visible (marked **Limit paused**) when it goes idle,
-  so you can turn its saved limit back on or clear it without waiting for it to
-  download at full speed first.
-- **Smaller reliability fixes.** Cut-off apps with site rules are refused at
-  once without waiting 300 ms, degraded lines uploading with zero download still
-  show their upload speed, failed update checks retry sooner instead of waiting
-  12 hours, simultaneous VPN discovery samples every new VPN, and Linux allows
-  local-only proxy routing without a physical line.
-- **A busy or spiky line no longer drops falsely.** A single slow connection
-  on a line that is actively downloading no longer fires extra internet tests
-  against it, and a timed-out test no longer counts when traffic crossed the
-  line or new servers answered during the test, even if traffic dipped for a
-  moment at the end.
-- **Unplugged lines stay out of the way when every line is struggling.** If one
-  line is unplugged or has no route while another line only failed an internet
-  test, apps stay on the connected line instead of moving back to the unplugged
-  one.
-- **A line that came back is noticed sooner when apps are already using it.**
-  When real apps are already receiving data from several sites over a line that
-  is still waiting on an old timed-out check, Net Switch runs a fresh HTTPS
-  check right away and brings the line back on the first pass instead of waiting
-  for a second one.
-- **A blip on one line no longer stops a download from spreading back onto
-  another.** If a second line drops briefly while the first line is still down,
-  a running download still spreads back onto the first line once it recovers.
-- **Problem reports keep more of the routing engine's log.** Repeated routine
-  health lines after one old check failure are left out, so they no longer fill
-  the report.
+  limit keeps the app visible (marked **Limit paused**) when it goes idle, so
+  you can turn the saved limit back on or clear it anytime.
+- **Smaller fixes.** Cut-off apps with site rules stop immediately instead of
+  waiting 300 ms, struggling lines that are still uploading show their upload
+  speed, failed update checks retry sooner instead of waiting 12 hours,
+  multiple VPNs discovered at once are all checked, Linux allows local-only
+  proxy routing without a physical line, and problem reports leave out repeated
+  routine health lines.
+
+The installers still aren't code-signed (see the
+[code signing policy](README.md#code-signing-policy)), so Windows SmartScreen
+may warn you: choose **More info**, then **Run anyway**.
 
 ## [1.2.0] - 2026-12-17
 

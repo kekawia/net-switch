@@ -60,6 +60,16 @@ func TestUDPExpiredOuterDeadlineRejectsReadyCookieBeforeContextTimerRuns(t *test
 	if err := o.Warm(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// Warm the test socket's holder under the fixture context so cold /proc
+	// scanning across parallel CI processes does not overrun UDPFor's 8 ms
+	// production budget before the deadline test runs.
+	rows, err := o.query(ctx, unix.AF_INET, unix.IPPROTO_UDP, tuple.Source, tuple.Destination)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("fixture socket query: %+v %v", rows, err)
+	}
+	if warmed, err := o.holders(ctx, rows[0]); err != nil || warmed.PID != uint32(os.Getpid()) || warmed.AppID == "" {
+		t.Fatalf("fixture must warm a real known holder: %+v %v", warmed, err)
+	}
 	known, err := o.UDPFor(ctx, tuple)
 	if err != nil || known.PID != uint32(os.Getpid()) || known.AppID == "" || known.Generation == "" {
 		t.Fatalf("fixture must first establish a cached real owner: %+v %v", known, err)

@@ -218,6 +218,9 @@ func TestUDPCacheReleasesUnreferencedLiveSockets(t *testing.T) {
 	if err := o.Warm(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// Put this test process first in the holder scan so parallel CI test
+	// processes under the same UID do not exhaust the 8 ms lookup budget.
+	o.rememberPID(uint32(os.Getuid()), uint32(os.Getpid()))
 	var keys []netip.AddrPort
 	var owners []platform.Owner
 	var cutoff time.Time
@@ -729,6 +732,7 @@ func TestUDPFirstDestinationUsesOneExactQuery(t *testing.T) {
 			if err := o.Warm(ctx); err != nil {
 				t.Fatal(err)
 			}
+			o.rememberPID(uint32(os.Getuid()), uint32(os.Getpid()))
 			before := diagSequence.Load()
 			owner, err := o.UDPFor(ctx, tuple)
 			if err != nil || owner.PID != uint32(os.Getpid()) {
