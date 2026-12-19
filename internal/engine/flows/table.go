@@ -418,6 +418,7 @@ func (f *ticket) ResolveNamed(owner platform.Owner, name string) (flowapi.Decisi
 	if combined {
 		t.balancer.noteAdmitLocked(d.Line, f.handshake)
 		f.countedHandshake = f.handshake
+		t.k.Add(1)
 	}
 	f.resolved = true
 	if t.lineRefs == nil {
@@ -427,7 +428,6 @@ func (f *ticket) ResolveNamed(owner platform.Owner, name string) (flowapi.Decisi
 	if !udp {
 		t.clearRejectWaitingLocked(platform.Tuple{Source: f.record.Source, Destination: f.record.Destination})
 	}
-	t.k.Add(1)
 	t.gauges.Admitted++
 	return d, nil
 }

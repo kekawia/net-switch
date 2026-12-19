@@ -103,9 +103,10 @@ type lane struct {
 	passedAt           int64
 	confirming         int
 	round, passedRound uint64
-	busyAt             *int64
-	uploadBusyAt       *int64
-	offlineAt          *int64
+	busyAt       *int64
+	uploadBusyAt *int64
+	offlineAt    *int64
+	failbackAt   *int64
 
 	// Sustained routed internet download speed (3 consecutive polls) so a
 	// 1-second burst or local LAN copy cannot inflate stored line peaks.
@@ -600,7 +601,7 @@ func (c *Core) syncLanesLocked() {
 			a.routeSequence = 0
 			a.probing = false
 			a.waitingSince, a.passedAt, a.confirming = nil, 0, 0
-			a.busyAt, a.uploadBusyAt, a.offlineAt = nil, nil, nil
+			a.busyAt, a.uploadBusyAt, a.offlineAt, a.failbackAt = nil, nil, nil, nil
 		}
 	}
 	for id := range c.lanes {
@@ -631,7 +632,7 @@ func (c *Core) resetLocked() {
 		l.routeSequence = 0
 		l.probing = false
 		l.waitingSince, l.passedAt, l.confirming = nil, 0, 0
-		l.busyAt, l.uploadBusyAt = nil, nil
+		l.busyAt, l.uploadBusyAt, l.failbackAt = nil, nil, nil
 		l.delay = nil
 		now := c.now()
 		l.health.RestartKeeping(l.health.Offline, l.health.AwaitingPass, now)

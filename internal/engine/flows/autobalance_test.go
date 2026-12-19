@@ -524,6 +524,45 @@ func TestManualCombineKeepsDeterministicShares(t *testing.T) {
 	}
 }
 
+func TestManualCombineCounterIgnoresPinnedFlows(t *testing.T) {
+	now := time.Date(2026, 12, 19, 20, 0, 0, 0, time.UTC)
+	tbl := makeAutoTable(t, &now, false, map[string]uint64{"cable": 500_000, "wifi": 500_000})
+
+	// Interleave pinned flows between Shared flows. Previously each pinned flow
+	// incremented t.k, which could push consecutive Shared flows onto the same line.
+	counts := map[string]int{}
+	port := uint16(46200)
+	for i := range 20 {
+		p1, pLine := admitFlow(t, tbl, "pinned", port)
+		port++
+		if pLine != "wifi" {
+			t.Fatalf("pinned flow went to %s, want wifi", pLine)
+		}
+		p1.Close()
+
+		tk, line := admitFlow(t, tbl, "shared-app", port)
+		port++
+		counts[line]++
+		tk.Close()
+
+		// Also interleave a second pinned flow on another line on odd iterations.
+		if i%2 == 1 {
+			p2, p2Line := admitFlow(t, tbl, "pinned-cable", port)
+			port++
+			if p2Line != "cable" {
+				t.Fatalf("pinned-cable flow went to %s, want cable", p2Line)
+			}
+			p2.Close()
+		}
+	}
+	if counts["cable"] != 10 || counts["wifi"] != 10 {
+		t.Fatalf("manual 50/50 split skewed by pinned flows: %v", counts)
+	}
+	if got := tbl.k.Load(); got != 20 {
+		t.Fatalf("combined counter advanced to %d for 20 shared flows (pinned flows leaked into k)", got)
+	}
+}
+
 func TestAutoBalanceLongSampleGapMeasuresTrueRate(t *testing.T) {
 	now := time.Date(2026, 11, 19, 20, 0, 0, 0, time.UTC)
 	tbl := makeAutoTable(t, &now, true, map[string]uint64{"cable": 500_000, "wifi": 500_000})

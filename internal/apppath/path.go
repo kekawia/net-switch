@@ -7,9 +7,15 @@ import (
 	"strings"
 )
 
-const version = `[0-9]+(?:\.[0-9]+)+`
+const (
+	version    = `[0-9]+(?:\.[0-9]+)+`
+	versionRev = version + `-[0-9]+`
+	buildHash  = `[0-9a-fA-F]{8,64}`
+)
 
 var folder = regexp.MustCompile(`(?i)^(app-|v)?(` + version + `)$`)
+var folderRev = regexp.MustCompile(`(?i)^(app-|v)?(` + versionRev + `)$`)
+var hashFolder = regexp.MustCompile(`^` + buildHash + `$`)
 var store = regexp.MustCompile(`(?i)^([^_]+)_(` + version + `)(_(?:x64|x86|arm64|arm|neutral)__[^_]+)$`)
 
 type Rules struct {
@@ -47,18 +53,27 @@ var Linux = Rules{
 
 func parts(s string, rules Rules, pattern bool) string {
 	segments := strings.Split(s, rules.Separator)
+	prevVersion := false
 	for i, segment := range segments {
-		before, after, variable := segment, "", false
+		before, after, middlePat, variable := segment, "", "", false
+		isVersion := false
 		if i < len(segments)-1 {
 			if a, b, ok := rules.VersionFolder(segment); ok {
-				before, after, variable = a, b, true
+				before, after, middlePat, variable = a, b, rules.VersionPattern, true
+				isVersion = true
+			} else if m := folderRev.FindStringSubmatch(segment); m != nil {
+				before, after, middlePat, variable = m[1], "", versionRev, true
+				isVersion = true
+			} else if prevVersion && hashFolder.MatchString(segment) {
+				before, after, middlePat, variable = "", "", buildHash, true
 			}
 		}
+		prevVersion = isVersion
 		middle := ""
 		if variable {
 			middle = "*"
 			if pattern {
-				middle = rules.VersionPattern
+				middle = middlePat
 			}
 		}
 		if pattern {

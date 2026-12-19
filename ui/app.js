@@ -615,9 +615,70 @@ function clearResolvedActionError() {
   }
 }
 
+// Off-line or pre-routing connections an app still holds relative to value
+// (a line ID, or null for Shared). Used so clicking its chosen line moves or
+// spreads lingering connections, and for the app panel's quiet status note.
+function appOffLineState(app, value = choiceOf(app)) {
+  if (!routingOn() || app.blocked) return { offCount: 0, offLines: [], outsideCount: 0, oneLineShared: false };
+  const shared = value === null && combining() && Boolean(state?.combine?.active);
+  const outsideByLine = app.outside?.byLine ?? {};
+  if (shared) {
+    const outsideCount = Number(app.outside?.connections ?? 0);
+    const activeRouted = Object.entries(app.connections ?? {}).filter(([, n]) => n > 0);
+    const oneLineShared = activeRouted.length === 1 && activeRouted[0][1] >= 2;
+    return { offCount: 0, offLines: [], outsideCount, oneLineShared };
+  }
+  const home = value ? lineById(value) : mainLine();
+  const target = home?.target ?? home?.id ?? value;
+  if (!target) return { offCount: 0, offLines: [], outsideCount: 0, oneLineShared: false };
+  const placeTargets = new Set((app.places ?? []).map((p) => lineById(p.line)?.target ?? p.line));
+  let offCount = 0;
+  let outsideCount = 0;
+  const offLines = new Set();
+  for (const [id, n] of Object.entries(app.connections ?? {})) {
+    if (n > 0 && id !== target && !placeTargets.has(id)) {
+      offCount += n;
+      offLines.add(id);
+    }
+  }
+  for (const [id, n] of Object.entries(outsideByLine)) {
+    if (n > 0 && id !== target && !placeTargets.has(id)) {
+      offCount += n;
+      outsideCount += n;
+      offLines.add(id);
+    }
+  }
+  return { offCount, offLines: [...offLines], outsideCount, oneLineShared: false };
+}
+
+function appCanRetryMove(app, value) {
+  if (!app.reconnectable) return false;
+  const info = appOffLineState(app, value);
+  return info.offCount > 0 || info.outsideCount > 0 || info.oneLineShared;
+}
+
+// Quiet status note in the app panel only when Windows shares the connections
+// so Net Switch cannot move them automatically.
+function appLineNote(app) {
+  if (!routingOn() || app.blocked || app.reconnectable || chosenLineTrouble(app)) return '';
+  const info = appOffLineState(app);
+  if (info.offCount > 0) {
+    const one = info.offCount === 1;
+    const noun = one ? 'connection still uses' : 'connections still use';
+    const names = info.offLines.map((id) => lineById(id)?.label ?? id).join(' and ');
+    return `${info.offCount} ${noun} ${names}. ${one ? 'Windows shares it, so it moves on its own.' : 'Windows shares them, so they move on their own.'}`;
+  }
+  if (info.outsideCount > 0) {
+    const one = info.outsideCount === 1;
+    const noun = one ? 'older connection opened before routing' : 'older connections opened before routing';
+    return `${info.outsideCount} ${noun}. ${one ? 'Windows shares it, so it moves on its own.' : 'Windows shares them, so they move on their own.'}`;
+  }
+  return '';
+}
+
 // Picking a line, or Shared, for an app that is cut off also lets it back on.
 async function chooseLine(app, value) {
-  if ((!app.blocked && choiceOf(app) === value) || pendingLine.has(app.key)) return;
+  if ((!app.blocked && choiceOf(app) === value && !appCanRetryMove(app, value)) || pendingLine.has(app.key)) return;
   pendingLine.set(app.key, value ?? '');
   actionError = null;
   failedAction = null;
@@ -2850,7 +2911,7 @@ function buildAppPanel(app) {
       ? h('p', { class: 'setting-help', text: 'Internet access is cut. Pick a line to turn it back on.' })
       : trouble
         ? h('p', { class: 'setting-help', text: trouble })
-        : null,
+        : h('p', { class: 'setting-help', 'data-live': 'line-note', hidden: true }),
   );
 
   const places = app.places ?? [];
@@ -4554,6 +4615,12 @@ function renderPanel() {
       const text = measuring() && !app.blocked ? appRateText(app) : '';
       detail.hidden = !text;
       setText(detail, text);
+    }
+    const note = dialog.querySelector('[data-live="line-note"]');
+    if (note) {
+      const text = appLineNote(app);
+      note.hidden = !text;
+      setText(note, text);
     }
   }
   if (!dialog.open) openDrawer();
