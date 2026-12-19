@@ -255,10 +255,25 @@ func mergeUsage(old, recent usage.Saved, first *usage.Routed) usage.Saved {
 		}
 	}
 	// Peaks timed by arrival never mix with timed ones (usage.TimePeaks): a
-	// reset must not bring back the value it dropped.
+	// reset must not bring back the value it dropped. Likewise, never mix peaks
+	// from two different Wi-Fi networks (PeakSSIDs).
+	for id, ssid := range old.PeakSSIDs {
+		if ssid == "" {
+			continue
+		}
+		if recent.PeakSSIDs == nil {
+			recent.PeakSSIDs = map[string]string{}
+		}
+		if recent.PeakSSIDs[id] == "" {
+			recent.PeakSSIDs[id] = ssid
+		}
+	}
 	switch {
 	case old.PeaksTimed == recent.PeaksTimed:
 		for id, peak := range old.Peaks {
+			if recent.PeakSSIDs[id] != "" && old.PeakSSIDs[id] != "" && recent.PeakSSIDs[id] != old.PeakSSIDs[id] {
+				continue
+			}
 			recent.Peaks[id] = max(recent.Peaks[id], peak)
 		}
 	case old.PeaksTimed:

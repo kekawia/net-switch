@@ -274,14 +274,14 @@ func (c *Core) State() map[string]any {
 			})
 		}
 	}
-	// Apps with places, a limit or cut off stay listed while they have no
-	// connections, so they can be changed back.
+	// Apps with places, a saved limit (active or paused), or cut off stay
+	// listed while they have no connections, so they can be changed back.
 	var keptPaths []string
 	for _, a := range c.placesLocked() {
 		keptPaths = append(keptPaths, a.Path)
 	}
 	keptPaths = append(keptPaths, c.blockedAppsLocked()...)
-	for _, l := range c.activeLimitsLocked() {
+	for _, l := range c.limitsLocked() {
 		keptPaths = append(keptPaths, l.Path)
 	}
 	rows := apps.MergeRowsWith(c.tracker.Snapshot(c.pinsLocked()), c.outside, c.pinsLocked(), c.pathRules())

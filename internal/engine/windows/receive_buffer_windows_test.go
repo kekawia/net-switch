@@ -73,14 +73,30 @@ func TestTCPReceiveBufferShrinksAndGrowsBack(t *testing.T) {
 				t.Fatalf("at %d bytes the download stopped %d bytes short", size, end-taken)
 			}
 		}
-		time.Sleep(300 * time.Millisecond)
+		// Wait for the sender to fill the resized buffer (a busy CI runner can
+		// take over 300 ms to refill 2 MiB over loopback), then let it settle
+		// briefly so an unshrunk buffer still trips the upper bound.
+		var unread int
+		fillDeadline := time.Now().Add(2 * time.Second)
+		for {
+			time.Sleep(50 * time.Millisecond)
+			info, err := readTCPInfo(c.handle.Handle("TCP bytes arrived"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			unread = int(info.BytesIn - taken)
+			if unread >= size/2 || time.Now().After(fillDeadline) {
+				break
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
 		info, err := readTCPInfo(c.handle.Handle("TCP bytes arrived"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		// Winsock and TCP each hold about the buffer's size: together up to 3
 		// times it in 25 runs, and over 13 times where it didn't shrink.
-		unread := int(info.BytesIn - taken)
+		unread = int(info.BytesIn - taken)
 		t.Logf("a %d byte buffer holds %d unread bytes", size, unread)
 		if unread < size/2 || unread > 4*size {
 			t.Errorf("a connection with a %d byte buffer took in %d bytes nobody read", size, unread)

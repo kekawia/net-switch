@@ -106,6 +106,12 @@ type lane struct {
 	busyAt             *int64
 	offlineAt          *int64
 
+	// Sustained routed internet download speed (3 consecutive polls) so a
+	// 1-second burst or local LAN copy cannot inflate stored line peaks.
+	peakWindow [3]float64
+	peakNext   int
+	peakCount  int
+
 	missingAt    *int64
 	missingReads int
 	logged       map[string]int64
@@ -364,13 +370,20 @@ func (c *Core) pinsLocked() apps.Pins {
 	return p
 }
 func (c *Core) save(changes map[string]any, remove ...string) error {
-	return c.saveWithAddedLine(changes, "", remove...)
+	return c.saveWithAddedLines(changes, nil, remove...)
+}
+
+func (c *Core) saveWithAddedLine(changes map[string]any, addedID string, remove ...string) error {
+	if addedID == "" {
+		return c.saveWithAddedLines(changes, nil, remove...)
+	}
+	return c.saveWithAddedLines(changes, []string{addedID}, remove...)
 }
 
 // Live additions must publish settings and sampled lane state together, and
-// build the first durable revision from that complete state. addedID is a new
-// identity, so journal failure can discard its lane without touching others.
-func (c *Core) saveWithAddedLine(changes map[string]any, addedID string, remove ...string) error {
+// build the first durable revision from that complete state. addedIDs are new
+// identities, so journal failure can discard their lanes without touching others.
+func (c *Core) saveWithAddedLines(changes map[string]any, addedIDs []string, remove ...string) error {
 	if c.op.ServiceMode {
 		c.applyMu.Lock()
 		defer c.applyMu.Unlock()
@@ -398,10 +411,12 @@ func (c *Core) saveWithAddedLine(changes map[string]any, addedID string, remove 
 			}
 		}
 		c.values = next
-		if addedID != "" {
+		if len(addedIDs) > 0 {
 			c.syncLanesLocked()
 			if snapshot := c.op.Engine.Snapshot(); snapshot.Status == "on" {
-				c.sampleSelectedLinesLocked(snapshot, addedID)
+				for _, id := range addedIDs {
+					c.sampleSelectedLinesLocked(snapshot, id)
+				}
 			}
 		}
 		p := c.policyLocked()
@@ -410,9 +425,9 @@ func (c *Core) saveWithAddedLine(changes map[string]any, addedID string, remove 
 		if _, err := c.persistRevision(p, intents); err != nil {
 			c.mu.Lock()
 			c.values = old
-			if addedID != "" {
-				delete(c.lanes, addedID)
-				delete(c.evidence, addedID)
+			for _, id := range addedIDs {
+				delete(c.lanes, id)
+				delete(c.evidence, id)
 			}
 			c.mu.Unlock()
 			return err
@@ -1558,6 +1573,7 @@ func (c *Core) followAdapters() error {
 	now := c.now()
 	changed := false
 	vpnStateChanged := false
+	peakReset := false
 	notes := []string{}
 	renamed := [][2]string{}
 	if len(items) == 0 {
@@ -1644,6 +1660,11 @@ func (c *Core) followAdapters() error {
 				}
 				changed = true
 			}
+			if ssid := js.Text(found["ssid"]); ssid != "" && c.usage.NoteSSID(l.ID, ssid) {
+				ln.peakCount = 0
+				peakReset = true
+				notes = append(notes, fmt.Sprintf("%s joined %s; learning its top speed again", l.Label, ssid))
+			}
 			continue
 		}
 		if ln.missingAt == nil {
@@ -1674,7 +1695,7 @@ func (c *Core) followAdapters() error {
 		}
 	}
 	removedVPNs := c.removedVPNsLocked()
-	addedVPNID := ""
+	var addedVPNIDs []string
 	for _, vpn := range c.vpnAdapters {
 		if vpn["connected"] != true || len(items) >= 8 {
 			continue
@@ -1711,22 +1732,28 @@ func (c *Core) followAdapters() error {
 			Weight:     1,
 		}
 		items = append(items, vpnLine)
-		if addedVPNID == "" {
-			addedVPNID = id
-		}
+		addedVPNIDs = append(addedVPNIDs, id)
 		changed = true
 		notes = append(notes, fmt.Sprintf("detected VPN %s (%s)", vpnLine.Label, alias))
 	}
 	c.mu.Unlock()
+	if peakReset {
+		_ = c.SaveUsage()
+		if !changed {
+			for _, note := range notes {
+				c.log("%s", note)
+			}
+		}
+	}
 	if !changed {
-		if vpnStateChanged && c.op.Engine.Snapshot().Status == "on" {
+		if (vpnStateChanged || peakReset) && c.op.Engine.Snapshot().Status == "on" {
 			if err := c.applyPolicy(c.ctx, true); err != nil {
 				c.log("could not apply VPN state policy: %v", err)
 			}
 		}
 		return nil
 	}
-	if err := c.saveWithAddedLine(map[string]any{"lines": items}, addedVPNID); err != nil {
+	if err := c.saveWithAddedLines(map[string]any{"lines": items}, addedVPNIDs); err != nil {
 		return err
 	}
 	for _, note := range notes {
@@ -1754,7 +1781,7 @@ func (c *Core) followAdapters() error {
 	c.mu.Lock()
 	c.syncLanesLocked()
 	c.mu.Unlock()
-	if c.op.ServiceMode && addedVPNID != "" && c.op.Engine.Snapshot().Status == "on" {
+	if c.op.ServiceMode && len(addedVPNIDs) > 0 && c.op.Engine.Snapshot().Status == "on" {
 		if err := c.ApplyPolicy(c.ctx); err != nil {
 			c.log("could not apply auto-discovered VPN policy: %v", err)
 		}

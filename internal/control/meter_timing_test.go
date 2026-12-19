@@ -111,3 +111,81 @@ func TestUsageMergeNeverMixesArrivalTimedPeaks(t *testing.T) {
 		t.Fatal("timed peaks no longer merge by the higher one", got.Peaks)
 	}
 }
+
+// Local LAN transfers cross the hardware adapter without entering Net Switch.
+// Peaks must come from sustained routed internet speeds so a 60 MB/s LAN copy
+// or a 1-second burst never skews Auto shares or disables download spreading.
+func TestPeaksIgnoreLANTrafficBurstsAndResetOnWiFiNetworkChange(t *testing.T) {
+	d := startDownload(t, map[string]any{"combineMode": "auto"})
+
+	// A 60 MB/s LAN copy on Ethernet alone (no routed traffic) leaves Peaks empty.
+	for i := range 5 {
+		d.rx["Ethernet"] += 60_000_000
+		d.c.HelperLine(timedMeters(int(d.rx["Ethernet"]), int64(5000+i*1000)))
+		d.clock.advance(1000)
+		if err := d.c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := d.c.usage.Peaks["a1"]; got != 0 {
+		t.Fatalf("LAN copy inflated cable peak to %.0f B/s, want 0", got)
+	}
+
+	// A 1-second 20 MB/s routed spike followed by 2 MB/s steady download records
+	// only the sustained 2 MB/s rate (not the 1-second spike).
+	d.open("a1", 1, 20_000_000)
+	d.wait(1)
+	d.flows[0].rate = 2_000_000
+	d.wait(4)
+	if got := d.c.usage.Peaks["a1"]; got < 1_900_000 || got > 2_100_000 {
+		t.Fatalf("cable peak after spike + steady 2 MB/s = %.0f B/s, want ~2000000", got)
+	}
+	// When the line slows down to 500 KB/s sustained, PeakAt stays intact across
+	// polls so the stored peak fades toward the new speed instead of freezing.
+	beforeFade := d.c.usage.Peaks["a1"]
+	d.flows[0].rate = 500_000
+	d.wait(30)
+	if afterFade := d.c.usage.Peaks["a1"]; afterFade >= beforeFade {
+		t.Fatalf("cable peak did not fade after 30s at 500 KB/s: before=%.0f after=%.0f", beforeFade, afterFade)
+	}
+
+	// Moving Wi-Fi from a fast home SSID to a slower hotel SSID clears Wi-Fi's
+	// stored peak, and mergeUsage never brings back the old SSID's peak.
+	d.c.mu.Lock()
+	d.c.usage.Peaks["b2"] = 50_000_000
+	d.c.mu.Unlock()
+	applySSID := func(ssid string) {
+		t.Helper()
+		network := map[string]any{
+			"readAt": float64(d.clock.Now().UnixMilli()),
+			"adapters": []any{
+				map[string]any{"alias": "Ethernet", "status": "Up", "gateway": "192.0.2.254", "ipv4s": []any{"192.0.2.1"}},
+				map[string]any{"alias": "Wi-Fi", "status": "Up", "ssid": ssid, "gateway": "192.0.2.253", "ipv4s": []any{"192.0.2.2"}},
+			},
+			"defaultRoutes": []any{map[string]any{"interfaceAddress": "192.0.2.1"}, map[string]any{"interfaceAddress": "192.0.2.2"}},
+		}
+		if err := d.c.ApplyNetwork(context.Background(), network, d.c.generation, d.c.networkIssued.Add(1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applySSID("HomeWiFi")
+	if got := d.c.usage.Peaks["b2"]; got != 50_000_000 {
+		t.Fatalf("first SSID observation dropped peak: %.0f", got)
+	}
+	applySSID("HotelWiFi")
+	if got := d.c.usage.Peaks["b2"]; got != 0 || d.c.usage.PeakSSIDs["b2"] != "HotelWiFi" {
+		t.Fatalf("SSID change kept stale peak: peak=%.0f ssid=%q", got, d.c.usage.PeakSSIDs["b2"])
+	}
+	oldSaved := emptyUsageSaved()
+	oldSaved.PeaksTimed = true
+	oldSaved.Peaks["b2"] = 50_000_000
+	oldSaved.PeakSSIDs = map[string]string{"b2": "HomeWiFi"}
+	recentSaved := emptyUsageSaved()
+	recentSaved.PeaksTimed = true
+	recentSaved.Peaks["b2"] = 3_000_000
+	recentSaved.PeakSSIDs = map[string]string{"b2": "HotelWiFi"}
+	merged := mergeUsage(oldSaved, recentSaved, nil)
+	if merged.Peaks["b2"] != 3_000_000 || merged.PeakSSIDs["b2"] != "HotelWiFi" {
+		t.Fatalf("mergeUsage mixed peaks across Wi-Fi SSIDs: %+v", merged)
+	}
+}

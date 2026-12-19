@@ -303,6 +303,13 @@ type FlowDialer interface {
 	OpenFlowUDP(context.Context, string, bool, FlowIdentity) (UDPConn, error)
 }
 
+// BlockingDialer optionally opens a line-bound TCP connection that supports
+// blocking Read/Write/SetDeadline calls. Outbound proxy tunnels use it on
+// platforms whose primary relay DialTCP returns a readiness-only socket.
+type BlockingDialer interface {
+	DialBlockingTCP(context.Context, string, netip.AddrPort) (TCPConn, error)
+}
+
 // DestinationDialer lets an adapter ask the OS to choose a source address for
 // the first datagram, then bind it for the lifetime of an unconnected mapping.
 // This preserves endpoint-independent mapping on interfaces with many addresses.

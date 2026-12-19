@@ -501,9 +501,10 @@ func buildFlyoutLine(line map[string]any, index, count int, ctx flyoutContext) F
 	// A line that doesn't work and carries nothing shows a dash, not a speed of 0.
 	if rate := childMap(line, "rate"); ctx.routingOn && rate != nil {
 		down := numberVal(rate, "down")
+		upRate := numberVal(rate, "up")
 		up := flagVal(line, "connected") && textVal(line, "problem") == ""
-		if up || down > 0 {
-			row.Speed, row.Upload = Rate(down), Rate(numberVal(rate, "up"))
+		if up || down > 0 || upRate > 0 {
+			row.Speed, row.Upload = Rate(down), Rate(upRate)
 		}
 	}
 

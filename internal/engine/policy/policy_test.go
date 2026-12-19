@@ -233,3 +233,70 @@ func TestVPNAndProxyMainLineBlockWhenDown(t *testing.T) {
 		t.Fatalf("pinned app on cable with blocked proxy main: got (%+v, %v)", d, err)
 	}
 }
+
+func TestProxyDNSUsesNormalConnectionAndBlockedAppStaysBlocked(t *testing.T) {
+	dnsDest := Destination{AddrPort: netip.MustParseAddrPort("1.1.1.1:53")}
+	webDest := Destination{AddrPort: netip.MustParseAddrPort("1.1.1.1:443")}
+
+	// Proxy at Lines[0] (onlyChosen=false), carrier=cable, plus a wifi fallback.
+	cfg := Config{
+		Lines: []platform.Line{
+			{ID: "px", Proxy: &platform.ProxyLine{Protocol: "http", Server: "proxy.example.com:8080", Carrier: "cable"}},
+			{ID: "cable", Interface: "Ethernet"},
+			{ID: "wifi", Interface: "Wi-Fi"},
+		},
+		AppLines:    map[string]string{"curl": "px"},
+		BlockedApps: []string{"cutoff"},
+		Places: map[string][]Place{
+			"cutoff": {{Name: "example.com", Line: "cable"}},
+		},
+	}
+	p := compile(t, cfg)
+
+	// Unpinned DNS (e.g. OS resolver or engine hostname resolution) routes over
+	// the proxy's carrier instead of entering the HTTP proxy (which refuses UDP).
+	if d, _, err := p.DecideWith(platform.Owner{AppID: "svchost"}, 51234, false, dnsDest, 1, nil); err != nil || d.Line != "cable" {
+		t.Fatalf("unpinned DNS with proxy main = (%+v, %v), want cable", d, err)
+	}
+	// Normal non-DNS traffic still follows the proxy.
+	if d, _, err := p.DecideWith(platform.Owner{AppID: "browser"}, 51234, false, webDest, 1, nil); err != nil || d.Line != "px" {
+		t.Fatalf("unpinned web with proxy main = (%+v, %v), want px", d, err)
+	}
+	// A pinned app's direct UDP:53 lookup also uses the normal line.
+	if d, _, err := p.DecideWith(platform.Owner{AppID: "curl"}, 51234, false, dnsDest, 1, nil); err != nil || d.Line != "cable" {
+		t.Fatalf("pinned DNS on proxy = (%+v, %v), want cable", d, err)
+	}
+	// A cut-off app stays blocked even on port 53, and WantsName is false so it
+	// is refused immediately instead of waiting up to 300 ms for a first message.
+	if _, _, err := p.DecideWith(platform.Owner{AppID: "cutoff"}, 51234, false, dnsDest, 1, nil); !errors.Is(err, ErrAppBlocked) {
+		t.Fatalf("cut-off app DNS = %v, want ErrAppBlocked", err)
+	}
+	if p.WantsName(platform.Owner{AppID: "cutoff"}) {
+		t.Fatal("cut-off app with site place must not wait for first message")
+	}
+
+	// When the proxy is down and blocked (fallback=false), non-DNS traffic stays
+	// blocked, while DNS still resolves via carrier so hostname probes recover.
+	cfgBlocked := cfg
+	cfgBlocked.Blocked = []string{"px"}
+	pb := compile(t, cfgBlocked)
+	if _, _, err := pb.DecideWith(platform.Owner{AppID: "browser"}, 51234, false, webDest, 1, nil); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("web on blocked proxy = %v, want ErrBlocked", err)
+	}
+	if d, _, err := pb.DecideWith(platform.Owner{AppID: "svchost"}, 51234, false, dnsDest, 1, nil); err != nil || d.Line != "cable" {
+		t.Fatalf("DNS on blocked proxy = (%+v, %v), want cable", d, err)
+	}
+
+	// Local carrier proxy (127.0.0.1) uses the primary physical line for DNS.
+	localCfg := Config{
+		Lines: []platform.Line{
+			{ID: "px", Proxy: &platform.ProxyLine{Protocol: "socks5", Server: "127.0.0.1:1080", Carrier: "local"}},
+			{ID: "vpn", Interface: "ProtonVPN", VPN: true},
+			{ID: "cable", Interface: "Ethernet"},
+		},
+	}
+	pl := compile(t, localCfg)
+	if d, _, err := pl.DecideWith(platform.Owner{AppID: "svchost"}, 51234, false, dnsDest, 1, nil); err != nil || d.Line != "cable" {
+		t.Fatalf("DNS on local-carrier proxy = (%+v, %v), want cable", d, err)
+	}
+}

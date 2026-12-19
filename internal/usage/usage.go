@@ -80,6 +80,9 @@ type Saved struct {
 	// PeaksTimed says Peaks come from readings timed where they were taken
 	// (TimePeaks). Absent, as in 0.3.x records, until such a reading arrives.
 	PeaksTimed bool `json:"peaksTimed,omitempty"`
+	// PeakSSIDs remembers which Wi-Fi network each line's peak was learned on,
+	// so moving to a different Wi-Fi network forgets the old network's speed.
+	PeakSSIDs map[string]string `json:"peakSsids,omitempty"`
 }
 type Usage struct {
 	Saved
@@ -121,6 +124,37 @@ func (u *Usage) Load(saved map[string]any) {
 		}
 	}
 	u.PeaksTimed, _ = saved["peaksTimed"].(bool)
+	if items, ok := saved["peakSsids"].(map[string]any); ok {
+		for id, v := range items {
+			if s, ok := v.(string); ok && s != "" {
+				if u.PeakSSIDs == nil {
+					u.PeakSSIDs = map[string]string{}
+				}
+				u.PeakSSIDs[id] = s
+			}
+		}
+	}
+}
+
+// NoteSSID records the Wi-Fi network name a line is currently on. When the
+// line joins a different Wi-Fi network, its stored peak is cleared so Auto
+// shares and download spreading learn the new network's speed instead of
+// holding on to an older faster network's peak for hours.
+func (u *Usage) NoteSSID(id, ssid string) bool {
+	if id == "" || ssid == "" {
+		return false
+	}
+	if u.PeakSSIDs == nil {
+		u.PeakSSIDs = map[string]string{}
+	}
+	prev := u.PeakSSIDs[id]
+	u.PeakSSIDs[id] = ssid
+	if prev == "" || prev == ssid {
+		return false
+	}
+	delete(u.Peaks, id)
+	delete(u.PeakAt, id)
+	return true
 }
 
 // TimePeaks is called when line readings start carrying the time they were
@@ -162,6 +196,14 @@ func (u *Usage) KeepOnly(ids []string) {
 			delete(u.PeakAt, id)
 		}
 	}
+	for id := range u.PeakSSIDs {
+		if !keep[id] {
+			delete(u.PeakSSIDs, id)
+		}
+	}
+	if len(u.PeakSSIDs) == 0 {
+		u.PeakSSIDs = nil
+	}
 }
 func (u *Usage) Ingest(items []lines.Line, counterOf func(lines.Line) *Counter, rateOf func(lines.Line) *float64, now int64) {
 	for _, line := range items {
@@ -185,7 +227,9 @@ func (u *Usage) Ingest(items []lines.Line, counterOf func(lines.Line) *Counter, 
 			u.Counters[line.ID] = *counter
 		}
 		u.Lines[line.ID] = entry
-		u.NotePeak(line.ID, rateOf(line), now)
+		if rateOf != nil {
+			u.NotePeak(line.ID, rateOf(line), now)
+		}
 	}
 }
 func (u *Usage) NotePeak(id string, rate *float64, now int64) {

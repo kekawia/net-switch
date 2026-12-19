@@ -16,12 +16,14 @@ import (
 )
 
 const (
-	PollInterval       = time.Second
-	RequestTimeout     = 2500 * time.Millisecond
-	QuitRequestTimeout = 35 * time.Second
-	QuitDeadline       = 45 * time.Second
-	FailureLimit       = 3
-	OpenDebounce       = 1500 * time.Millisecond
+	PollInterval          = time.Second
+	RequestTimeout        = 2500 * time.Millisecond
+	ActionRequestTimeout  = 10 * time.Second
+	RoutingRequestTimeout = 35 * time.Second
+	QuitRequestTimeout    = 35 * time.Second
+	QuitDeadline          = 45 * time.Second
+	FailureLimit          = 3
+	OpenDebounce          = 1500 * time.Millisecond
 )
 
 // ErrUnauthorized indicates Control rejected the current session token.
@@ -124,12 +126,12 @@ func (c *Client) FetchState(ctx context.Context) (map[string]any, error) {
 }
 
 func (c *Client) SetRouting(ctx context.Context, on bool) error {
-	_, err := c.doJSON(ctx, http.MethodPost, "/api/routing", map[string]any{"on": on}, RequestTimeout)
+	_, err := c.doJSON(ctx, http.MethodPost, "/api/routing", map[string]any{"on": on}, RoutingRequestTimeout)
 	return err
 }
 
 func (c *Client) SetCombine(ctx context.Context, on bool) error {
-	_, err := c.doJSON(ctx, http.MethodPost, "/api/combine", map[string]any{"on": on}, RequestTimeout)
+	_, err := c.doJSON(ctx, http.MethodPost, "/api/combine", map[string]any{"on": on}, ActionRequestTimeout)
 	return err
 }
 
@@ -141,12 +143,12 @@ func (c *Client) SetAppLine(ctx context.Context, path string, line *string) erro
 	_, err := c.doJSON(ctx, http.MethodPost, "/api/app-line", map[string]any{
 		"path": path,
 		"line": target,
-	}, RequestTimeout)
+	}, ActionRequestTimeout)
 	return err
 }
 
 func (c *Client) DismissUpdate(ctx context.Context, version string) error {
-	_, err := c.doJSON(ctx, http.MethodPost, "/api/update/dismiss", map[string]any{"version": version}, RequestTimeout)
+	_, err := c.doJSON(ctx, http.MethodPost, "/api/update/dismiss", map[string]any{"version": version}, ActionRequestTimeout)
 	return err
 }
 
@@ -155,7 +157,7 @@ func (c *Client) CheckForUpdate(ctx context.Context) (map[string]any, error) {
 }
 
 func (c *Client) ApplyUpdateState(ctx context.Context, version string) (map[string]any, error) {
-	return c.doJSON(ctx, http.MethodPost, "/api/update/apply", map[string]any{"version": version}, RequestTimeout)
+	return c.doJSON(ctx, http.MethodPost, "/api/update/apply", map[string]any{"version": version}, ActionRequestTimeout)
 }
 
 func (c *Client) ApplyUpdate(ctx context.Context, version string) error {

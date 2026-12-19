@@ -405,7 +405,9 @@ func (d *Dialer) dialCarrierTCP(ctx context.Context, proto, carrier string, targ
 			c   platform.TCPConn
 			err error
 		)
-		if flow != nil {
+		if bd, ok := d.base.(platform.BlockingDialer); ok {
+			c, err = bd.DialBlockingTCP(ctx, carrier, target)
+		} else if flow != nil {
 			if fd, ok := d.base.(platform.FlowDialer); ok {
 				f := *flow
 				f.Destination = target

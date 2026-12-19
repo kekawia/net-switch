@@ -56,15 +56,16 @@ func TestAppLimitIsSavedAppliedAndShown(t *testing.T) {
 	change(map[string]any{"on": true})
 	expect("turned on again", []engine.AppLimit{{Path: path, Up: 51200}}, "map[down:0 on:true up:51200]")
 
-	// An app that isn't running stays listed while its limit is on, so it can
-	// be changed.
+	// An app that isn't running stays listed while it has a saved limit (active
+	// or paused) so the limit can be turned back on or cleared; removing both
+	// numbers drops the idle app from the list.
 	idle := `C:\Games\steam.exe`
 	for _, step := range []struct {
 		change map[string]any
 		listed bool
 	}{
 		{map[string]any{"path": idle, "down": float64(1 << 20)}, true},
-		{map[string]any{"path": idle, "on": false}, false},
+		{map[string]any{"path": idle, "on": false}, true},
 		{map[string]any{"path": idle, "on": true}, true},
 		{map[string]any{"path": idle, "down": nil, "up": nil}, false},
 	} {

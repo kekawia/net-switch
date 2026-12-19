@@ -6,6 +6,30 @@ change behavior.
 
 ## [Unreleased]
 
+- **Remote proxies work on Windows.** SOCKS5 (TCP and UDP), HTTP, and HTTPS
+  proxies sent through a physical or VPN line now connect and pass tests on
+  Windows instead of failing on the proxy handshake.
+- **DNS lookups keep working when all apps use a proxy.** Turning off **Only
+  apps I choose** on a proxy line now sends DNS lookups over your normal
+  connection as promised, instead of letting HTTP/HTTPS or TCP-only proxies
+  refuse them or letting a hostname proxy loop into itself.
+- **Local network copies and Wi-Fi changes no longer throw off Combine (Auto)
+  or download spreading.** Line top speeds are learned from sustained internet
+  traffic through Net Switch rather than raw adapter counters, Wi-Fi top speeds
+  reset when you join a different Wi-Fi network, and download spreading keeps
+  going even when older connections finish while new ones reopen.
+- **The tray panel waits for routing to start, stop, and quit.** Clicking the
+  routing switch or Quit in the tray panel no longer flashes "Net Switch isn't
+  responding." when starting or stopping takes more than a couple of seconds.
+- **Paused app speed limits stay in the app list.** Pausing an app's speed
+  limit now keeps the app visible (marked **Limit paused**) when it goes idle,
+  so you can turn its saved limit back on or clear it without waiting for it to
+  download at full speed first.
+- **Smaller reliability fixes.** Cut-off apps with site rules are refused at
+  once without waiting 300 ms, degraded lines uploading with zero download still
+  show their upload speed, failed update checks retry sooner instead of waiting
+  12 hours, simultaneous VPN discovery samples every new VPN, and Linux allows
+  local-only proxy routing without a physical line.
 - **A busy or spiky line no longer drops falsely.** A single slow connection
   on a line that is actively downloading no longer fires extra internet tests
   against it, and a timed-out test no longer counts when traffic crossed the
