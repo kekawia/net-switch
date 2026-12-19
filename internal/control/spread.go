@@ -38,13 +38,18 @@ const (
 	// dropped. Its connections can end a few seconds before the line counts as
 	// down.
 	spreadLatelyMS = 15000
-	// spreadBusyBps: a connection that downloads at least this fast is part of
-	// a download.
-	spreadBusyBps = 16 * 1024
+	// spreadBusyBps / spreadUploadBusyBps: a connection moving at least this
+	// fast is part of an active transfer.
+	spreadBusyBps       = 16 * 1024
+	spreadUploadBusyBps = lineUploadBusyBps
 	// spreadFewest: without someone asking for it, only a download with this
 	// many busy connections is touched.
 	spreadFewest = 4
 )
+
+// spreadable reports whether a connection can be safely reset to reopen on
+// another line: TCP and QUIC (UDP:443). Non-443 UDP (calls, games) is skipped.
+func spreadable(v *engine.Connection) bool { return v.TCP || v.QUIC }
 
 // spread is one app whose download Net Switch may spread over the lines again.
 type spread struct {
@@ -56,10 +61,10 @@ type spread struct {
 	seen        map[string]bool // TCP connection IDs open when connections were last closed
 }
 
-// spreadLook is what had been downloaded when a look began.
+// spreadLook is what every connection had transferred when a look began.
 type spreadLook struct {
 	at    int64
-	flows map[string]float64 // by connection
+	flows map[string]apps.Rate // cumulative Download and Upload bytes by connection
 }
 
 // spreadKey identifies one app waiting to spread onto one dropped line (or ""
@@ -144,10 +149,10 @@ func (p *spreads) due(now int64) []spreadKey {
 }
 
 // spreadMovesLocked returns the connections to close now, so that a download
-// uses the free lines too.
+// or upload uses the free lines too.
 func (c *Core) spreadMovesLocked(conns []engine.Connection, s engine.Snapshot, now int64) []appMove {
 	for i := range conns {
-		if line := apps.ConnectionLine(&conns[i].Connection); line != nil && conns[i].TCP {
+		if line := apps.ConnectionLine(&conns[i].Connection); line != nil && spreadable(&conns[i]) {
 			c.spreads.noteInUse(*line, conns[i].Key(c.pathRules()), now)
 		}
 	}
@@ -169,18 +174,25 @@ func (c *Core) spreadMovesLocked(conns []engine.Connection, s engine.Snapshot, n
 	// Measure each line from routed internet traffic rather than raw adapter
 	// counters, so local LAN file copies do not look like internet saturation
 	// and proxy lines are measured the same way as physical and VPN lines.
-	lines := map[string]float64{}
+	lines := map[string]apps.Rate{}
 	for _, l := range c.itemsLocked() {
-		lines[l.ID] = c.tracker.LineRate(l.ID).Down
+		lines[l.ID] = c.tracker.LineRate(l.ID)
 	}
-	routedByLine := map[string]float64{}
+	routedByLine := map[string]apps.Rate{}
 	for i := range conns {
 		if line := apps.ConnectionLine(&conns[i].Connection); line != nil {
-			routedByLine[*line] += flows[conns[i].ID]
+			r := routedByLine[*line]
+			f := flows[conns[i].ID]
+			r.Down += f.Down
+			r.Up += f.Up
+			routedByLine[*line] = r
 		}
 	}
 	for id, speed := range routedByLine {
-		lines[id] = max(lines[id], speed)
+		cur := lines[id]
+		cur.Down = max(cur.Down, speed.Down)
+		cur.Up = max(cur.Up, speed.Up)
+		lines[id] = cur
 	}
 	moves := []appMove{}
 	moved := map[string]bool{}
@@ -207,39 +219,43 @@ func (c *Core) spreadMovesLocked(conns []engine.Connection, s engine.Snapshot, n
 	return moves
 }
 
-// spreadLookLocked reads what every connection has downloaded so far.
+// spreadLookLocked reads what every connection has transferred so far.
 func (c *Core) spreadLookLocked(conns []engine.Connection, now int64) *spreadLook {
-	look := &spreadLook{at: now, flows: map[string]float64{}}
+	look := &spreadLook{at: now, flows: map[string]apps.Rate{}}
 	for i := range conns {
-		look.flows[conns[i].ID] = conns[i].Download
+		look.flows[conns[i].ID] = apps.Rate{Down: conns[i].Download, Up: conns[i].Upload}
 	}
 	return look
 }
 
-// spreadSpeeds returns the bytes a second between two readings.
-func spreadSpeeds(before, after map[string]float64, seconds float64) map[string]float64 {
-	speeds := map[string]float64{}
+// spreadSpeeds returns the download and upload bytes a second between two readings.
+func spreadSpeeds(before, after map[string]apps.Rate, seconds float64) map[string]apps.Rate {
+	speeds := map[string]apps.Rate{}
 	for id, bytes := range after {
 		if was, ok := before[id]; ok {
-			speeds[id] = math.Max(0, bytes-was) / seconds
+			speeds[id] = apps.Rate{
+				Down: math.Max(0, bytes.Down-was.Down) / seconds,
+				Up:   math.Max(0, bytes.Up-was.Up) / seconds,
+			}
 		}
 	}
 	return speeds
 }
 
 // spreadOneLocked picks the connections of one app to close now, none when its
-// download doesn't qualify (yet), and counts the TCP connections it has open.
+// transfer doesn't qualify (yet), and counts the spreadable connections open.
 // It forgets an app that nothing more can be done for.
-func (c *Core) spreadOneLocked(k spreadKey, w *spread, conns []engine.Connection, flows, lines map[string]float64, s engine.Snapshot) ([]string, int, map[string]bool) {
+func (c *Core) spreadOneLocked(k spreadKey, w *spread, conns []engine.Connection, flows, lines map[string]apps.Rate, s engine.Snapshot) ([]string, int, map[string]bool) {
 	key := k.app
 	path, identity, open := "", "", 0
 	openIDs := map[string]bool{}
 	hasNew := false
-	busy, carried := map[string][]*engine.Connection{}, map[string]float64{}
+	busy := map[string][]*engine.Connection{}
+	carriedDown, carriedUp := map[string]float64{}, map[string]float64{}
 	for i := range conns {
 		v := &conns[i]
 		line := apps.ConnectionLine(&v.Connection)
-		if line == nil || !v.TCP || v.Key(c.pathRules()) != key {
+		if line == nil || !spreadable(v) || v.Key(c.pathRules()) != key {
 			continue
 		}
 		open++
@@ -251,9 +267,11 @@ func (c *Core) spreadOneLocked(k spreadKey, w *spread, conns []engine.Connection
 		if apps.SandboxIdentity(v.AppID) {
 			identity = v.AppID
 		}
-		if flows[v.ID] >= spreadBusyBps {
+		r := flows[v.ID]
+		if r.Down >= spreadBusyBps || r.Up >= spreadUploadBusyBps {
 			busy[*line] = append(busy[*line], v)
-			carried[*line] += flows[v.ID]
+			carriedDown[*line] += r.Down
+			carriedUp[*line] += r.Up
 		}
 	}
 	if open == 0 || !c.combineActiveLocked(s) {
@@ -266,17 +284,32 @@ func (c *Core) spreadOneLocked(k spreadKey, w *spread, conns []engine.Connection
 		return nil, open, openIDs
 	}
 	full := ""
-	for line, speed := range carried {
-		if full == "" || speed > carried[full] || speed == carried[full] && line < full {
+	best := 0.0
+	for line := range busy {
+		total := carriedDown[line] + carriedUp[line]
+		if full == "" || total > best || (total == best && line < full) {
 			full = line
+			best = total
 		}
 	}
-	if full == "" || lines[full] < c.usage.Peaks[full]/2 {
+	if full == "" {
+		return nil, open, openIDs
+	}
+	uploading := carriedUp[full] > carriedDown[full]
+	// When acting automatically after a line drop, only interrupt a download
+	// that is actually loading its fallback line; when someone explicitly chose
+	// Shared (or turned Combine on), spread any active multi-connection transfer.
+	if w.line != "" && !uploading && lines[full].Down < c.usage.Peaks[full]/2 {
 		return nil, open, openIDs
 	}
 	// An app held to a speed that one line can carry gains nothing.
-	if l := c.limitOfLocked(key, identity); l != nil && !l.Off && l.Down > 0 && float64(l.Down) <= lines[full] {
-		return nil, open, openIDs
+	if l := c.limitOfLocked(key, identity); l != nil && !l.Off {
+		if !uploading && l.Down > 0 && float64(l.Down) <= lines[full].Down {
+			return nil, open, openIDs
+		}
+		if uploading && l.Up > 0 && float64(l.Up) <= lines[full].Up {
+			return nil, open, openIDs
+		}
 	}
 	// Connections on a line the app's places use may be to those places, where
 	// they belong.
@@ -288,7 +321,7 @@ func (c *Core) spreadOneLocked(k spreadKey, w *spread, conns []engine.Connection
 	}
 	// The free lines should carry this many of them. Half of that fills a line
 	// that has nothing else to do, and interrupts less.
-	should := float64(len(busy[full])) * c.freeShareLocked(full, lines, s)
+	should := float64(len(busy[full])) * c.freeShareLocked(full, lines, uploading, s)
 	if should < 1 {
 		return nil, open, openIDs
 	}
@@ -296,8 +329,10 @@ func (c *Core) spreadOneLocked(k spreadKey, w *spread, conns []engine.Connection
 		start, err := time.Parse(time.RFC3339Nano, v.Start)
 		return err != nil || start.UnixMilli() < w.since
 	})
-	// Those that have downloaded the least lose the least.
-	sort.SliceStable(old, func(i, j int) bool { return old[i].Download < old[j].Download })
+	// Those that have transferred the least lose the least.
+	sort.SliceStable(old, func(i, j int) bool {
+		return old[i].Download+old[i].Upload < old[j].Download+old[j].Upload
+	})
 	ids := []string{}
 	for _, v := range old[:min(len(old), int(math.Ceil(should/2)))] {
 		ids = append(ids, v.ID)
@@ -306,21 +341,35 @@ func (c *Core) spreadOneLocked(k spreadKey, w *spread, conns []engine.Connection
 }
 
 // freeShareLocked returns the part of all connections that the lines with
-// almost nothing to do should carry while full carries a download.
-func (c *Core) freeShareLocked(full string, lines map[string]float64, s engine.Snapshot) float64 {
+// almost nothing to do should carry while full carries an active transfer.
+func (c *Core) freeShareLocked(full string, lines map[string]apps.Rate, uploading bool, s engine.Snapshot) float64 {
 	all, free := 0.0, 0.0
 	for _, share := range s.Policy.Shares {
 		all += share.Value
 		if share.ID == full || share.Value <= 0 || c.targetLocked(share.ID, s) != share.ID {
 			continue
 		}
-		most := c.usage.Peaks[share.ID]
-		if most <= 0 {
-			most = lines[full]
+		carries, known := lines[share.ID]
+		if !known {
+			continue
 		}
-		if carries, known := lines[share.ID]; known && carries < most/4 {
+		if uploading {
+			most := lines[full].Up
+			if most > 0 && carries.Up < most/4 {
+				free += share.Value
+			}
+			continue
+		}
+		most := c.usage.Peaks[share.ID]
+		if most <= 0 || lines[full].Down < most {
+			most = lines[full].Down
+		}
+		if most > 0 && carries.Down < most/4 {
 			free += share.Value
 		}
+	}
+	if all <= 0 {
+		return 0
 	}
 	return free / all
 }

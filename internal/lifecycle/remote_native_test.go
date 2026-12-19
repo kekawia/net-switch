@@ -1014,3 +1014,102 @@ func TestReattachBetweenCaptureAndSendIsNotMisattributed(t *testing.T) {
 	}
 	captured.Close()
 }
+
+func TestNativeCloseAppNotLineRespectsApplyPointAndQUICFlag(t *testing.T) {
+	f := newNativeFixture(t, nativeProber{})
+	ctx := context.Background()
+	rev := testRevision(1)
+	rev.Policy.AppLines = apps.Pins{{Path: `C:\Apps\Browser.exe`, LineID: "a1"}}
+	f.remote.Restore(&rev)
+	if err := f.remote.Start(ctx, rev.Policy); err != nil {
+		t.Fatal(err)
+	}
+	browserPath := `C:\Apps\Browser.exe`
+	browserID := engineAppIdentity(browserPath)
+	otherPath := `C:\Apps\Other.exe`
+	otherID := engineAppIdentity(otherPath)
+
+	admit := func(proto string, srcPort, dstPort uint16, appID, path string) flowapi.Ticket {
+		t.Helper()
+		tuple := platform.Tuple{
+			Source:      netip.AddrPortFrom(netip.MustParseAddr("198.18.0.2"), srcPort),
+			Destination: netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), dstPort),
+		}
+		tk, err := f.runtime.table.Begin(proto, tuple)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tk.Resolve(platform.Owner{AppID: appID, Path: path}); err != nil {
+			t.Fatal(err)
+		}
+		return tk
+	}
+
+	oldOnCable := admit("tcp", 41001, 443, browserID, browserPath)
+	quicOnCable := admit("udp", 41002, 443, browserID, browserPath)
+	gameUDP := admit("udp", 41003, 3074, otherID, otherPath)
+	defer oldOnCable.Close()
+	defer quicOnCable.Close()
+	defer gameUDP.Close()
+
+	// Verify QUIC detection on nativeConnection (UDP:443 = QUIC, UDP:3074 & TCP:443 = not QUIC).
+	conns, err := f.remote.Connections(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quicCount, tcpCount, plainUDP := 0, 0, 0
+	for _, c := range conns {
+		switch {
+		case c.TCP:
+			tcpCount++
+			if c.QUIC {
+				t.Fatalf("TCP flow marked as QUIC: %+v", c)
+			}
+		case c.QUIC:
+			quicCount++
+		default:
+			plainUDP++
+		}
+	}
+	if tcpCount != 1 || quicCount != 1 || plainUDP != 1 {
+		t.Fatalf("unexpected TCP/QUIC/UDP classification: tcp=%d quic=%d udp=%d (%+v)", tcpCount, quicCount, plainUDP, conns)
+	}
+
+	// Move Browser.exe from a1 (Cable) to b2 (Wi-Fi) and capture the apply point.
+	next := testRevision(2)
+	next.Policy.AppLines = apps.Pins{{Path: browserPath, LineID: "b2"}}
+	ack, err := f.remote.Apply(ctx, next)
+	if err != nil || ack.Point == 0 {
+		t.Fatal(ack, err)
+	}
+	newOnWifi := admit("tcp", 41004, 443, browserID, browserPath)
+	defer newOnWifi.Close()
+
+	// Close Browser.exe flows not on b2 admitted before ack.Point.
+	res, err := f.remote.CloseFlows(ctx, ce.CloseRequest{
+		OperationID:        "move-browser",
+		Instance:           f.server.Instance,
+		App:                browserPath,
+		NotLine:            "b2",
+		StartedBeforePoint: ack.Point,
+	})
+	if err != nil || res.Closed != 2 || res.Failed != 0 {
+		t.Fatalf("atomic App+NotLine close = (%+v, %v), want closed=2", res, err)
+	}
+	page, err := f.runtime.table.Page("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range page.Flows {
+		switch r.Source.Port() {
+		case 41001, 41002:
+			if !r.Closing {
+				t.Fatalf("old off-line flow %d was not closed", r.Source.Port())
+			}
+		case 41003, 41004:
+			if r.Closing {
+				t.Fatalf("unrelated or new on-target flow %d was closed", r.Source.Port())
+			}
+		}
+	}
+}

@@ -46,6 +46,9 @@ func (c *Core) Poll(ctx context.Context) error {
 		} else if !next[l.ID] && c.exhausted[l.ID] {
 			c.noteLocked("cap-reset", l.ID, l.Label+" can be used again: its data cap has reset.")
 			delete(c.closePending, l.ID)
+			if ln := c.lanes[l.ID]; ln != nil && ln.health.Up != nil && *ln.health.Up {
+				ln.failbackAt = ptr(now + pinFailbackSettleMS)
+			}
 			c.log("%s's data cap reset", l.Label)
 		}
 	}
@@ -158,9 +161,26 @@ func (c *Core) Poll(ctx context.Context) error {
 		}
 		c.usage.NotePeak(id, &sustained, now)
 	}
+	s = c.op.Engine.Snapshot()
 	spreading := c.spreadMovesLocked(connections, s, now)
+	failbacks := c.failbackMovesLocked(s, now)
+	failbackKeys := map[string]bool{}
+	for _, move := range failbacks {
+		failbackKeys[move.key] = true
+	}
+	earlier := c.earlierWrongLineMovesLocked(s, failbackKeys)
 	needUDPStats := hasProxyLines(items)
 	c.mu.Unlock()
+	for _, move := range failbacks {
+		if _, err := c.closeAppConnections(ctx, move, "reconnect", "moved back"); err != nil {
+			c.log("could not move %s's connections back: %v", move.key, err)
+		}
+	}
+	for _, move := range earlier {
+		if _, err := c.closeAppConnections(ctx, move, "reconnect", "reopened"); err != nil {
+			c.log("could not close %s's connections from before routing: %v", move.key, err)
+		}
+	}
 	for _, move := range spreading {
 		if _, err := c.closeAppConnections(ctx, move, "reconnect", "spread"); err != nil {
 			c.log("could not spread %s's connections: %v", move.key, err)
@@ -266,7 +286,9 @@ func (c *Core) sampleSelectedLinesLocked(s engine.Snapshot, only string) {
 				c.log("%s is up again", item.Label)
 				c.noteLocked("up", item.ID, item.Label+" is back.")
 				c.spreads.lineBack(item.ID, now)
+				l.failbackAt = ptr(now + pinFailbackSettleMS)
 			} else {
+				l.failbackAt = nil
 				c.spreads.lineDropped(item.ID, now)
 				c.log("%s is down (%s)", item.Label, *l.health.Reason)
 				reason := "it doesn’t work right now"

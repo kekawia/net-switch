@@ -94,6 +94,7 @@ func (c *Core) setCombine(ctx context.Context, b map[string]any) error {
 	c.mu.Lock()
 	items := c.itemsLocked()
 	on := c.values["combine"]
+	wasOn := on == true
 	mode := c.values["combineMode"]
 	c.mu.Unlock()
 	if v, exists := b["on"]; exists {
@@ -117,7 +118,20 @@ func (c *Core) setCombine(ctx context.Context, b map[string]any) error {
 	if err := c.save(map[string]any{"lines": items, "combine": on, "combineMode": mode}); err != nil {
 		return err
 	}
-	return c.ApplyPolicy(ctx)
+	if err := c.ApplyPolicy(ctx); err != nil {
+		return err
+	}
+	if !wasOn && on == true {
+		c.mu.Lock()
+		now := c.now()
+		for _, a := range c.tracker.Snapshot(nil) {
+			if c.pinnedLineLocked(a.Key, a.Identity) == "" {
+				c.spreads.chosen(a.Key, now)
+			}
+		}
+		c.mu.Unlock()
+	}
+	return nil
 }
 func (c *Core) changeLines(ctx context.Context, action string, b map[string]any) error {
 	c.mu.Lock()

@@ -33,9 +33,12 @@ type download struct {
 type downloadFlow struct {
 	id, line string
 	rate     float64
+	upRate   float64
 	bytes    float64
+	upBytes  float64
 	start    time.Time
 	udp      bool
+	quic     bool
 }
 
 var adapterOf = map[string]string{"a1": "Ethernet", "b2": "Wi-Fi"}
@@ -86,8 +89,9 @@ func (d *download) wait(seconds int) {
 		d.e.connections = nil
 		for _, f := range d.flows {
 			f.bytes += f.rate
+			f.upBytes += f.upRate
 			d.rx[adapterOf[f.line]] += f.rate
-			v := engine.Connection{Connection: apps.Connection{ID: f.id, Start: f.start.Format(time.RFC3339Nano), Chains: []string{"line-" + f.line}, Download: f.bytes}, Host: "192.0.2.80", TCP: !f.udp}
+			v := engine.Connection{Connection: apps.Connection{ID: f.id, Start: f.start.Format(time.RFC3339Nano), Chains: []string{"line-" + f.line}, Download: f.bytes, Upload: f.upBytes}, Host: "192.0.2.80", TCP: !f.udp, QUIC: f.quic}
 			v.Metadata.ProcessPath = d.path
 			d.e.connections = append(d.e.connections, v)
 		}
@@ -304,9 +308,6 @@ func TestSpreadingLeavesOtherDownloadsAlone(t *testing.T) {
 			}
 		}},
 		"one connection": {before: func(d *download) { d.flows = d.flows[:1]; d.flows[0].rate = 1_200_000 }},
-		"a line that isn't full": {before: func(d *download) {
-			d.c.usage.Peaks["b2"] = 10_000_000
-		}},
 		"another line that is busy": {before: func(d *download) { d.open("a1", 1, 500_000) }},
 		"lines that don't share": {settings: map[string]any{"combine": false}, before: func(d *download) {
 			for _, f := range d.flows {
@@ -382,6 +383,91 @@ func TestALineThatCameBackLeavesOtherDownloadsAlone(t *testing.T) {
 		d.wifi(true)
 		d.wait(200)
 		d.wantClosed(0, 0)
+	})
+	t.Run("a line that isn't full", func(t *testing.T) {
+		d := startDownload(t, nil)
+		d.open("a1", 8, 80_000)
+		d.open("b2", 8, 80_000)
+		d.wait(5)
+		d.c.usage.Peaks["a1"] = 10_000_000
+		d.wifi(false)
+		d.wait(5)
+		d.wifi(true)
+		d.wait(200)
+		d.wantClosed(0, 0)
+	})
+}
+
+// Explicitly choosing Shared spreads a multi-connection download even when it
+// runs below half the line's stored peak speed, spreads QUIC (UDP:443) streams,
+// and spreads active uploads; turning Combine on does the same for running apps.
+func TestExplicitSharedSpreadsBelowHalfPeakQUICUploadsAndCombineOn(t *testing.T) {
+	t.Run("medium download below half peak", func(t *testing.T) {
+		d := startDownload(t, nil)
+		d.reopen = "a1"
+		d.open("b2", 4, 80_000) // 320 KB/s total on a 10 MB/s peak line
+		d.c.usage.Peaks["a1"] = 10_000_000
+		d.c.usage.Peaks["b2"] = 10_000_000
+		d.choose("b2")
+		d.wait(10)
+		d.choose("")
+		d.wait(10)
+		d.wantClosed(1, 0)
+		if d.on("a1") != 1 {
+			t.Fatalf("expected 1 connection moved to cable, got %d", d.on("a1"))
+		}
+		// Once Cable has a real share (80 KB/s vs 240 KB/s on Wi-Fi), spreading
+		// must stop instead of thrashing even though both are below Peaks/4.
+		d.wait(120)
+		d.wantClosed(1, 0)
+	})
+	t.Run("QUIC (UDP:443) streams", func(t *testing.T) {
+		d := startDownload(t, nil)
+		d.reopen = "a1"
+		d.open("b2", 8, 80_000)
+		for _, f := range d.flows {
+			f.udp = true
+			f.quic = true
+		}
+		d.choose("b2")
+		d.wait(10)
+		d.choose("")
+		d.wait(10)
+		d.wantClosed(2, 0)
+		if d.on("a1") != 2 {
+			t.Fatalf("expected 2 QUIC connections moved to cable, got %d", d.on("a1"))
+		}
+	})
+	t.Run("active uploads", func(t *testing.T) {
+		d := startDownload(t, nil)
+		d.reopen = "a1"
+		d.open("b2", 8, 0)
+		for _, f := range d.flows {
+			f.upRate = 50_000
+		}
+		d.choose("b2")
+		d.wait(10)
+		d.choose("")
+		d.wait(10)
+		d.wantClosed(2, 0)
+		if d.on("a1") != 2 {
+			t.Fatalf("expected 2 upload connections moved to cable, got %d", d.on("a1"))
+		}
+	})
+	t.Run("turning Combine on", func(t *testing.T) {
+		d := startDownload(t, map[string]any{"combine": false})
+		d.reopen = "b2"
+		d.open("a1", 8, 80_000)
+		d.wait(10)
+		d.wantClosed(0, 0)
+		if _, err := d.c.Action(context.Background(), "POST", "/api/combine", map[string]any{"on": true}); err != nil {
+			t.Fatal(err)
+		}
+		d.wait(10)
+		d.wantClosed(2, 0)
+		if d.on("b2") != 2 {
+			t.Fatalf("expected 2 connections moved to wifi after turning Combine on, got %d", d.on("b2"))
+		}
 	})
 }
 

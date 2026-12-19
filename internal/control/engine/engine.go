@@ -120,6 +120,9 @@ type CloseRequest struct {
 	// identity a pin to it uses: cutting an app off closes even the ones it
 	// opened after Control last listed them.
 	App string `json:"app,omitempty"`
+	// NotLine, when set with App, limits the closure to the app's flows on
+	// other lines, moving it onto NotLine with StartedBeforePoint.
+	NotLine string `json:"notLine,omitempty"`
 }
 type CloseResult struct{ Closed, Failed, Gone int }
 
@@ -159,6 +162,9 @@ type Connection struct {
 	// TCP marks a TCP flow. Its established upstream means its server answered;
 	// a UDP flow's upstream is established before any answer arrives.
 	TCP bool
+	// QUIC marks a UDP flow on port 443 (HTTP/3 / QUIC). Web and download
+	// clients reopen reset QUIC streams like TCP; other UDP stays untouched.
+	QUIC bool
 }
 
 // Counter is a cumulative byte count within one accounting generation. A new

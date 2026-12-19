@@ -314,6 +314,7 @@ func nativeConnection(f flows.Record) ce.Connection {
 		c.Host = f.Destination.Addr().Unmap().String()
 	}
 	c.TCP = f.Protocol == "tcp"
+	c.QUIC = f.Protocol == "udp" && f.Destination.IsValid() && f.Destination.Port() == 443
 	return c
 }
 
@@ -327,13 +328,17 @@ func (r *Remote) nativeClose(ctx context.Context, request ce.CloseRequest) (ce.C
 		}
 		fields["startedBefore"] = request.StartedBeforePoint
 	} else if request.App != "" {
-		// A cut-off app: every flow it has, whenever it was admitted, since
-		// the engine refuses its new ones from the policy this follows.
+		// Cutting an app off closes every flow it has; moving an app onto
+		// NotLine closes every flow on other lines admitted before its apply point.
 		id, ok := ce.AppIdentity(request.App, appIdentityRules)
 		if !ok {
 			return ce.CloseResult{}, errors.New("closure selects nothing")
 		}
 		selector.App = id
+		selector.NotLine = request.NotLine
+		if request.StartedBeforePoint != 0 {
+			fields["startedBefore"] = request.StartedBeforePoint
+		}
 	} else {
 		for _, id := range request.ConnectionIDs {
 			n, err := strconv.ParseUint(id, 10, 64)

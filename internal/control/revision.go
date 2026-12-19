@@ -373,9 +373,21 @@ func (c *Core) finishClosures(ctx context.Context, gen uint64) error {
 		}
 		stale := gen != c.generation
 		waiting := c.now() < c.closureRetries[intent.ID].nextAt
-		// The app was turned back on before its closing went through. Its
-		// connections are wanted again.
+		// The app was turned back on or moved again before its closing went
+		// through. Its connections are wanted where it goes now.
 		undone := intent.Purpose == "block" && !c.isBlockedLocked(c.appKey(intent.Request.App), "")
+		if !undone && intent.Purpose == "reconnect" && intent.Request.App != "" && intent.Request.NotLine != "" {
+			key := c.appKey(intent.Request.App)
+			pinned := c.pinnedLineLocked(key, intent.Request.App)
+			home := pinned
+			if home == "" {
+				if items := c.itemsLocked(); len(items) > 0 {
+					home = items[0].ID
+				}
+			}
+			shared := pinned == "" && c.combineActiveLocked(s)
+			undone = shared || c.targetLocked(home, s) != intent.Request.NotLine
+		}
 		c.mu.Unlock()
 		if stale {
 			return nil
