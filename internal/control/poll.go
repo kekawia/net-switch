@@ -96,6 +96,11 @@ func (c *Core) Poll(ctx context.Context) error {
 		}
 	}
 	c.tracker.Ingest(routed, now)
+	for id, l := range c.lanes {
+		if r := c.tracker.LineRate(id); r.Down >= lineBusyBps || r.Up >= lineBusyBps {
+			l.busyAt = ptr(now)
+		}
+	}
 	spreading := c.spreadMovesLocked(connections, s, now)
 	needUDPStats := hasProxyLines(items)
 	c.mu.Unlock()
@@ -180,6 +185,8 @@ func (c *Core) sampleSelectedLinesLocked(s engine.Snapshot, only string) {
 		if recoveredBefore != l.health.RecoveredAt {
 			l.probeAt = nil
 			l.routeReadAt = nil
+			l.busyAt = nil
+			l.offlineAt = nil
 			delete(c.evidence, item.ID)
 		}
 		// Node samples health before its background route read completes. Count
@@ -289,7 +296,32 @@ const (
 	confirmStaggerMS = 2000
 	// pingKeepMS: how long a busy line shows the same ping before a new one.
 	pingKeepMS = 60000
+	// lineBusyBps: routed traffic at or above this rate means the line is busy
+	// carrying real work, not silently dead.
+	lineBusyBps = 16 * 1024
 )
+
+func (l *lane) downSince() (int64, bool) {
+	var since int64
+	ok := false
+	if l.offlineAt != nil {
+		since, ok = *l.offlineAt, true
+	}
+	if l.health.RecoveredAt != nil && (!ok || *l.health.RecoveredAt > since) {
+		since, ok = *l.health.RecoveredAt, true
+	}
+	return since, ok
+}
+
+func (c *Core) evidenceCountSinceLocked(id string, since int64) int {
+	n := 0
+	for _, at := range c.evidence[id] {
+		if at >= since {
+			n++
+		}
+	}
+	return n
+}
 
 // waitingLinesLocked updates each line's waitingSince from one flow snapshot
 // and reports the lines whose apps have waited waitingAfterMS for a server. A
@@ -419,7 +451,10 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 		if c.evidence[*line] == nil {
 			c.evidence[*line] = map[string]int64{}
 		}
-		c.evidence[*line][strings.ToLower(strings.TrimSuffix(conn.Host, "."))] = start.UnixMilli()
+		host := strings.ToLower(strings.TrimSuffix(conn.Host, "."))
+		if start.UnixMilli() > c.evidence[*line][host] {
+			c.evidence[*line][host] = start.UnixMilli()
+		}
 	}
 	type probeJob struct {
 		line string
@@ -436,14 +471,29 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 		// its apps wait for servers, those checks run side by side, started
 		// confirmStaggerMS apart, rather than one after another up to 15 s apart:
 		// on a silent line each waits out its 10 s timeout, so in sequence the
-		// apps waited about 40 s. A line nobody waits on keeps that schedule.
-		confirm := waiting[item.ID] && !l.health.Offline && !l.health.AwaitingPass
+		// apps waited about 40 s. A line nobody waits on, or one actively
+		// downloading from remote servers, keeps that schedule.
+		confirm := waiting[item.ID] && !l.health.Offline && !l.health.AwaitingPass && c.tracker.LineRate(item.ID).Down < lineBusyBps
 		running := l.confirming
 		if l.probing {
 			running++
 		}
+		// While a down or returning line is waiting on a timed-out probe or the
+		// retry pause, fresh multi-host traffic started after that probe is a
+		// sign that the line is alive now: start one fresh full HTTPS check
+		// right away instead of waiting out the stale timeout.
+		freshRecovery := false
+		if (l.health.Offline || l.health.AwaitingPass) && l.probeAt != nil && now-*l.probeAt >= confirmStaggerMS {
+			if since, ok := l.downSince(); ok && c.evidenceCountSinceLocked(item.ID, max(since, *l.probeAt)+1) >= 2 {
+				freshRecovery = true
+			}
+		}
 		if confirm {
 			if running >= linehealth.ProbeFailsToFail-l.health.ProbeFails || (l.probeAt != nil && now-*l.probeAt < confirmStaggerMS) {
+				continue
+			}
+		} else if freshRecovery {
+			if running >= 2 {
 				continue
 			}
 		} else {
@@ -460,9 +510,10 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 		}
 		l.probeAt = ptr(now)
 		confirmRound := confirm
-		if confirmRound {
+		parallelRound := confirm || running > 0
+		if parallelRound {
 			l.confirming++
-			doubt = true // a confirming round is always a full check
+			doubt = true // a confirming or parallel recovery round is always a full check
 		} else {
 			l.probing = true
 		}
@@ -545,7 +596,7 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 			if current != l || l.generation != generation {
 				return
 			}
-			if confirmRound {
+			if parallelRound {
 				l.confirming--
 			} else {
 				l.probing = false
@@ -567,7 +618,11 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 			}
 			if result.Outcome == engine.LineFailed {
 				rate := c.tracker.LineRate(id)
-				if rate.Down >= 16*1024 || rate.Up >= 16*1024 {
+				busy := rate.Down >= lineBusyBps || rate.Up >= lineBusyBps || (l.busyAt != nil && *l.busyAt >= now)
+				if !busy && !l.health.Offline && !l.health.AwaitingPass && c.evidenceCountSinceLocked(id, now+1) >= 2 {
+					busy = true
+				}
+				if busy {
 					c.laneLogLocked(l, "probe-busy", fmt.Sprintf("%s didn't answer an internet test in time, but it is carrying traffic, so it still counts as working", c.labelLocked(id)))
 					return
 				}
@@ -575,13 +630,28 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 					c.laneLogLocked(l, "probe", fmt.Sprintf("%s didn't reach the internet in a test", c.labelLocked(id)))
 				}
 				// Parallel operator checks confirm one round, not three votes.
+				wasOffline := l.health.Offline
 				l.health.NoteProbe(ptr(false), now)
+				if !wasOffline && l.health.Offline {
+					l.offlineAt = ptr(c.now())
+				}
 			} else {
 				l.passedRound = max(l.passedRound, round)
 				if !realPassed {
 					l.passedAt = c.now()
 				}
 				l.health.NoteProbe(ptr(true), now)
+				// A full certificate-verified HTTPS check plus real multi-host
+				// downloads started since the outage already give two
+				// independent proofs, so recovery doesn't wait five more seconds.
+				if !realPassed && !pinged && l.health.Offline && l.health.ProbePasses >= 1 {
+					if since, ok := l.downSince(); ok && c.evidenceCountSinceLocked(id, since) >= 2 {
+						l.health.NoteProbe(ptr(true), now)
+					}
+				}
+				if !l.health.Offline {
+					l.offlineAt = nil
+				}
 			}
 		}})
 	}

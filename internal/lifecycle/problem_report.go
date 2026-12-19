@@ -57,15 +57,34 @@ func reportSources(data string, scale int) []diagnostics.Source {
 	}
 	return []diagnostics.Source{
 		{Title: service.Control + ".log, the Net Switch service", Files: files(service.Control), Budget: reportBudgets.control / scale},
-		{Title: service.Engine + ".log, the routing engine", Files: files(service.Engine), Skip: healthyHeartbeat, Shorten: shortenTimings, Budget: reportBudgets.engine / scale},
+		{Title: service.Engine + ".log, the routing engine", Files: files(service.Engine), Skip: unchangedHeartbeat(), Shorten: shortenTimings, Budget: reportBudgets.engine / scale},
 		{Title: "netswitch-update.log, updates", Files: files("netswitch-update"), Budget: reportBudgets.update / scale},
 	}
 }
 
-// healthyHeartbeat is the engine host's periodic all-well line; thousands of
-// them would push the lines that matter out of the report.
-func healthyHeartbeat(line string) bool {
-	return strings.Contains(line, "NATIVE_HEALTH ") && strings.Contains(line, " failures=0 ")
+var heartbeatKey = regexp.MustCompile(`NATIVE_HEALTH instance=([^ ]+) .* failures=(\d+) `)
+
+// unchangedHeartbeat leaves out the engine host's periodic NATIVE_HEALTH lines
+// that carry no new failure: failures=0 always, and repeated heartbeats with
+// the same cumulative failure count for the same engine instance.
+func unchangedHeartbeat() func(string) bool {
+	last := map[string]string{}
+	return func(line string) bool {
+		m := heartbeatKey.FindStringSubmatch(line)
+		if m == nil {
+			return false
+		}
+		instance, failures := m[1], m[2]
+		if failures == "0" {
+			last[instance] = failures
+			return true
+		}
+		if last[instance] == failures {
+			return true
+		}
+		last[instance] = failures
+		return false
+	}
 }
 
 var (

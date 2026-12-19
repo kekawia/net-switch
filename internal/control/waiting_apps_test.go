@@ -164,3 +164,219 @@ func TestOlderFailedRoundCannotUndoANewerPass(t *testing.T) {
 		t.Fatal("a wait the passed check explained started another check")
 	}
 }
+
+// One slow server on a line that is actively downloading does not trigger a
+// side-by-side confirming probe storm. Once incoming traffic stops, confirming
+// probes start promptly.
+func TestBusyDownloadingLineDoesNotStartConfirmStorm(t *testing.T) {
+	c, e, clock, _ := testCore(t, map[string]any{"lines": testLines()})
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var pending []func()
+	c.op.Background = func(f func()) { pending = append(pending, f) }
+	e.probe = func(engine.ProbeRequest) engine.ProbeResult { return engine.ProbeResult{Outcome: engine.LineFailed} }
+	origin := clock.Now()
+	c.lanes["a1"].probeAt = ptr(c.now())
+	c.lanes["b2"].probeAt = ptr(c.now())
+	bytes := 0.0
+	for second := 1; second <= 6; second++ {
+		clock.advance(1000)
+		bytes += 100_000 // 100 KB/s active download on a1
+		busy := waitingFlow("dl", origin.Add(-5*time.Second), "cdn.example", true, bytes)
+		stuck := waitingFlow("stuck", origin.Add(100*time.Millisecond), "", true, 0)
+		c.tracker.Ingest([]apps.Connection{busy.Connection, stuck.Connection}, c.now())
+		c.scheduleProbes(context.Background(), []engine.Connection{busy, stuck})
+	}
+	if len(pending) != 0 {
+		t.Fatalf("started %d confirming probes while the line was actively downloading", len(pending))
+	}
+	// Once incoming traffic stops, the stuck connection triggers confirming rounds.
+	for second := 7; second <= 12; second++ {
+		clock.advance(1000)
+		busy := waitingFlow("dl", origin.Add(-5*time.Second), "cdn.example", true, bytes)
+		stuck := waitingFlow("stuck", origin.Add(100*time.Millisecond), "", true, 0)
+		c.tracker.Ingest([]apps.Connection{busy.Connection, stuck.Connection}, c.now())
+		c.scheduleProbes(context.Background(), []engine.Connection{busy, stuck})
+	}
+	if len(pending) != 3 {
+		t.Fatalf("expected three confirming rounds after traffic stopped, got %d", len(pending))
+	}
+}
+
+// A timed-out probe does not count against a line that carried >= 16 KB/s
+// while the probe was running, even if traffic dipped during the last second,
+// or that answered two new hosts while the probe was running. Traffic from
+// before the probe started does not excuse a failure.
+func TestFailedProbeIgnoresOneSecondDipAndFreshMultiHostTraffic(t *testing.T) {
+	t.Run("one-second dip at probe completion", func(t *testing.T) {
+		c, e, clock, _ := testCore(t, map[string]any{"lines": testLines()})
+		if err := c.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		var pending []func()
+		c.op.Background = func(f func()) { pending = append(pending, f) }
+		e.probe = func(engine.ProbeRequest) engine.ProbeResult { return engine.ProbeResult{Outcome: engine.LineFailed} }
+		c.lanes["b2"].probeAt = ptr(c.now() + 60000)
+		// Start a probe at t=15s.
+		clock.advance(15000)
+		c.scheduleProbes(context.Background(), nil)
+		if len(pending) != 1 {
+			t.Fatalf("expected 1 probe in flight, got %d", len(pending))
+		}
+		// Traffic crosses a1 during the probe (t=16..18s), then dips to 0 at t=25s.
+		e.connections = []engine.Connection{waitingFlow("dl", clock.Now(), "cdn.example", true, 100_000)}
+		clock.advance(1000)
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		e.connections = []engine.Connection{waitingFlow("dl", clock.Now(), "cdn.example", true, 300_000)}
+		clock.advance(1000)
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		clock.advance(8000)
+		e.connections = []engine.Connection{waitingFlow("dl", clock.Now(), "cdn.example", true, 300_000)}
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if r := c.tracker.LineRate("a1"); r.Down != 0 || r.Up != 0 {
+			t.Fatalf("expected 0 instantaneous rate at completion, got %+v", r)
+		}
+		pending[0]()
+		if c.lanes["a1"].health.ProbeFails != 0 {
+			t.Fatalf("failed probe counted despite traffic during the probe: %+v", c.lanes["a1"].health)
+		}
+		// A later probe with no traffic since it started still counts as a failure.
+		clock.advance(15000)
+		c.scheduleProbes(context.Background(), nil)
+		if len(pending) != 2 {
+			t.Fatalf("expected 2nd probe, got %d", len(pending))
+		}
+		pending[1]()
+		if c.lanes["a1"].health.ProbeFails != 1 {
+			t.Fatalf("failed probe on a truly quiet line did not count: %+v", c.lanes["a1"].health)
+		}
+	})
+
+	t.Run("light traffic to two new hosts during the probe", func(t *testing.T) {
+		c, e, clock, _ := testCore(t, map[string]any{"lines": testLines()})
+		if err := c.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		var pending []func()
+		c.op.Background = func(f func()) { pending = append(pending, f) }
+		e.probe = func(engine.ProbeRequest) engine.ProbeResult { return engine.ProbeResult{Outcome: engine.LineFailed} }
+		c.lanes["b2"].probeAt = ptr(c.now() + 60000)
+		clock.advance(15000)
+		c.scheduleProbes(context.Background(), nil)
+		if len(pending) != 1 {
+			t.Fatalf("expected 1 probe in flight, got %d", len(pending))
+		}
+		clock.advance(3000)
+		fresh := []engine.Connection{
+			waitingFlow("h1", clock.Now(), "one.example", true, 500),
+			waitingFlow("h2", clock.Now(), "two.example", true, 500),
+		}
+		c.scheduleProbes(context.Background(), fresh)
+		pending[0]()
+		if c.lanes["a1"].health.ProbeFails != 0 {
+			t.Fatalf("failed probe counted despite two new hosts answering during it: %+v", c.lanes["a1"].health)
+		}
+	})
+}
+
+// When real multi-host traffic flows on an offline line while an old probe is
+// stuck waiting out its timeout, Net Switch runs a fresh full HTTPS check at
+// once and restores the line on that first verified pass (never without a full
+// HTTPS pass, so a captive portal still fails).
+func TestOfflineLineRecoversFastWithFreshTrafficAndFullHTTPS(t *testing.T) {
+	c, e, clock, _ := testCore(t, map[string]any{"lines": testLines()})
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var pending []func()
+	c.op.Background = func(f func()) { pending = append(pending, f) }
+	c.lanes["b2"].probeAt = ptr(c.now() + 120000)
+
+	answer := engine.LineFailed
+	var mu sync.Mutex
+	var sawQuick bool
+	e.probe = func(r engine.ProbeRequest) engine.ProbeResult {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Quick {
+			sawQuick = true
+		}
+		return engine.ProbeResult{Outcome: answer}
+	}
+
+	// Drive a1 offline via three failed rounds.
+	for i := range 3 {
+		if i == 0 {
+			clock.advance(15000)
+		} else {
+			clock.advance(5000)
+		}
+		c.scheduleProbes(context.Background(), nil)
+		pending[len(pending)-1]()
+	}
+	l := c.lanes["a1"]
+	if !l.health.Offline || l.offlineAt == nil {
+		t.Fatalf("expected a1 offline with offlineAt set: %+v %v", l.health, l.offlineAt)
+	}
+
+	// Start a recovery probe that stays stuck waiting on a dead SYN.
+	clock.advance(5000)
+	sawQuick = false
+	beforeStuck := len(pending)
+	c.scheduleProbes(context.Background(), nil)
+	if len(pending) != beforeStuck+1 {
+		t.Fatalf("expected stuck recovery probe to start")
+	}
+	stuck := pending[len(pending)-1]
+
+	// Three seconds later, real apps succeed to two distinct hosts over a1.
+	clock.advance(3000)
+	live := []engine.Connection{
+		waitingFlow("r1", clock.Now(), "one.example", true, 500),
+		waitingFlow("r2", clock.Now(), "two.example", true, 500),
+	}
+	c.scheduleProbes(context.Background(), live)
+	if len(pending) != beforeStuck+2 {
+		t.Fatalf("expected fresh recovery probe alongside stuck one, got %d new probes", len(pending)-beforeStuck)
+	}
+	fresh := pending[len(pending)-1]
+
+	// Captive portal check: if the fresh full HTTPS check fails, a1 stays offline.
+	answer = engine.LineFailed
+	fresh()
+	if !l.health.Offline {
+		t.Fatal("failed full HTTPS check brought offline line back")
+	}
+
+	// Now real HTTPS succeeds on a new fresh probe while the old one is still stuck.
+	clock.advance(2000)
+	live2 := []engine.Connection{
+		waitingFlow("r3", clock.Now(), "three.example", true, 500),
+		waitingFlow("r4", clock.Now(), "four.example", true, 500),
+	}
+	c.scheduleProbes(context.Background(), live2)
+	if len(pending) != beforeStuck+3 {
+		t.Fatalf("expected second fresh recovery probe, got %d", len(pending)-beforeStuck)
+	}
+	answer = engine.OK
+	pending[len(pending)-1]()
+	if sawQuick {
+		t.Fatal("recovery used a quick check instead of full HTTPS")
+	}
+	if l.health.Offline {
+		t.Fatalf("verified full HTTPS pass + real multi-host traffic did not clear Offline: %+v", l.health)
+	}
+	// The old stuck probe's late failure cannot undo the newer recovery.
+	answer = engine.LineFailed
+	stuck()
+	if l.health.Offline || l.health.ProbeFails != 0 {
+		t.Fatalf("stale recovery probe undid recovery: %+v", l.health)
+	}
+}

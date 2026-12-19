@@ -402,3 +402,49 @@ func TestSpreadingForgetsWhenRoutingStops(t *testing.T) {
 	d.wait(60)
 	d.wantClosed(0, 0)
 }
+
+// A brief drop on the cable while Wi-Fi is still down must not erase the
+// download's pending spread back onto Wi-Fi.
+func TestAnotherLinesDropDoesNotCancelSpreading(t *testing.T) {
+	d := startDownload(t, nil)
+	d.open("a1", 8, 40_000)
+	d.open("b2", 8, 160_000)
+	d.wait(5)
+	d.wifi(false)
+	d.wait(2)
+	if d.up("b2") || d.on("a1") != 16 {
+		t.Fatalf("Wi-Fi up %v, %d on the cable", d.up("b2"), d.on("a1"))
+	}
+	// Cable blips down (no internet) and comes back before Wi-Fi recovers.
+	cableDown := true
+	d.e.probe = func(r engine.ProbeRequest) engine.ProbeResult {
+		if r.Line == "a1" && cableDown {
+			return engine.ProbeResult{Outcome: engine.LineFailed}
+		}
+		return engine.ProbeResult{Outcome: engine.OK, Delay: ptr(float64(18))}
+	}
+	d.c.mu.Lock()
+	d.c.lanes["a1"].health.Offline = true
+	d.c.lanes["a1"].health.ProbePasses = 0
+	d.c.mu.Unlock()
+	d.wait(2)
+	if d.up("a1") {
+		t.Fatal("expected Cable to drop")
+	}
+	cableDown = false
+	d.wait(12)
+	if !d.up("a1") {
+		t.Fatal("expected Cable to recover")
+	}
+	// Now Wi-Fi comes back: the download should still spread back onto Wi-Fi.
+	d.wifi(true)
+	d.wait(3)
+	if !d.up("b2") {
+		t.Fatal("Wi-Fi isn't back")
+	}
+	d.wait(37)
+	d.wantClosed(4, 16)
+	if d.on("a1") != 12 || d.on("b2") != 4 {
+		t.Fatalf("%d on the cable and %d on the Wi-Fi", d.on("a1"), d.on("b2"))
+	}
+}

@@ -103,6 +103,8 @@ type lane struct {
 	passedAt           int64
 	confirming         int
 	round, passedRound uint64
+	busyAt             *int64
+	offlineAt          *int64
 
 	missingAt    *int64
 	missingReads int
@@ -578,6 +580,7 @@ func (c *Core) syncLanesLocked() {
 			a.routeSequence = 0
 			a.probing = false
 			a.waitingSince, a.passedAt, a.confirming = nil, 0, 0
+			a.busyAt, a.offlineAt = nil, nil
 		}
 	}
 	for id := range c.lanes {
@@ -606,8 +609,15 @@ func (c *Core) resetLocked() {
 		l.routeSequence = 0
 		l.probing = false
 		l.waitingSince, l.passedAt, l.confirming = nil, 0, 0
+		l.busyAt = nil
 		l.delay = nil
-		l.health.RestartKeeping(l.health.Offline, l.health.AwaitingPass, c.now())
+		now := c.now()
+		l.health.RestartKeeping(l.health.Offline, l.health.AwaitingPass, now)
+		if l.health.Offline {
+			l.offlineAt = ptr(now)
+		} else {
+			l.offlineAt = nil
+		}
 	}
 }
 func (c *Core) statusLocked(s engine.Snapshot) {
@@ -747,8 +757,24 @@ func (c *Core) policyLocked() engine.Policy {
 			p.Shares = append(lines.Shares{}, current.Policy.Shares...)
 		}
 	}
+	reachable := func(id string) bool {
+		ln := c.lanes[id]
+		if ln == nil || ln.health.Reason == nil {
+			return true
+		}
+		return *ln.health.Reason != "no address" && *ln.health.Reason != "no default route"
+	}
 	for i, l := range ordered {
 		t := lines.LaneTarget(ordered, l.ID, up, c.exhausted)
+		if t != nil && *t == l.ID && !up[l.ID] && !c.exhausted[l.ID] && l.AllowsFallback() && !reachable(l.ID) {
+			for _, other := range ordered {
+				if other.ID != l.ID && lines.IsOpenLine(other, c.exhausted) && reachable(other.ID) {
+					id := other.ID
+					t = &id
+					break
+				}
+			}
+		}
 		if t != nil {
 			p.Lanes[l.ID] = *t
 			if *t == l.ID {
