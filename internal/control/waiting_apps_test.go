@@ -380,3 +380,200 @@ func TestOfflineLineRecoversFastWithFreshTrafficAndFullHTTPS(t *testing.T) {
 		t.Fatalf("stale recovery probe undid recovery: %+v", l.health)
 	}
 }
+
+func uploadFlow(id string, start time.Time, host string, tcp bool, up, down float64) engine.Connection {
+	return engine.Connection{Connection: apps.Connection{ID: id, Start: start.Format(time.RFC3339Nano), Upload: up, Download: down, Chains: []string{"line-a1"}}, Host: host, TCP: tcp}
+}
+
+// Uploading on a slow asymmetric line can starve download ACKs and bloat
+// router latency. Active TCP uploads (even with 0 download) and two-way UDP
+// uploads must not trigger confirming probe storms or false drops, including
+// during the 5-second router buffer drain after an upload pauses, while blind
+// one-way UDP into a dead line still fails over.
+func TestUploadHealthProtectionAndDeadLineFailover(t *testing.T) {
+	t.Run("TCP upload with zero download blocks confirm storms and excuses drain timeout", func(t *testing.T) {
+		c, e, clock, _ := testCore(t, map[string]any{"lines": testLines()})
+		if err := c.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		var pending []func()
+		c.op.Background = func(f func()) { pending = append(pending, f) }
+		e.probe = func(engine.ProbeRequest) engine.ProbeResult { return engine.ProbeResult{Outcome: engine.LineFailed} }
+		origin := clock.Now()
+		c.lanes["a1"].probeAt = ptr(c.now())
+		c.lanes["b2"].probeAt = ptr(c.now() + 120000)
+
+		// Active 10 KB/s TCP upload with 0 download while another app waits:
+		// no confirming probes start.
+		upBytes := 0.0
+		for second := 1; second <= 6; second++ {
+			clock.advance(1000)
+			upBytes += 10_000
+			e.connections = []engine.Connection{
+				uploadFlow("up", origin.Add(-5*time.Second), "upload.example", true, upBytes, 0),
+				waitingFlow("stuck", origin.Add(100*time.Millisecond), "", true, 0),
+			}
+			if err := c.Poll(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(pending) != 0 {
+			t.Fatalf("started %d confirming probes while TCP upload was active", len(pending))
+		}
+
+		// Upload stops at t=6s; a periodic probe starts at t=9s (within 5s drain)
+		// and times out without counting a failure.
+		clock.advance(3000) // t=9s
+		c.lanes["a1"].probeAt = ptr(c.now() - 15000)
+		e.connections = []engine.Connection{
+			uploadFlow("up", origin.Add(-5*time.Second), "upload.example", true, upBytes, 0),
+		}
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(pending) != 1 {
+			t.Fatalf("expected 1 periodic probe during drain, got %d", len(pending))
+		}
+		pending[0]()
+		if c.lanes["a1"].health.ProbeFails != 0 {
+			t.Fatalf("probe timed out during upload drain counted as failure: %+v", c.lanes["a1"].health)
+		}
+
+		// Once > 5s pass with no upload, a waiting app triggers 3 confirming
+		// probes and fails the dead line over.
+		c.lanes["a1"].probeAt = ptr(c.now())
+		for second := 10; second <= 18; second++ {
+			clock.advance(1000)
+			e.connections = []engine.Connection{
+				uploadFlow("up", origin.Add(-5*time.Second), "upload.example", true, upBytes, 0),
+				waitingFlow("stuck", origin.Add(100*time.Millisecond), "", true, 0),
+			}
+			if err := c.Poll(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(pending) < 4 {
+			t.Fatalf("expected 3 confirming rounds after upload drain ended, got %d total probes", len(pending))
+		}
+		for _, run := range pending[1:] {
+			run()
+		}
+		if !c.lanes["a1"].health.Offline {
+			t.Fatalf("truly dead line did not fail over after upload stopped: %+v", c.lanes["a1"].health)
+		}
+	})
+
+	t.Run("blind one-way UDP upload fails over while two-way UDP upload stays protected", func(t *testing.T) {
+		c, e, clock, _ := testCore(t, map[string]any{"lines": testLines()})
+		if err := c.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		var pending []func()
+		c.op.Background = func(f func()) { pending = append(pending, f) }
+		e.probe = func(engine.ProbeRequest) engine.ProbeResult { return engine.ProbeResult{Outcome: engine.LineFailed} }
+		origin := clock.Now()
+		c.lanes["b2"].probeAt = ptr(c.now() + 120000)
+
+		// First: two-way UDP (e.g. QUIC/WebRTC upload with small ACKs back)
+		// excuses a failed probe.
+		c.lanes["a1"].probeAt = ptr(c.now() - 15000)
+		e.connections = []engine.Connection{uploadFlow("quic", origin, "meet.example", false, 0, 0)}
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(pending) != 1 {
+			t.Fatalf("expected 1 probe, got %d", len(pending))
+		}
+		clock.advance(1000)
+		e.connections = []engine.Connection{uploadFlow("quic", origin, "meet.example", false, 30_000, 1_000)}
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		pending[0]()
+		if c.lanes["a1"].health.ProbeFails != 0 {
+			t.Fatalf("two-way UDP upload did not excuse probe timeout: %+v", c.lanes["a1"].health)
+		}
+
+		// Second: blind UDP upload with 0 download into a dead line (after
+		// drain expires) does NOT excuse a failed probe.
+		clock.advance(15000)
+		e.connections = []engine.Connection{uploadFlow("game", origin, "game.example", false, 30_000, 0)}
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(pending) != 2 {
+			t.Fatalf("expected 2nd probe, got %d", len(pending))
+		}
+		clock.advance(1000)
+		e.connections = []engine.Connection{uploadFlow("game", origin, "game.example", false, 60_000, 0)}
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		pending[1]()
+		if c.lanes["a1"].health.ProbeFails != 1 {
+			t.Fatalf("blind one-way UDP upload falsely excused a dead line: %+v", c.lanes["a1"].health)
+		}
+	})
+
+	t.Run("offline line busy with traffic preserves recovery pass without falsely claiming working", func(t *testing.T) {
+		c, e, clock, _ := testCore(t, map[string]any{"lines": testLines()})
+		if err := c.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		var logs []string
+		c.op.Log = func(line string) { logs = append(logs, line) }
+		var pending []func()
+		c.op.Background = func(f func()) { pending = append(pending, f) }
+		c.lanes["b2"].probeAt = ptr(c.now() + 120000)
+		e.probe = func(engine.ProbeRequest) engine.ProbeResult { return engine.ProbeResult{Outcome: engine.LineFailed} }
+
+		// Put a1 offline with 1 recovery pass already earned.
+		c.mu.Lock()
+		c.lanes["a1"].health.Offline = true
+		c.lanes["a1"].health.ProbePasses = 1
+		c.lanes["a1"].health.Up = ptr(false)
+		c.lanes["a1"].probeAt = ptr(c.now() - 10000)
+		c.mu.Unlock()
+
+		origin := clock.Now()
+		e.connections = []engine.Connection{uploadFlow("up", origin, "upload.example", true, 0, 0)}
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(pending) != 1 {
+			t.Fatalf("expected 1 recovery probe, got %d", len(pending))
+		}
+		clock.advance(1000)
+		e.connections = []engine.Connection{uploadFlow("up", origin, "upload.example", true, 20_000, 0)}
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		pending[0]()
+		if c.lanes["a1"].health.ProbePasses != 1 || !c.lanes["a1"].health.Offline {
+			t.Fatalf("expected offline line to preserve ProbePasses=1 while carrying upload, got %+v", c.lanes["a1"].health)
+		}
+		for _, line := range logs {
+			if line == "Cable didn't answer an internet test in time, but it is carrying traffic, so it still counts as working" {
+				t.Fatalf("logged misleading 'still counts as working' for an already-offline line: %v", logs)
+			}
+		}
+
+		// A returning AwaitingPass line still counts failed checks so a captive
+		// portal cannot auto-clear AwaitingPass via PassWaitMS.
+		c.mu.Lock()
+		c.lanes["a1"].health.Offline = false
+		c.lanes["a1"].health.AwaitingPass = true
+		c.lanes["a1"].health.ProbeFails = 0
+		c.lanes["a1"].probeAt = ptr(c.now() - 10000)
+		c.mu.Unlock()
+		clock.advance(1000)
+		e.connections = []engine.Connection{uploadFlow("up", origin, "upload.example", true, 40_000, 0)}
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		pending[len(pending)-1]()
+		if c.lanes["a1"].health.ProbeFails != 1 {
+			t.Fatalf("AwaitingPass line skipped failed check while busy: %+v", c.lanes["a1"].health)
+		}
+	})
+}

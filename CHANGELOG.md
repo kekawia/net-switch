@@ -6,6 +6,11 @@ change behavior.
 
 ## [Unreleased]
 
+- **Uploading on a line no longer makes Net Switch mark it down.** Active TCP
+  uploads (even when upload congestion stops downloads) and two-way UDP uploads
+  now hold off extra confirming tests and excuse timed-out tests during the
+  upload and its brief router buffer drain, while a dead line with one-way UDP
+  traffic still fails over cleanly.
 - **Remote proxies work on Windows.** SOCKS5 (TCP and UDP), HTTP, and HTTPS
   proxies sent through a physical or VPN line now connect and pass tests on
   Windows instead of failing on the proxy handshake.
