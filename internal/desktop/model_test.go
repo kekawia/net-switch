@@ -755,3 +755,40 @@ func TestPaintIconNRGBAAndPNG(t *testing.T) {
 		}
 	}
 }
+
+func TestDegradedLineShowsUploadSpeedWhenDownloadIsZero(t *testing.T) {
+	cable := testLine("c1", "Cable", map[string]any{
+		"main":      true,
+		"connected": false,
+		"problem":   "offline",
+		"rate":      map[string]any{"down": float64(0), "up": 250 * testKB},
+	})
+	view := FlyoutFromState(testState("on", "tun", []map[string]any{cable}, nil, nil))
+	if view.Lines[0].Speed != "0 KB/s" || view.Lines[0].Upload != "250 KB/s" {
+		t.Fatalf("degraded upload-only line = (speed=%q upload=%q), want (0 KB/s, 250 KB/s)", view.Lines[0].Speed, view.Lines[0].Upload)
+	}
+}
+
+func TestSetRoutingOutlastsPollRequestTimeout(t *testing.T) {
+	if RoutingRequestTimeout < 30*time.Second || QuitRequestTimeout < 30*time.Second || ActionRequestTimeout <= RequestTimeout {
+		t.Fatalf("unexpected desktop client timeouts: poll=%s action=%s routing=%s quit=%s", RequestTimeout, ActionRequestTimeout, RoutingRequestTimeout, QuitRequestTimeout)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/routing" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		time.Sleep(RequestTimeout + 200*time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(srv.URL, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetRouting(context.Background(), true); err != nil {
+		t.Fatalf("SetRouting timed out prematurely on slow start/stop: %v", err)
+	}
+}

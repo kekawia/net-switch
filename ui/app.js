@@ -867,7 +867,7 @@ function updateCard(card, line, index) {
   }
   const rate = routingOn() ? line.rate : null;
   // A line that doesn't work and carries nothing shows a dash, not a speed of 0.
-  const idle = !lineUp(line) && !(rate?.down > 0);
+  const idle = !lineUp(line) && !(rate?.down > 0 || rate?.up > 0);
   const [number, unit] = rate && !idle ? rateParts(rate.down) : ['—', ''];
   setText(node.querySelector('.speed-value'), number);
   setText(node.querySelector('.speed-unit'), unit);
@@ -2184,7 +2184,8 @@ function updateRow(row, app, options, useList) {
   // Under the name: its speed limit, where its places go, and UDP a proxy line
   // refused. A cut-off app has no speed to limit.
   const limited = Boolean(app.limit?.on) && !app.blocked;
-  const limit = limited ? `Limited to ${limitText(app.limit)}` : '';
+  const pausedLimit = Boolean(app.limit) && !app.limit.on && !app.blocked;
+  const limit = limited ? `Limited to ${limitText(app.limit)}` : pausedLimit ? `Limit paused (${limitText(app.limit)})` : '';
   const places = placesSummary(app);
   const udpDrop = Number(app.unsupportedUdp) || 0;
   const udpText = udpDrop > 0 ? `${udpDrop} UDP refused · TCP-only proxy` : '';
@@ -2206,11 +2207,11 @@ function updateRow(row, app, options, useList) {
   setText(parts.down, app.blocked ? 'Blocked' : current ? formatRate(app.rate.down) : '');
   setUpload(parts.up, current && !app.blocked ? formatRate(app.rate.up) : '');
   parts.rates.disabled = !hasPanel(app) || Boolean(app.blocked) || !current;
-  setAttr(parts.rates, 'data-tip', limited ? 'Change its limit' : 'Limit its speed');
+  setAttr(parts.rates, 'data-tip', limited || pausedLimit ? 'Change its limit' : 'Limit its speed');
   setAttr(
     parts.rates,
     'aria-label',
-    parts.rates.disabled ? null : `${limited ? `Change ${app.name}’s limit` : `Limit ${app.name}’s speed`}, now ${appRateText(app)}`,
+    parts.rates.disabled ? null : `${limited || pausedLimit ? `Change ${app.name}’s limit` : `Limit ${app.name}’s speed`}, now ${appRateText(app)}`,
   );
   const idle = !current || (app.rate.down < 1 && app.rate.up < 1);
   if (idle) row.node.dataset.idle = '';

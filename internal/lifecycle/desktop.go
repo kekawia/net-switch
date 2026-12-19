@@ -201,7 +201,7 @@ const notResponding = "Net Switch isn’t responding."
 // Control again. An update waits longer than this for the desktop.
 const desktopRetryMax = 30 * time.Second
 
-func (r *desktopRuntime) runAction(key string, fn func(context.Context, *desktop.Client) error) {
+func (r *desktopRuntime) runAction(key string, timeout time.Duration, fn func(context.Context, *desktop.Client) error) {
 	r.mu.Lock()
 	client := r.client
 	ui := r.ui
@@ -216,7 +216,7 @@ func (r *desktopRuntime) runAction(key string, fn func(context.Context, *desktop
 		ui.SetActionFeedback(key, "")
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		err := fn(ctx, client)
 		if ui != nil {
@@ -263,7 +263,7 @@ func (r *desktopRuntime) requestQuit() {
 		go func() {
 			defer close(r.quitDone)
 			if client != nil {
-				qctx, qcancel := context.WithTimeout(context.Background(), 10*time.Second)
+				qctx, qcancel := context.WithTimeout(context.Background(), desktop.QuitRequestTimeout)
 				_ = client.Quit(qctx)
 				qcancel()
 			}
@@ -393,28 +393,28 @@ func desktopRun(ctx context.Context, show, signIn bool) (result error) {
 				OpenPair:     rt.openPair,
 				RefreshToken: rt.refreshToken,
 				ToggleRouting: func(wantOn bool) {
-					rt.runAction("routing", func(cctx context.Context, c *desktop.Client) error {
+					rt.runAction("routing", desktop.RoutingRequestTimeout, func(cctx context.Context, c *desktop.Client) error {
 						return c.SetRouting(cctx, wantOn)
 					})
 				},
 				ToggleCombine: func(wantOn bool) {
-					rt.runAction("combine", func(cctx context.Context, c *desktop.Client) error {
+					rt.runAction("combine", desktop.ActionRequestTimeout, func(cctx context.Context, c *desktop.Client) error {
 						return c.SetCombine(cctx, wantOn)
 					})
 				},
 				SetAppLine: func(appPath string, line *string) {
-					rt.runAction("app:"+appPath, func(cctx context.Context, c *desktop.Client) error {
+					rt.runAction("app:"+appPath, desktop.ActionRequestTimeout, func(cctx context.Context, c *desktop.Client) error {
 						return c.SetAppLine(cctx, appPath, line)
 					})
 				},
 				FetchIcon: rt.fetchIcon,
 				DismissUpdate: func(version string) {
-					rt.runAction("update", func(cctx context.Context, c *desktop.Client) error {
+					rt.runAction("update", desktop.ActionRequestTimeout, func(cctx context.Context, c *desktop.Client) error {
 						return c.DismissUpdate(cctx, version)
 					})
 				},
 				ApplyUpdate: func(version string) {
-					rt.runAction("update", func(cctx context.Context, c *desktop.Client) error { return c.ApplyUpdate(cctx, version) })
+					rt.runAction("update", desktop.ActionRequestTimeout, func(cctx context.Context, c *desktop.Client) error { return c.ApplyUpdate(cctx, version) })
 				},
 				Quit:           rt.requestQuit,
 				FallbackStatus: ShowStatus,

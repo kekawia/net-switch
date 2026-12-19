@@ -979,3 +979,54 @@ func TestCarrierRoutingLoopbackGuardCapsAndRedaction(t *testing.T) {
 		t.Fatalf("json.Marshal(Credentials) must fail and never emit secret: raw=%q err=%v", string(raw), err)
 	}
 }
+
+type relayOnlyDialer struct {
+	blockingCalls atomic.Int32
+}
+
+func (r *relayOnlyDialer) DialTCP(context.Context, string, netip.AddrPort) (platform.TCPConn, error) {
+	return nil, errors.New("relay only")
+}
+
+func (r *relayOnlyDialer) OpenUDP(context.Context, string, bool) (platform.UDPConn, error) {
+	return nil, errors.New("unused")
+}
+
+func (r *relayOnlyDialer) DialBlockingTCP(ctx context.Context, _ string, dst netip.AddrPort) (platform.TCPConn, error) {
+	r.blockingCalls.Add(1)
+	c, err := (&net.Dialer{}).DialContext(ctx, "tcp", dst.String())
+	if err != nil {
+		return nil, err
+	}
+	return &localTCPConn{TCPConn: c.(*net.TCPConn)}, nil
+}
+
+func TestDialerPrefersBlockingDialerForCarrier(t *testing.T) {
+	echoAP := startEchoTCP(t, "tcp4", "127.0.0.1:0", nil)
+	proxyAP := startMockSOCKS5(t, mockSOCKS5Options{})
+
+	base := &relayOnlyDialer{}
+	d := NewDialer(base, Options{})
+	d.SetLines([]platform.Line{
+		{ID: "wan0"},
+		{ID: "px", Proxy: &platform.ProxyLine{Protocol: "socks5", Server: proxyAP.String(), Carrier: "wan0"}},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c, err := d.DialTCP(ctx, "px", echoAP)
+	if err != nil {
+		t.Fatalf("DialTCP via BlockingDialer: %v", err)
+	}
+	defer c.Close()
+	if base.blockingCalls.Load() != 1 {
+		t.Fatalf("DialBlockingTCP calls = %d, want 1", base.blockingCalls.Load())
+	}
+	if _, err := c.Write([]byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 2)
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "ok" {
+		t.Fatalf("echo = (%q, %v), want ok", buf, err)
+	}
+}

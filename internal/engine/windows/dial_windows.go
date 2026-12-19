@@ -205,11 +205,24 @@ func (d *Dialer) DialFlowTCP(ctx context.Context, line string, remote netip.Addr
 	return c, nil
 }
 
+var _ platform.BlockingDialer = (*Dialer)(nil)
+
+// DialBlockingTCP opens a line-bound Go TCP connection supporting blocking
+// Read/Write/SetDeadline I/O, used by outbound proxy handshakes and tunnels
+// because DialFlowTCP returns a readiness-only relay socket.
+func (d *Dialer) DialBlockingTCP(ctx context.Context, line string, remote netip.AddrPort) (platform.TCPConn, error) {
+	return d.dialBoundTCP(ctx, line, remote, "proxy")
+}
+
 // dialProbe gives a health probe a Go connection with the line's exact bind
 // options. Probes need blocking net.Conn I/O with deadlines (HTTP/TLS), which
 // Go's network package already provides; this connection is never handed to
 // the relay, so it is never copied and Go keeps its only descriptor.
 func (d *Dialer) dialProbe(ctx context.Context, line string, remote netip.AddrPort) (net.Conn, error) {
+	return d.dialBoundTCP(ctx, line, remote, "probe")
+}
+
+func (d *Dialer) dialBoundTCP(ctx context.Context, line string, remote netip.AddrPort, purpose string) (*probeConn, error) {
 	a, source, err := d.Routes.binding(line, remote.Addr().Is6())
 	if err != nil {
 		return nil, err
@@ -221,22 +234,22 @@ func (d *Dialer) dialProbe(ctx context.Context, line string, remote netip.AddrPo
 	dial := net.Dialer{Timeout: tcpDialTimeout, LocalAddr: net.TCPAddrFromAddrPort(netip.AddrPortFrom(source, 0)),
 		Control: bindSocket(a, remote.Addr().Is6()), KeepAlive: 30 * time.Second}
 	note, started := d.startDial(line, remote)
-	// A probe is the engine's own TCP dial too: the same fresh attempts.
+	// Bound Go dials get the same bounded fresh attempts as native relay dials.
 	c, outcome, err := retryOpen(&d.tcpRetries, portLimit, func() (net.Conn, error) { return dial.DialContext(ctx, network, remote.String()) })
 	d.finishDial(note, started, c, err)
 	if err != nil {
 		if outcome.Refused {
-			d.refusals.record("tcp", "probe", line, netip.AddrPortFrom(source, 0), platform.FlowIdentity{Destination: remote}, outcome.Attempts, err)
+			d.refusals.record("tcp", purpose, line, netip.AddrPortFrom(source, 0), platform.FlowIdentity{Destination: remote}, outcome.Attempts, err)
 		}
 		d.ports.observe(err)
 		return nil, err
 	}
 	tcp := c.(*net.TCPConn)
-	owner, err := ownGoDescriptor(tcp, "probe TCP Go connection")
+	owner, err := ownGoDescriptor(tcp, purpose+" TCP Go connection")
 	if err != nil {
 		return nil, errors.Join(err, tcp.Close())
 	}
-	return &probeConn{TCPConn: tcp, owner: owner}, nil
+	return &probeConn{TCPConn: tcp, owner: owner, closeSite: purpose + " TCP Go connection close"}, nil
 }
 
 // probeConn records the Go descriptor's close with the ownership tripwire.
@@ -244,13 +257,14 @@ func (d *Dialer) dialProbe(ctx context.Context, line string, remote netip.AddrPo
 // the only one.
 type probeConn struct {
 	*net.TCPConn
-	owner winhandle.Owner
-	once  sync.Once
-	err   error
+	owner     winhandle.Owner
+	closeSite string
+	once      sync.Once
+	err       error
 }
 
 func (c *probeConn) Close() error {
-	c.once.Do(func() { c.err = c.owner.CloseGo("probe TCP Go connection close", c.TCPConn.Close) })
+	c.once.Do(func() { c.err = c.owner.CloseGo(c.closeSite, c.TCPConn.Close) })
 	return c.err
 }
 

@@ -27,19 +27,16 @@ func (c *Core) Poll(ctx context.Context) error {
 	now := c.now()
 	items := c.itemsLocked()
 	c.sampleLinesLocked(s)
+	// Data caps count the whole adapter (c.meters); top speeds for Auto shares
+	// and download spreading come from sustained routed internet traffic below,
+	// so local LAN file copies cannot inflate them.
 	c.usage.Ingest(items, func(l lines.Line) *usage.Counter {
 		m, ok := c.meters[l.Alias]
 		if !ok || now-m.at > 5000 {
 			return nil
 		}
 		return &m.counter
-	}, func(l lines.Line) *float64 {
-		m := c.meters[l.Alias]
-		if m.rate == nil || now-m.at > 5000 {
-			return nil
-		}
-		return &m.rate.Down
-	}, now)
+	}, nil, now)
 	next := c.usage.Exhausted(items, now)
 	for _, l := range items {
 		if next[l.ID] && !c.exhausted[l.ID] {
@@ -57,10 +54,15 @@ func (c *Core) Poll(ctx context.Context) error {
 		c.outside.Reset()
 	}
 	gen := c.generation
-	c.mu.Unlock()
 	if s.Status != "on" {
+		for id, l := range c.lanes {
+			l.peakCount = 0
+			c.usage.NotePeak(id, nil, now)
+		}
+		c.mu.Unlock()
 		return nil
 	}
+	c.mu.Unlock()
 	// Routing decisions never wait for the statistics endpoint. Closure intents
 	// carry the acknowledged apply point, so reads after it cannot close new flows.
 	policyErr := c.laneQueue.Do(ctx, func() error { return c.closeExhausted(ctx, nil, gen) })
@@ -74,6 +76,10 @@ func (c *Core) Poll(ctx context.Context) error {
 			c.monitorFailures++
 			if c.monitorFailures == 3 {
 				c.tracker.Reset()
+				for id, l := range c.lanes {
+					l.peakCount = 0
+					c.usage.NotePeak(id, nil, now)
+				}
 				c.log("speed readings stopped: the engine is not answering")
 			}
 		}
@@ -97,9 +103,20 @@ func (c *Core) Poll(ctx context.Context) error {
 	}
 	c.tracker.Ingest(routed, now)
 	for id, l := range c.lanes {
-		if r := c.tracker.LineRate(id); r.Down >= lineBusyBps || r.Up >= lineBusyBps {
+		r := c.tracker.LineRate(id)
+		if r.Down >= lineBusyBps || r.Up >= lineBusyBps {
 			l.busyAt = ptr(now)
 		}
+		l.peakWindow[l.peakNext] = r.Down
+		l.peakNext = (l.peakNext + 1) % len(l.peakWindow)
+		if l.peakCount < len(l.peakWindow) {
+			l.peakCount++
+		}
+		sustained := 0.0
+		if l.peakCount == len(l.peakWindow) {
+			sustained = min(l.peakWindow[0], l.peakWindow[1], l.peakWindow[2])
+		}
+		c.usage.NotePeak(id, &sustained, now)
 	}
 	spreading := c.spreadMovesLocked(connections, s, now)
 	needUDPStats := hasProxyLines(items)
@@ -740,15 +757,24 @@ func (c *Core) Run() {
 			return
 		case <-c.op.Clock.After(time.Minute):
 		}
+		retry := []time.Duration{5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour, 12 * time.Hour}
+		failures := 0
 		for {
-			_, err := c.CheckUpdate(c.ctx, false)
+			result, err := c.CheckUpdate(c.ctx, false)
 			if err != nil {
 				c.log("update check: %v", err)
+			}
+			wait := 12 * time.Hour
+			if result == "failed" {
+				wait = retry[min(failures, len(retry)-1)]
+				failures++
+			} else {
+				failures = 0
 			}
 			select {
 			case <-c.ctx.Done():
 				return
-			case <-c.op.Clock.After(12 * time.Hour):
+			case <-c.op.Clock.After(wait):
 			}
 		}
 	})

@@ -73,6 +73,7 @@ type Policy struct {
 	revision    uint64
 	blocked     map[string]bool
 	blockedApps map[string]bool
+	proxyDNS    map[string]string
 	slices      []slice
 	total       uint64
 	places      map[string]*places
@@ -109,6 +110,39 @@ func Compile(r Revision) (*Policy, error) {
 		ids[l.ID] = true
 	}
 	p := &Policy{config: c, revision: r.N, blocked: map[string]bool{}}
+	nonProxy := map[string]bool{}
+	defaultDNS := ""
+	fallbackDNS := ""
+	for _, l := range c.Lines {
+		if l.Proxy != nil {
+			continue
+		}
+		nonProxy[l.ID] = true
+		if fallbackDNS == "" {
+			fallbackDNS = l.ID
+		}
+		if !l.VPN && defaultDNS == "" {
+			defaultDNS = l.ID
+		}
+	}
+	if defaultDNS == "" {
+		defaultDNS = fallbackDNS
+	}
+	for _, l := range c.Lines {
+		if l.Proxy == nil {
+			continue
+		}
+		target := defaultDNS
+		if l.Proxy.Carrier != "" && l.Proxy.Carrier != "local" && nonProxy[l.Proxy.Carrier] {
+			target = l.Proxy.Carrier
+		}
+		if target != "" {
+			if p.proxyDNS == nil {
+				p.proxyDNS = map[string]string{}
+			}
+			p.proxyDNS[l.ID] = target
+		}
+	}
 	canBlockMain := c.Lines[0].VPN || c.Lines[0].Proxy != nil
 	for _, id := range c.Blocked {
 		if !ids[id] || (id == c.Lines[0].ID && !canBlockMain) {
@@ -215,6 +249,33 @@ func (p *Policy) Decide(owner platform.Owner, sourcePort uint16, ipv6 bool, k ui
 	return d, err
 }
 
+// proxyDNSLane returns a non-blocked, non-proxy lane to carry DNS (port 53)
+// when id is a proxy line. The UI promises that DNS lookups use this PC's
+// normal connection; routing DNS through a proxy breaks HTTP/HTTPS/TCP-only
+// proxies and loops hostname-configured proxies when onlyChosen is off.
+func (p *Policy) proxyDNSLane(id string) (string, bool) {
+	preferred, isProxy := p.proxyDNS[id]
+	if !isProxy {
+		return "", false
+	}
+	usable := func(lane string) bool {
+		if lane == "" || p.blocked[lane] {
+			return false
+		}
+		target := p.config.Lanes[lane]
+		return target != "" && !p.blocked[target] && p.proxyDNS[target] == ""
+	}
+	if usable(preferred) {
+		return preferred, true
+	}
+	for _, l := range p.config.Lines {
+		if l.Proxy == nil && usable(l.ID) {
+			return l.ID, true
+		}
+	}
+	return "", false
+}
+
 // DecideWith evaluates the policy identically to Decide, delegating unpinned
 // AutoBalance selection to pick when non-nil and returning whether the flow
 // was admitted through combining (as opposed to an explicit pin or fallback).
@@ -228,14 +289,22 @@ func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, 
 	if ipv6 && !p.config.IPv6 {
 		return flowapi.Decision{}, false, ErrIPv6
 	}
+	isDNS := to.AddrPort.IsValid() && to.AddrPort.Port() == 53
 	lane := p.config.AppLines[owner.AppID]
 	if s := p.places[owner.AppID]; s != nil && !owner.Ambiguous {
 		if place, ok := s.match(to); ok {
 			lane = place.Line
 		}
 	}
-	if lane != "" && p.blocked[lane] {
-		return flowapi.Decision{}, false, ErrBlocked
+	if lane != "" {
+		if isDNS {
+			if dnsLane, ok := p.proxyDNSLane(lane); ok {
+				lane = dnsLane
+			}
+		}
+		if p.blocked[lane] {
+			return flowapi.Decision{}, false, ErrBlocked
+		}
 	}
 	combined := false
 	if lane == "" {
@@ -260,6 +329,12 @@ func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, 
 				}
 			}
 		}
+		if isDNS {
+			if dnsLane, ok := p.proxyDNSLane(lane); ok {
+				lane = dnsLane
+				combined = false
+			}
+		}
 	}
 	if p.blocked[lane] {
 		return flowapi.Decision{}, false, ErrBlocked
@@ -267,6 +342,13 @@ func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, 
 	line, ok := p.config.Lanes[lane]
 	if !ok {
 		return flowapi.Decision{}, false, fmt.Errorf("no target for lane %s", lane)
+	}
+	if isDNS {
+		if dnsLane, ok := p.proxyDNSLane(line); ok {
+			lane = dnsLane
+			line = p.config.Lanes[lane]
+			combined = false
+		}
 	}
 	if p.blocked[line] {
 		return flowapi.Decision{}, false, ErrBlocked
@@ -301,8 +383,12 @@ func (p *Policy) Named() bool { return p.named }
 
 // WantsName reports whether a flow of this owner could match a place by site
 // name, so the engine should read the connection's first message before
-// deciding its line.
+// deciding its line. A cut-off app's flows are refused immediately without
+// waiting for a first message.
 func (p *Policy) WantsName(owner platform.Owner) bool {
+	if owner.AppID != "" && p.blockedApps[owner.AppID] {
+		return false
+	}
 	s := p.places[owner.AppID]
 	return s != nil && len(s.names) > 0 && !owner.Ambiguous
 }

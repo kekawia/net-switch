@@ -448,3 +448,34 @@ func TestAnotherLinesDropDoesNotCancelSpreading(t *testing.T) {
 		t.Fatalf("%d on the cable and %d on the Wi-Fi", d.on("a1"), d.on("b2"))
 	}
 }
+
+// If old connections finish naturally at the same rate closed ones reopen
+// (leaving total open count equal to w.left), spreading must still recognise
+// the newly opened connections and keep rebalancing until the free line fills.
+func TestSpreadingContinuesWhenOldConnectionsFinishWhileNewOnesReopen(t *testing.T) {
+	d := startDownload(t, nil)
+	// First round closes 4 connections that reopen on the same line (so Wi-Fi
+	// stays empty and a second round is needed), while 4 older connections finish.
+	d.reopen = "b2"
+	d.open("b2", 16, 80_000)
+	d.choose("b2")
+	d.wait(10)
+	d.choose("")
+	d.wait(10)
+	d.wantClosed(4, 0) // round 1 closed 4 and reopened 4 -> 16 open (left=12)
+
+	// Four older connections finish without reopening, bringing open count down
+	// to 12 (equal to w.left), while the 4 newly reopened connections are present.
+	d.reopen = ""
+	for range 4 {
+		d.end(d.flows[0].id)
+	}
+	if d.on("b2") != 12 {
+		t.Fatalf("expected 12 open connections, got %d", d.on("b2"))
+	}
+	d.reopen = "a1"
+	d.wait(30)
+	if len(d.closed) <= 4 || d.on("a1") == 0 {
+		t.Fatalf("spreading stopped prematurely when old flows finished: closed=%v on_cable=%d", d.closed, d.on("a1"))
+	}
+}

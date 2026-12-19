@@ -386,8 +386,8 @@ func (p *Platform) Prepare(ctx context.Context, lines []platform.Line) error {
 			}
 		}
 	}()
-	if len(lines) == 0 || len(lines) > 255 {
-		return errors.New("Linux routing needs 1–255 lines")
+	if len(lines) > 255 {
+		return errors.New("Linux routing accepts at most 255 lines")
 	}
 	var osLines []platform.Line
 	for _, line := range lines {
