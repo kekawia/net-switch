@@ -4,6 +4,29 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
+## [Unreleased]
+
+- **A busy or spiky line no longer drops falsely.** A single slow connection
+  on a line that is actively downloading no longer fires extra internet tests
+  against it, and a timed-out test no longer counts when traffic crossed the
+  line or new servers answered during the test, even if traffic dipped for a
+  moment at the end.
+- **Unplugged lines stay out of the way when every line is struggling.** If one
+  line is unplugged or has no route while another line only failed an internet
+  test, apps stay on the connected line instead of moving back to the unplugged
+  one.
+- **A line that came back is noticed sooner when apps are already using it.**
+  When real apps are already receiving data from several sites over a line that
+  is still waiting on an old timed-out check, Net Switch runs a fresh HTTPS
+  check right away and brings the line back on the first pass instead of waiting
+  for a second one.
+- **A blip on one line no longer stops a download from spreading back onto
+  another.** If a second line drops briefly while the first line is still down,
+  a running download still spreads back onto the first line once it recovers.
+- **Problem reports keep more of the routing engine's log.** Repeated routine
+  health lines after one old check failure are left out, so they no longer fill
+  the report.
+
 ## [1.2.0] - 2026-12-17
 
 To update, use **Update now** in Net Switch, or download the installer below

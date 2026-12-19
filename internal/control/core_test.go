@@ -1024,3 +1024,48 @@ func TestStateMatchesEveryFrozenTrayScenario(t *testing.T) {
 		})
 	}
 }
+
+func TestPolicyPrefersConnectedLineOverUnpluggedWhenAllDown(t *testing.T) {
+	c, _, _, _ := testCore(t, map[string]any{"lines": testLines(), "combine": true, "combineMode": "manual"})
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.lanes["a1"].health.Up = ptr(false)
+	c.lanes["a1"].health.Reason = ptr("no internet")
+	c.lanes["b2"].health.Up = ptr(false)
+	c.lanes["b2"].health.Reason = ptr("no address")
+	p := c.policyLocked()
+	c.mu.Unlock()
+	if p.Lanes["a1"] != "a1" || p.Lanes["b2"] != "a1" {
+		t.Fatalf("unplugged b2 did not stay on connected a1: %v", p.Lanes)
+	}
+
+	// Missing default route behaves the same as no address.
+	c.mu.Lock()
+	c.lanes["b2"].health.Reason = ptr("no default route")
+	p = c.policyLocked()
+	c.mu.Unlock()
+	if p.Lanes["b2"] != "a1" {
+		t.Fatalf("no-route b2 did not stay on connected a1: %v", p.Lanes)
+	}
+
+	// When both lines have addresses and only failed probes, each keeps its home.
+	c.mu.Lock()
+	c.lanes["b2"].health.Reason = ptr("no internet")
+	p = c.policyLocked()
+	c.mu.Unlock()
+	if p.Lanes["a1"] != "a1" || p.Lanes["b2"] != "b2" {
+		t.Fatalf("two connected no-internet lines moved unexpectedly: %v", p.Lanes)
+	}
+
+	// An exhausted non-main line still blocks rather than spilling onto a down line.
+	c.mu.Lock()
+	c.lanes["b2"].health.Reason = ptr("no address")
+	c.exhausted["b2"] = true
+	p = c.policyLocked()
+	c.mu.Unlock()
+	if p.Lanes["b2"] != "b2" || len(p.Blocked) != 1 || p.Blocked[0] != "b2" {
+		t.Fatalf("exhausted b2 was not blocked: lanes=%v blocked=%v", p.Lanes, p.Blocked)
+	}
+}

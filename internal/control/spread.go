@@ -62,15 +62,23 @@ type spreadLook struct {
 	flows map[string]float64 // by connection
 }
 
+// spreadKey identifies one app waiting to spread onto one dropped line (or ""
+// when someone chose Shared). Keying by line too keeps a blip on a second line
+// from overwriting an app's pending spread onto the first.
+type spreadKey struct {
+	app  string
+	line string
+}
+
 // spreads is what Net Switch remembers for this, forgotten when routing stops.
 type spreads struct {
-	apps   map[string]*spread
+	apps   map[spreadKey]*spread
 	lately map[string]map[string]int64 // when an app was last seen on a line, by line
 	look   *spreadLook
 }
 
 func newSpreads() spreads {
-	return spreads{apps: map[string]*spread{}, lately: map[string]map[string]int64{}}
+	return spreads{apps: map[spreadKey]*spread{}, lately: map[string]map[string]int64{}}
 }
 
 // noteInUse remembers which apps used which line lately.
@@ -87,13 +95,14 @@ func (p *spreads) noteInUse(line, key string, now int64) {
 // already waiting for the line keeps the time of the first drop.
 func (p *spreads) lineDropped(line string, now int64) {
 	for key, at := range p.lately[line] {
-		if w := p.apps[key]; now-at <= spreadLatelyMS && (w == nil || w.line != line) {
-			p.apps[key] = &spread{line: line, since: at}
+		k := spreadKey{key, line}
+		if now-at <= spreadLatelyMS && p.apps[k] == nil {
+			p.apps[k] = &spread{line: line, since: at}
 		}
 	}
 	delete(p.lately, line)
-	for _, w := range p.apps {
-		if w.line == line {
+	for k, w := range p.apps {
+		if k.line == line {
 			w.from, w.until = 0, 0
 		}
 	}
@@ -101,8 +110,8 @@ func (p *spreads) lineDropped(line string, now int64) {
 
 // lineBack lets the apps that were using a line spread onto it again.
 func (p *spreads) lineBack(line string, now int64) {
-	for _, w := range p.apps {
-		if w.line == line {
+	for k, w := range p.apps {
+		if k.line == line {
 			w.from = now + spreadSettleMS
 			w.until = w.from + spreadBackMS
 			w.times = 0
@@ -112,19 +121,25 @@ func (p *spreads) lineBack(line string, now int64) {
 
 // chosen lets an app someone just put on Shared spread over the lines.
 func (p *spreads) chosen(key string, now int64) {
-	p.apps[key] = &spread{from: now, until: now + spreadChoiceMS}
+	maps.DeleteFunc(p.apps, func(k spreadKey, _ *spread) bool { return k.app == key })
+	p.apps[spreadKey{app: key}] = &spread{from: now, until: now + spreadChoiceMS}
 }
 
-// due returns the apps to look at now, and forgets those whose time is over.
-func (p *spreads) due(now int64) []string {
-	maps.DeleteFunc(p.apps, func(_ string, w *spread) bool { return w.from != 0 && now > w.until })
-	keys := []string{}
-	for key, w := range p.apps {
+// due returns the entries to look at now, and forgets those whose time is over.
+func (p *spreads) due(now int64) []spreadKey {
+	maps.DeleteFunc(p.apps, func(_ spreadKey, w *spread) bool { return w.from != 0 && now > w.until })
+	keys := []spreadKey{}
+	for k, w := range p.apps {
 		if w.from != 0 && now >= w.from {
-			keys = append(keys, key)
+			keys = append(keys, k)
 		}
 	}
-	slices.Sort(keys)
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].app != keys[j].app {
+			return keys[i].app < keys[j].app
+		}
+		return keys[i].line < keys[j].line
+	})
 	return keys
 }
 
@@ -158,13 +173,21 @@ func (c *Core) spreadMovesLocked(conns []engine.Connection, s engine.Snapshot, n
 		}
 	}
 	moves := []appMove{}
-	for _, key := range due {
-		w := c.spreads.apps[key]
-		ids, open := c.spreadOneLocked(key, w, conns, flows, lines, s)
+	moved := map[string]bool{}
+	for _, k := range due {
+		if moved[k.app] {
+			continue
+		}
+		w := c.spreads.apps[k]
+		if w == nil {
+			continue
+		}
+		ids, open := c.spreadOneLocked(k, w, conns, flows, lines, s)
 		if len(ids) == 0 {
 			continue
 		}
-		moves = append(moves, appMove{key: key, s: s, routed: ids})
+		moved[k.app] = true
+		moves = append(moves, appMove{key: k.app, s: s, routed: ids})
 		w.times++
 		w.left = open - len(ids)
 		w.from = now + spreadAgainMS
@@ -201,7 +224,8 @@ func spreadSpeeds(before, after map[string]float64, seconds float64) map[string]
 // spreadOneLocked picks the connections of one app to close now, none when its
 // download doesn't qualify (yet), and counts the TCP connections it has open.
 // It forgets an app that nothing more can be done for.
-func (c *Core) spreadOneLocked(key string, w *spread, conns []engine.Connection, flows, lines map[string]float64, s engine.Snapshot) ([]string, int) {
+func (c *Core) spreadOneLocked(k spreadKey, w *spread, conns []engine.Connection, flows, lines map[string]float64, s engine.Snapshot) ([]string, int) {
+	key := k.app
 	path, identity, open := "", "", 0
 	busy, carried := map[string][]*engine.Connection{}, map[string]float64{}
 	for i := range conns {
@@ -226,7 +250,7 @@ func (c *Core) spreadOneLocked(key string, w *spread, conns []engine.Connection,
 	reopened := w.times == 0 || open > w.left
 	if !reopened || w.times == spreadTimes || c.pinnedLineLocked(key, identity) != "" ||
 		c.describeLocked(path, identity)["reconnectable"] != true {
-		delete(c.spreads.apps, key)
+		delete(c.spreads.apps, k)
 		return nil, open
 	}
 	full := ""
