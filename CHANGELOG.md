@@ -4,6 +4,38 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
+## [1.2.2] - 2026-12-20
+
+To update, use **Update now** in Net Switch, or download the installer below
+and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
+
+- **Apps stay on the line you choose.** Switching an app to another line now
+  moves even connections opened right as you clicked. Apps pinned to a line (and
+  unpinned apps when **Combine** is off) move back on their own once their line
+  recovers from a drop, pre-routing connections opened before Net Switch starts
+  or during an update move onto your chosen line automatically, and apps using
+  another line show a clear badge.
+- **Lines that lose internet fail over right away.** When a line loses internet
+  while staying connected to your router, open connections on that dead line
+  close immediately so chats, downloads, and streams switch to a working line
+  instead of stalling. Long-running downloads and streams also count as proof
+  that a busy line is working, preventing unnecessary timeout warnings.
+- **Shared downloads use all sharing lines.** Choosing **Shared** or turning
+  **Combine** on spreads active multi-connection downloads (including QUIC/HTTP3)
+  across your sharing lines right away. Under **Manual** sharing, each Shared
+  app keeps its own turn counter so background apps cannot push another app's
+  download onto a single line.
+- **Line changes, site rules, and VPN mode take effect right away.** Turning
+  **Combine** off, reordering or removing a line, switching a line to **Only
+  chosen apps**, or adding, editing, or removing a site rule now moves matching
+  existing connections immediately. Moving an app that has a site rule on one
+  line moves its other connections while keeping the site rule in place, and
+  unpinned apps move cleanly onto a VPN carrying all apps.
+
+The installers still aren't code-signed (see the
+[code signing policy](README.md#code-signing-policy)), so Windows SmartScreen
+may warn you: choose **More info**, then **Run anyway**.
+
 ## [1.2.1] - 2026-12-19
 
 To update, use **Update now** in Net Switch, or download the installer below
