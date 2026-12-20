@@ -358,3 +358,131 @@ func TestLinuxSandboxPathGetsNoNewPlace(t *testing.T) {
 		t.Fatalf("saved %+v", got)
 	}
 }
+
+// Adding, changing, or removing a place rule moves matching native flows
+// immediately without disturbing the app's other connections.
+func TestChangingOrRemovingPlaceMovesMatchingFlowsOnly(t *testing.T) {
+	ctx := context.Background()
+	app := `C:\Apps\Browser.exe`
+	c, e, clock, _ := testCore(t, map[string]any{"lines": testLines(), "appLines": apps.Pins{{Path: app, LineID: "a1"}}})
+	e.ackPoint = 5
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	discord := engine.Connection{
+		Connection:  apps.Connection{ID: "discord", Start: clock.Now().Format(time.RFC3339Nano), Chains: []string{"line-a1"}, Download: 100},
+		Lane:        "a1",
+		Destination: netip.MustParseAddrPort("198.51.100.10:443"),
+		Name:        "gateway.discord.com",
+	}
+	discord.Metadata.ProcessPath = app
+	other := engine.Connection{
+		Connection:  apps.Connection{ID: "other", Start: clock.Now().Format(time.RFC3339Nano), Chains: []string{"line-a1"}, Download: 100},
+		Lane:        "a1",
+		Destination: netip.MustParseAddrPort("198.51.100.20:443"),
+		Name:        "example.com",
+	}
+	other.Metadata.ProcessPath = app
+	e.connections = []engine.Connection{discord, other}
+	if err := c.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var closes []engine.CloseRequest
+	e.beforeClose = func(r engine.CloseRequest) error { closes = append(closes, r); return nil }
+
+	// Add place discord.com -> b2: closes ONLY discord flow.
+	if err := placesAction(t, c, map[string]any{"path": app, "site": "discord.com", "line": "b2"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(closes) != 1 || !reflect.DeepEqual(closes[0].ConnectionIDs, []string{"discord"}) {
+		t.Fatalf("adding place closed %+v, want [discord]", closes)
+	}
+
+	// Now discord is on b2 as a Place flow, and a regular flow is also on a1.
+	// Moving the app from a1 -> b2? Reverse: put place discord.com -> a1, keep
+	// discord (Place=true) + other (Place=false) on a1, and pin app to b2:
+	// native move must send atomic App+NotLine=b2 (which skips Place flows in table.go).
+	if err := placesAction(t, c, map[string]any{"path": app, "site": "discord.com", "line": "a1"}); err != nil {
+		t.Fatal(err)
+	}
+	discord.Place = true
+	e.connections = []engine.Connection{discord, other}
+	if err := c.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	closes = nil
+	if _, err := c.Action(ctx, "POST", "/api/app-line", map[string]any{"path": app, "line": "b2"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(closes) != 1 || closes[0].App != app || closes[0].NotLine != "b2" {
+		t.Fatalf("moving app with a place rule on a1 sent %+v, want atomic App+NotLine=b2", closes)
+	}
+
+	// Removing the place rule discord.com -> a1 moves discord onto b2.
+	closes = nil
+	if err := placesAction(t, c, map[string]any{"path": app, "site": "discord.com", "remove": true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(closes) != 1 || !reflect.DeepEqual(closes[0].ConnectionIDs, []string{"discord"}) {
+		t.Fatalf("removing place closed %+v, want [discord]", closes)
+	}
+}
+
+// When a place's line drops and later recovers, failed-over place flows move back.
+func TestPlaceFlowFailsBackWhenItsLineRecovers(t *testing.T) {
+	ctx := context.Background()
+	app := `C:\Apps\Browser.exe`
+	c, e, clock, _ := testCore(t, map[string]any{"lines": testLines(), "appLines": apps.Pins{{Path: app, LineID: "a1"}}})
+	e.ackPoint = 5
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := placesAction(t, c, map[string]any{"path": app, "site": "discord.com", "line": "b2"}); err != nil {
+		t.Fatal(err)
+	}
+	setWifi := func(up bool) {
+		status := "Disconnected"
+		if up {
+			status = "Up"
+		}
+		net := map[string]any{
+			"readAt": float64(clock.Now().UnixMilli()),
+			"adapters": []any{
+				map[string]any{"alias": "Ethernet", "status": "Up", "gateway": "192.0.2.254", "ipv4s": []any{"192.0.2.1"}},
+				map[string]any{"alias": "Wi-Fi", "status": status, "gateway": "192.0.2.253", "ipv4s": []any{"192.0.2.2"}},
+			},
+			"defaultRoutes": []any{map[string]any{"interfaceAddress": "192.0.2.1"}, map[string]any{"interfaceAddress": "192.0.2.2"}},
+		}
+		if err := c.ApplyNetwork(ctx, net, c.generation, c.networkIssued.Add(1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Wi-Fi drops; discord place flow has Lane="b2", Place=true, Line="a1".
+	setWifi(false)
+	failedOver := engine.Connection{
+		Connection: apps.Connection{ID: "discord-failover", Start: clock.Now().Format(time.RFC3339Nano), Chains: []string{"line-a1"}, Download: 100},
+		Lane:       "b2",
+		Place:      true,
+	}
+	failedOver.Metadata.ProcessPath = app
+	e.connections = []engine.Connection{failedOver}
+	for range 2 {
+		clock.advance(1000)
+		if err := c.Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var closes []engine.CloseRequest
+	e.beforeClose = func(r engine.CloseRequest) error { closes = append(closes, r); return nil }
+	// Wi-Fi recovers and settles -> discord-failover moves back to b2.
+	setWifi(true)
+	for range 8 {
+		clock.advance(1000)
+		if err := c.Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(closes) != 1 || !reflect.DeepEqual(closes[0].ConnectionIDs, []string{"discord-failover"}) {
+		t.Fatalf("place flow did not fail back when b2 recovered: %+v", closes)
+	}
+}

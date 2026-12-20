@@ -60,6 +60,9 @@ func (c *Core) Poll(ctx context.Context) error {
 	if s.Status != "on" {
 		c.prevTCPUp = nil
 		c.prevTCPUpAt = 0
+		c.prevConnDown = nil
+		c.prevConnDownAt = 0
+		c.routedConns = nil
 		for id, l := range c.lanes {
 			l.peakCount = 0
 			c.usage.NotePeak(id, nil, now)
@@ -83,6 +86,9 @@ func (c *Core) Poll(ctx context.Context) error {
 				c.tracker.Reset()
 				c.prevTCPUp = nil
 				c.prevTCPUpAt = 0
+				c.prevConnDown = nil
+				c.prevConnDownAt = 0
+				c.routedConns = nil
 				for id, l := range c.lanes {
 					l.peakCount = 0
 					c.usage.NotePeak(id, nil, now)
@@ -100,6 +106,7 @@ func (c *Core) Poll(ctx context.Context) error {
 		return nil
 	}
 	c.monitorFailures = 0
+	c.routedConns = connections
 	c.connections = map[string]int{}
 	routed := []apps.Connection{}
 	for _, v := range connections {
@@ -283,12 +290,14 @@ func (c *Core) sampleSelectedLinesLocked(s engine.Snapshot, only string) {
 		}
 		if before != nil && up != nil && *before != *up {
 			if *up {
+				l.closedForOutage = false
 				c.log("%s is up again", item.Label)
 				c.noteLocked("up", item.ID, item.Label+" is back.")
 				c.spreads.lineBack(item.ID, now)
 				l.failbackAt = ptr(now + pinFailbackSettleMS)
 			} else {
 				l.failbackAt = nil
+				l.closedForOutage = false
 				c.spreads.lineDropped(item.ID, now)
 				c.log("%s is down (%s)", item.Label, *l.health.Reason)
 				reason := "it doesn’t work right now"
@@ -324,38 +333,66 @@ func (c *Core) closeExhausted(ctx context.Context, connections []engine.Connecti
 	}
 	intents := append([]closureIntent{}, pending...)
 	for _, line := range c.itemsLocked() {
-		if !c.closePending[line.ID] {
+		if c.closePending[line.ID] {
+			if closureNeeded(p, line.ID) {
+				period := float64(0)
+				if used := c.usage.Used(line.ID); used != nil {
+					period = used.PeriodStart
+				}
+				existing := false
+				for _, intent := range pending {
+					if intent.Purpose == "" && intent.Request.Line == line.ID && intent.Request.Instance == s.Instance && intent.PeriodStart == period {
+						existing = true
+						break
+					}
+				}
+				if !existing {
+					var ids []string
+					if connections != nil {
+						ids = []string{}
+					}
+					for _, v := range connections {
+						if id := apps.ConnectionLine(&v.Connection); id != nil && *id == line.ID {
+							ids = append(ids, v.ID)
+						}
+					}
+					id := c.op.ID()
+					intents = append(intents, closureIntent{ID: id, PeriodStart: period, Request: engine.CloseRequest{OperationID: id, Line: line.ID, Instance: s.Instance, ConnectionIDs: ids}})
+				}
+			} else if len(p.Lines) < 2 || p.Lines[0].ID == line.ID {
+				delete(c.closePending, line.ID)
+			}
 			continue
 		}
-		if closureNeeded(p, line.ID) {
-			period := float64(0)
-			if used := c.usage.Used(line.ID); used != nil {
-				period = used.PeriodStart
-			}
-			existing := false
-			for _, intent := range pending {
-				if intent.Request.Line == line.ID && intent.Request.Instance == s.Instance && intent.PeriodStart == period {
-					existing = true
-					break
-				}
-			}
-			if existing {
-				continue
-			}
-			var ids []string
-			if connections != nil {
-				ids = []string{}
-			}
-			for _, v := range connections {
-				if id := apps.ConnectionLine(&v.Connection); id != nil && *id == line.ID {
-					ids = append(ids, v.ID)
-				}
-			}
-			id := c.op.ID()
-			intents = append(intents, closureIntent{ID: id, PeriodStart: period, Request: engine.CloseRequest{OperationID: id, Line: line.ID, Instance: s.Instance, ConnectionIDs: ids}})
-		} else if len(p.Lines) < 2 || p.Lines[0].ID == line.ID {
-			delete(c.closePending, line.ID)
+		l := c.lanes[line.ID]
+		if l == nil || l.closedForOutage || l.health.Up == nil || *l.health.Up || l.health.Reason == nil {
+			continue
 		}
+		if *l.health.Reason != "no internet" && *l.health.Reason != "no default route" {
+			continue
+		}
+		if c.connections[line.ID] == 0 || !closureNeeded(p, line.ID) {
+			continue
+		}
+		existing := false
+		for _, intent := range intents {
+			if intent.Purpose == "down" && intent.Request.Line == line.ID && intent.Request.Instance == s.Instance {
+				existing = true
+				break
+			}
+		}
+		if existing {
+			continue
+		}
+		var ids []string
+		for _, v := range c.routedConns {
+			if id := apps.ConnectionLine(&v.Connection); id != nil && *id == line.ID {
+				ids = append(ids, v.ID)
+			}
+		}
+		id := c.op.ID()
+		intents = append(intents, closureIntent{ID: id, Purpose: "down", Request: engine.CloseRequest{OperationID: id, Line: line.ID, Instance: s.Instance, ConnectionIDs: ids}})
+		l.closedForOutage = true
 	}
 	c.mu.Unlock()
 	if len(intents) == 0 {
@@ -523,25 +560,40 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 		}
 	}
 	waiting := c.waitingLinesLocked(conns, now)
-	for _, conn := range conns {
-		line := apps.ConnectionLine(&conn.Connection)
-		if line == nil || conn.Download <= 0 || conn.Host == "" {
-			continue
+	if conns != nil {
+		nextConnDown := make(map[string]float64, len(conns))
+		for _, conn := range conns {
+			nextConnDown[conn.ID] = conn.Download
+			line := apps.ConnectionLine(&conn.Connection)
+			if line == nil || conn.Download <= 0 || conn.Host == "" {
+				continue
+			}
+			l := c.lanes[*line]
+			var seenAt int64
+			if prev, ok := c.prevConnDown[conn.ID]; ok && conn.Download > prev {
+				if l == nil || l.health.RecoveredAt == nil || (c.prevConnDownAt >= *l.health.RecoveredAt && now >= *l.health.RecoveredAt) {
+					seenAt = now
+				}
+			}
+			if seenAt == 0 {
+				if start, err := time.Parse(time.RFC3339Nano, conn.Start); err == nil && now-start.UnixMilli() >= 0 && now-start.UnixMilli() <= 30000 {
+					if l == nil || l.health.RecoveredAt == nil || start.UnixMilli() >= *l.health.RecoveredAt {
+						seenAt = start.UnixMilli()
+					}
+				}
+			}
+			if seenAt == 0 {
+				continue
+			}
+			if c.evidence[*line] == nil {
+				c.evidence[*line] = map[string]int64{}
+			}
+			host := strings.ToLower(strings.TrimSuffix(conn.Host, "."))
+			if seenAt > c.evidence[*line][host] {
+				c.evidence[*line][host] = seenAt
+			}
 		}
-		start, err := time.Parse(time.RFC3339Nano, conn.Start)
-		if err != nil || now-start.UnixMilli() < 0 || now-start.UnixMilli() > 30000 {
-			continue
-		}
-		if l := c.lanes[*line]; l != nil && l.health.RecoveredAt != nil && start.UnixMilli() < *l.health.RecoveredAt {
-			continue
-		}
-		if c.evidence[*line] == nil {
-			c.evidence[*line] = map[string]int64{}
-		}
-		host := strings.ToLower(strings.TrimSuffix(conn.Host, "."))
-		if start.UnixMilli() > c.evidence[*line][host] {
-			c.evidence[*line][host] = start.UnixMilli()
-		}
+		c.prevConnDown, c.prevConnDownAt = nextConnDown, now
 	}
 	type probeJob struct {
 		line string

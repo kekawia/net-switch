@@ -271,7 +271,7 @@ func (c *Core) reconcileIntents(intents []closureIntent, p engine.Policy) ([]clo
 				return nil, fmt.Errorf("closure %s has an unconfirmed cutoff for revision %d; refusing to broaden it", intent.ID, intent.Revision)
 			}
 			if intent.Revision > s.AppliedRevision {
-				if !closureNeeded(p, intent.Request.Line) {
+				if intent.Purpose != "removed" && !closureNeeded(p, intent.Request.Line) {
 					if err := c.completeIntent(intent.ID); err != nil {
 						return nil, err
 					}
@@ -376,14 +376,16 @@ func (c *Core) finishClosures(ctx context.Context, gen uint64) error {
 		// The app was turned back on or moved again before its closing went
 		// through. Its connections are wanted where it goes now.
 		undone := intent.Purpose == "block" && !c.isBlockedLocked(c.appKey(intent.Request.App), "")
+		if !undone && intent.Purpose == "down" {
+			l := c.lanes[intent.Request.Line]
+			undone = l == nil || (l.health.Up != nil && *l.health.Up)
+		}
 		if !undone && intent.Purpose == "reconnect" && intent.Request.App != "" && intent.Request.NotLine != "" {
 			key := c.appKey(intent.Request.App)
 			pinned := c.pinnedLineLocked(key, intent.Request.App)
 			home := pinned
 			if home == "" {
-				if items := c.itemsLocked(); len(items) > 0 {
-					home = items[0].ID
-				}
+				home = c.defaultHomeLineLocked(c.itemsLocked())
 			}
 			shared := pinned == "" && c.combineActiveLocked(s)
 			undone = shared || c.targetLocked(home, s) != intent.Request.NotLine
@@ -428,7 +430,17 @@ func (c *Core) finishClosures(ctx context.Context, gen uint64) error {
 			c.mu.Lock()
 			label := c.labelLocked(request.Line)
 			c.mu.Unlock()
-			c.log("%s is out of data: closed %d connection%s still using it", label, result.Closed, plural)
+			switch intent.Purpose {
+			case "down":
+				c.log("%s is down: closed %d connection%s still using it", label, result.Closed, plural)
+			case "removed":
+				if intent.Label != "" {
+					label = intent.Label
+				}
+				c.log("%s was removed: closed %d connection%s still using it", label, result.Closed, plural)
+			default:
+				c.log("%s is out of data: closed %d connection%s still using it", label, result.Closed, plural)
+			}
 		}
 		if err := c.completeIntent(intent.ID); err != nil {
 			return err
@@ -439,12 +451,14 @@ func (c *Core) finishClosures(ctx context.Context, gen uint64) error {
 		c.mu.Lock()
 		if gen == c.generation {
 			delete(c.deferClosures, intent.ID)
-			period := float64(0)
-			if used := c.usage.Used(request.Line); used != nil {
-				period = used.PeriodStart
-			}
-			if period == intent.PeriodStart {
-				delete(c.closePending, request.Line)
+			if intent.Purpose == "" {
+				period := float64(0)
+				if used := c.usage.Used(request.Line); used != nil {
+					period = used.PeriodStart
+				}
+				if period == intent.PeriodStart {
+					delete(c.closePending, request.Line)
+				}
 			}
 		}
 		c.mu.Unlock()
@@ -467,6 +481,10 @@ func (c *Core) retryClosure(intent closureIntent, err error) error {
 		label = "Reconnect " + intent.Label
 	case "block":
 		label = "Cutting off " + intent.Label
+	case "removed":
+		if intent.Label != "" {
+			label = intent.Label
+		}
 	}
 	return fmt.Errorf("%s: %w; retrying in %d seconds", label, err, delay/1000)
 }

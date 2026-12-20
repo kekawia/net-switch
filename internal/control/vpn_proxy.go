@@ -91,6 +91,17 @@ func (c *Core) policyLinesLocked(items []lines.Line) []lines.Line {
 	return items
 }
 
+// defaultHomeLineLocked returns the line unpinned apps use when Combine is off:
+// index 0 of policyLinesLocked (which puts an exclude-mode VPN first, or skips
+// a chosen-only virtual line saved at index 0).
+func (c *Core) defaultHomeLineLocked(items []lines.Line) string {
+	ordered := c.policyLinesLocked(items)
+	if len(ordered) == 0 {
+		return ""
+	}
+	return ordered[0].ID
+}
+
 func primaryDisplayID(items []lines.Line) string {
 	for _, l := range items {
 		if l.IsVirtual() && !l.IsOnlyChosen() {

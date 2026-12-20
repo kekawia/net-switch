@@ -504,3 +504,280 @@ func TestBeforeRoutingWrongLineConnectionsCloseAutomatically(t *testing.T) {
 		t.Fatalf("Poll re-closed already-attempted outside connections: %+v", files.outsideCloses)
 	}
 }
+
+// With Combine off, unpinned apps that failed over to a backup line when the
+// main line dropped must fail back to the main line once it settles.
+func TestUnpinnedAppFailsBackWhenCombineIsOff(t *testing.T) {
+	app := `C:\Apps\Browser.exe`
+	c, e, clock, _ := testCore(t, map[string]any{"lines": testLines(), "combine": false})
+	e.ackPoint = 1
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	setCable := func(up bool) {
+		t.Helper()
+		status := "Disconnected"
+		if up {
+			status = "Up"
+		}
+		net := map[string]any{
+			"readAt": float64(clock.Now().UnixMilli()),
+			"adapters": []any{
+				map[string]any{"alias": "Ethernet", "status": status, "gateway": "192.0.2.254", "ipv4s": []any{"192.0.2.1"}},
+				map[string]any{"alias": "Wi-Fi", "status": "Up", "gateway": "192.0.2.253", "ipv4s": []any{"192.0.2.2"}},
+			},
+			"defaultRoutes": []any{map[string]any{"interfaceAddress": "192.0.2.1"}, map[string]any{"interfaceAddress": "192.0.2.2"}},
+		}
+		if err := c.ApplyNetwork(context.Background(), net, c.generation, c.networkIssued.Add(1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeConn := func(id, line string) engine.Connection {
+		v := engine.Connection{Connection: apps.Connection{ID: id, Start: clock.Now().Format(time.RFC3339Nano), Chains: []string{"line-" + line}, Download: 500}, TCP: true}
+		v.Metadata.ProcessPath = app
+		return v
+	}
+	var closes []engine.CloseRequest
+	e.beforeClose = func(r engine.CloseRequest) error { closes = append(closes, r); return nil }
+
+	e.connections = []engine.Connection{makeConn("c1", "a1")}
+	clock.advance(1000)
+	if err := c.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Cable drops; unpinned app moves to Wi-Fi (b2).
+	setCable(false)
+	e.connections = []engine.Connection{makeConn("c2", "b2")}
+	for range 2 {
+		clock.advance(1000)
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Cable recovers and settles: unpinned app must move back to Cable (a1).
+	setCable(true)
+	for range 8 {
+		clock.advance(1000)
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(closes) != 1 || closes[0].App != app || closes[0].NotLine != "a1" {
+		t.Fatalf("expected unpinned app to fail back to a1 when Combine is off, got %+v", closes)
+	}
+}
+
+// Turning Combine off moves unpinned apps' existing connections off secondary
+// lines back onto the main line.
+func TestTurningCombineOffMovesUnpinnedAppsToMainLine(t *testing.T) {
+	app := `C:\Apps\Browser.exe`
+	c, e, clock, _ := testCore(t, map[string]any{"lines": testLines(), "combine": true})
+	e.ackPoint = 5
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	conn := engine.Connection{Connection: apps.Connection{ID: "wifi-1", Start: clock.Now().Format(time.RFC3339Nano), Chains: []string{"line-b2"}, Download: 100}}
+	conn.Metadata.ProcessPath = app
+	e.connections = []engine.Connection{conn}
+	if err := c.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var closes []engine.CloseRequest
+	e.beforeClose = func(r engine.CloseRequest) error { closes = append(closes, r); return nil }
+
+	if _, err := c.Action(context.Background(), "POST", "/api/combine", map[string]any{"on": false}); err != nil {
+		t.Fatal(err)
+	}
+	if len(closes) != 1 || closes[0].App != app || closes[0].NotLine != "a1" {
+		t.Fatalf("turning Combine off did not move unpinned app back to main line: %+v", closes)
+	}
+}
+
+// In ServiceMode, reordering lines, removing a line, and toggling strict move
+// existing connections immediately instead of stranding them on the old line.
+func TestLineOrderRemoveAndStrictMoveExistingConnections(t *testing.T) {
+	ctx := context.Background()
+	app := `C:\Apps\Browser.exe`
+	c, e, clock, _ := newServiceCoreForVPNProxy(t)
+	e.ackPoint = 5
+	if _, err := c.Action(ctx, "POST", "/api/combine", map[string]any{"on": false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Routing(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	makeConn := func(id, line string) engine.Connection {
+		v := engine.Connection{Connection: apps.Connection{ID: id, Start: clock.Now().Format(time.RFC3339Nano), Chains: []string{"line-" + line}, Download: 100}, Lane: line}
+		v.Metadata.ProcessPath = app
+		return v
+	}
+	e.connections = []engine.Connection{makeConn("c1", "a1")}
+	if err := c.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var closes []engine.CloseRequest
+	e.beforeClose = func(r engine.CloseRequest) error { closes = append(closes, r); return nil }
+
+	// 1. Reorder b2 ahead of a1 -> unpinned app moves from a1 to b2.
+	if _, err := c.Action(ctx, "POST", "/api/lines/order", map[string]any{"ids": []any{"b2", "a1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(closes) != 1 || closes[0].App != app || closes[0].NotLine != "b2" {
+		t.Fatalf("line reorder did not move unpinned app to new main line b2: %+v", closes)
+	}
+
+	// 2. Toggle strict=true on a1 while Combine stays on with 3 lines -> unpinned
+	// app's non-place connections on a1 close so it leaves the chosen-only line.
+	netScan := map[string]any{
+		"readAt": float64(c.now()),
+		"adapters": []any{
+			map[string]any{"alias": "Ethernet", "status": "Up", "gateway": "192.0.2.254", "ipv4s": []any{"192.0.2.1"}},
+			map[string]any{"alias": "Wi-Fi", "status": "Up", "gateway": "192.0.2.253", "ipv4s": []any{"192.0.2.2"}},
+			map[string]any{"alias": "Hotspot", "status": "Up", "gateway": "192.0.2.252", "ipv4s": []any{"192.0.2.3"}},
+		},
+		"defaultRoutes": []any{
+			map[string]any{"interfaceAddress": "192.0.2.1"},
+			map[string]any{"interfaceAddress": "192.0.2.2"},
+			map[string]any{"interfaceAddress": "192.0.2.3"},
+		},
+	}
+	if err := c.ApplyNetwork(ctx, netScan, c.generation, c.networkIssued.Add(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Action(ctx, "POST", "/api/lines/add", map[string]any{"alias": "Hotspot", "label": "Hotspot"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Action(ctx, "POST", "/api/combine", map[string]any{"on": true}); err != nil {
+		t.Fatal(err)
+	}
+	closes = nil
+	e.connections = []engine.Connection{makeConn("c-strict", "a1")}
+	if err := c.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Action(ctx, "POST", "/api/lines/update", map[string]any{"id": "a1", "strict": true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(closes) != 1 || !reflect.DeepEqual(closes[0].ConnectionIDs, []string{"c-strict"}) {
+		t.Fatalf("setting strict=true while combining did not move unpinned flow off a1: %+v", closes)
+	}
+
+	// 3. Remove a1 while a flow is still on a1 -> closes flows on removed line a1.
+	closes = nil
+	e.connections = []engine.Connection{makeConn("c2", "a1")}
+	if err := c.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Action(ctx, "POST", "/api/lines/remove", map[string]any{"id": "a1"}); err != nil {
+		t.Fatal(err)
+	}
+	foundLineClose := false
+	for _, r := range closes {
+		if r.Line == "a1" && r.StartedBeforePoint != 0 {
+			foundLineClose = true
+		}
+	}
+	if !foundLineClose {
+		t.Fatalf("removing line a1 did not close active flows on a1: %+v", closes)
+	}
+}
+
+// With an exclude-mode VPN saved after physical lines, unpinned apps' default
+// home line is the VPN (policyLinesLocked[0]), not raw items[0].
+func TestExcludeModeVPNUsesVPNAsDefaultHomeLine(t *testing.T) {
+	ctx := context.Background()
+	app := `C:\Apps\Browser.exe`
+	c, e, clock, files := newServiceCoreForVPNProxy(t)
+	e.ackPoint = 5
+	if err := c.Routing(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	netScan := map[string]any{
+		"readAt": float64(c.now()),
+		"adapters": []any{
+			map[string]any{"alias": "Ethernet", "status": "Up", "gateway": "192.0.2.254", "ipv4s": []any{"192.0.2.1"}},
+			map[string]any{"alias": "Wi-Fi", "status": "Up", "gateway": "192.0.2.253", "ipv4s": []any{"192.0.2.2"}},
+		},
+		"defaultRoutes": []any{
+			map[string]any{"interfaceAddress": "192.0.2.1"},
+			map[string]any{"interfaceAddress": "192.0.2.2"},
+		},
+		"vpnAdapters": []any{
+			map[string]any{"alias": "Mullvad", "status": "Up", "ipv4": "10.64.0.2", "ipv4s": []any{"10.64.0.2"}, "hasDefaultRoute": true},
+		},
+	}
+	if err := c.ApplyNetwork(ctx, netScan, c.generation, c.networkIssued.Add(1)); err != nil {
+		t.Fatal(err)
+	}
+	vpnID := e.Snapshot().Policy.Lines[0].ID
+	if !e.Snapshot().Policy.Lines[0].VPN {
+		t.Fatalf("expected VPN at Policy.Lines[0], got %+v", e.Snapshot().Policy.Lines)
+	}
+	// Pin app to Cable (a1), put a connection on a1, then unpin so it goes through the VPN.
+	if _, err := c.Action(ctx, "POST", "/api/app-line", map[string]any{"path": app, "line": "a1"}); err != nil {
+		t.Fatal(err)
+	}
+	conn := engine.Connection{Connection: apps.Connection{ID: "c1", Start: clock.Now().Format(time.RFC3339Nano), Chains: []string{"line-a1"}, Download: 100}, Lane: "a1"}
+	conn.Metadata.ProcessPath = app
+	e.connections = []engine.Connection{conn}
+	if err := c.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var closes []engine.CloseRequest
+	failOnce := true
+	e.beforeClose = func(r engine.CloseRequest) error {
+		closes = append(closes, r)
+		if failOnce {
+			failOnce = false
+			return errors.New("busy")
+		}
+		return nil
+	}
+	if _, err := c.Action(ctx, "POST", "/api/app-line", map[string]any{"path": app, "line": nil}); err != nil {
+		t.Fatal(err)
+	}
+	if len(closes) != 1 || closes[0].App != app || closes[0].NotLine != vpnID {
+		t.Fatalf("unpinning onto exclude-mode VPN sent %+v, want NotLine=%s", closes, vpnID)
+	}
+	// Retry in finishClosures must NOT treat the VPN target as undone.
+	clock.advance(60000)
+	if err := c.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(closes) != 2 || closes[1].NotLine != vpnID {
+		t.Fatalf("finishClosures dropped VPN move retry as undone: %+v", closes)
+	}
+	// Pre-routing Cable connection for an unpinned app must close onto the VPN.
+	before := "2026-10-19T11:00:00.0000000Z"
+	payload, _ := js.Marshal(map[string]any{"estats": true, "outside": []any{
+		map[string]any{"id": "192.0.2.1:41001>198.51.100.10:443|301|" + before, "pid": float64(301), "path": app, "local": "192.0.2.1", "created": before, "processStarted": "7:1", "down": float64(100), "up": float64(10)},
+	}})
+	files.outsideCloses = nil
+	c.HelperLine(payload)
+	clock.advance(1000)
+	if err := c.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(files.outsideCloses) == 0 {
+		t.Fatal("earlierWrongLineMovesLocked left pre-routing Cable connection leaking outside exclude-mode VPN")
+	}
+	// Switching VPN from onlyChosen=true back to onlyChosen=false moves unpinned
+	// apps off physical lines onto the VPN.
+	if _, err := c.Action(ctx, "POST", "/api/lines/update", map[string]any{"id": vpnID, "onlyChosen": true}); err != nil {
+		t.Fatal(err)
+	}
+	closes = nil
+	e.connections = []engine.Connection{conn}
+	if err := c.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Action(ctx, "POST", "/api/lines/update", map[string]any{"id": vpnID, "onlyChosen": false}); err != nil {
+		t.Fatal(err)
+	}
+	if len(closes) != 1 || closes[0].App != app || closes[0].NotLine != vpnID {
+		t.Fatalf("toggling VPN onlyChosen=false did not move unpinned app onto VPN: %+v", closes)
+	}
+}

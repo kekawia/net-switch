@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kekawia/net-switch/internal/apps"
 	"github.com/kekawia/net-switch/internal/control/engine"
 	"github.com/kekawia/net-switch/internal/engine/policy"
 	"github.com/kekawia/net-switch/internal/engine/sniff"
@@ -278,7 +279,84 @@ func (c *Core) changePlaces(ctx context.Context, b map[string]any) error {
 	if err := c.save(map[string]any{"appPlaces": placesChange(next)}); err != nil {
 		return err
 	}
-	return c.ApplyPolicy(ctx)
+	if err := c.ApplyPolicy(ctx); err != nil {
+		return err
+	}
+	c.movePlaceConnections(ctx, path, identity, place, remove)
+	return nil
+}
+
+// movePlaceConnections closes existing routed flows of one app that match an
+// added, changed, or removed place rule and are not on their new target line.
+func (c *Core) movePlaceConnections(ctx context.Context, path, identity string, place policy.Place, remove bool) {
+	s := c.op.Engine.Snapshot()
+	if s.Status != "on" {
+		return
+	}
+	c.mu.Lock()
+	key := c.trackedKeyLocked(path, identity)
+	if key == "" || c.describeLocked(path, identity)["reconnectable"] != true {
+		c.mu.Unlock()
+		return
+	}
+	combining := c.combineActiveLocked(s)
+	pinned := c.pinnedLineLocked(key, identity)
+	home := pinned
+	if home == "" && !combining {
+		home = c.defaultHomeLineLocked(c.itemsLocked())
+	}
+	wantLine := ""
+	if !remove {
+		wantLine = c.targetLocked(place.Line, s)
+		if l := c.lanes[wantLine]; wantLine == "" || l == nil || l.health.Up == nil || !*l.health.Up {
+			c.mu.Unlock()
+			return
+		}
+	} else if home != "" {
+		wantLine = c.targetLocked(home, s)
+		if l := c.lanes[wantLine]; wantLine == "" || l == nil || l.health.Up == nil || !*l.health.Up {
+			c.mu.Unlock()
+			return
+		}
+	}
+	rules := c.pathRules()
+	var ids []string
+	for _, conn := range c.routedConns {
+		if conn.Key(rules) != key {
+			continue
+		}
+		line := apps.ConnectionLine(&conn.Connection)
+		if line == nil {
+			continue
+		}
+		name := conn.Name
+		if name == "" && conn.Host != "" {
+			if _, err := netip.ParseAddr(conn.Host); err != nil {
+				name = strings.ToLower(strings.TrimSuffix(conn.Host, "."))
+			}
+		}
+		if !place.Matches(policy.Destination{AddrPort: conn.Destination, Name: name}) {
+			continue
+		}
+		if remove {
+			if wantLine == "" {
+				if conn.Place {
+					ids = append(ids, conn.ID)
+				}
+			} else if *line != wantLine {
+				ids = append(ids, conn.ID)
+			}
+		} else if *line != wantLine {
+			ids = append(ids, conn.ID)
+		}
+	}
+	c.mu.Unlock()
+	if len(ids) == 0 {
+		return
+	}
+	if _, err := c.closeAppConnections(ctx, appMove{key: key, s: s, routed: ids}, "reconnect", "moved"); err != nil {
+		c.log("could not move %s's connections: %v", key, err)
+	}
 }
 
 // placesOfLocked returns the places saved for one app, by its key or its

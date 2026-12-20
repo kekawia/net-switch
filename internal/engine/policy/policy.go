@@ -291,9 +291,11 @@ func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, 
 	}
 	isDNS := to.AddrPort.IsValid() && to.AddrPort.Port() == 53
 	lane := p.config.AppLines[owner.AppID]
+	matchedPlace := false
 	if s := p.places[owner.AppID]; s != nil && !owner.Ambiguous {
 		if place, ok := s.match(to); ok {
 			lane = place.Line
+			matchedPlace = true
 		}
 	}
 	if lane != "" {
@@ -353,7 +355,7 @@ func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, 
 	if p.blocked[line] {
 		return flowapi.Decision{}, false, ErrBlocked
 	}
-	return flowapi.Decision{Lane: lane, Line: line, Revision: p.revision}, combined, nil
+	return flowapi.Decision{Lane: lane, Line: line, Revision: p.revision, Place: matchedPlace}, combined, nil
 }
 
 func (p *Policy) Predict(app string) Prediction {

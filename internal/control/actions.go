@@ -130,6 +130,8 @@ func (c *Core) setCombine(ctx context.Context, b map[string]any) error {
 			}
 		}
 		c.mu.Unlock()
+	} else if wasOn && on != true {
+		c.moveActiveApps(ctx)
 	}
 	return nil
 }
@@ -161,6 +163,38 @@ func (c *Core) changeLines(ctx context.Context, action string, b map[string]any)
 	extraChanges := map[string]any{}
 	var deleteCredRef string
 	syncCreds := false
+	var removedID, removedLabel, restrictedLineID string
+	var routingRuleChanged bool
+	if action == "/api/lines/remove" && index >= 0 {
+		removedID = items[index].ID
+		removedLabel = items[index].Label
+	}
+	if action == "/api/lines/order" {
+		routingRuleChanged = true
+	}
+	if action == "/api/lines/update" && index >= 0 {
+		if v, exists := b["strict"]; exists {
+			if val, ok := v.(bool); ok && val != items[index].Strict {
+				routingRuleChanged = true
+				if val {
+					restrictedLineID = items[index].ID
+				}
+			}
+		}
+		if v, exists := b["onlyChosen"]; exists {
+			if val, ok := v.(bool); ok && val != items[index].IsOnlyChosen() {
+				routingRuleChanged = true
+				if val {
+					restrictedLineID = items[index].ID
+				}
+			}
+		}
+		if v, exists := b["fallback"]; exists {
+			if val, ok := v.(bool); ok && val != items[index].AllowsFallback() {
+				routingRuleChanged = true
+			}
+		}
+	}
 	switch action {
 	case "/api/lines/add":
 		if b["proxy"] != nil {
@@ -534,6 +568,16 @@ func (c *Core) changeLines(ctx context.Context, action string, b map[string]any)
 	}
 	if note != "" {
 		c.log("%s", note)
+	}
+	if c.op.ServiceMode {
+		if removedID != "" {
+			c.closeRemovedLine(ctx, removedID, removedLabel)
+			c.moveActiveApps(ctx)
+		} else if routingRuleChanged {
+			c.moveActiveApps(ctx, restrictedLineID)
+		}
+	} else if action == "/api/lines/update" && routingRuleChanged {
+		c.moveActiveApps(ctx, restrictedLineID)
 	}
 	if c.op.ServiceMode && addedID != "" {
 		c.scheduleProbes(ctx, nil)

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kekawia/net-switch/internal/engine/flowapi"
 	"github.com/kekawia/net-switch/internal/engine/platform"
 	"github.com/kekawia/net-switch/internal/engine/policy"
 )
@@ -560,6 +561,89 @@ func TestManualCombineCounterIgnoresPinnedFlows(t *testing.T) {
 	}
 	if got := tbl.k.Load(); got != 20 {
 		t.Fatalf("combined counter advanced to %d for 20 shared flows (pinned flows leaked into k)", got)
+	}
+}
+
+func TestManualCombineCounterIsPerApp(t *testing.T) {
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	tbl := makeAutoTable(t, &now, false, map[string]uint64{"cable": 500_000, "wifi": 500_000})
+
+	// Another Shared app opening odd numbers of connections between a downloader's
+	// connections must not steal all of one line's turns from the downloader.
+	downloaderCounts := map[string]int{}
+	port := uint16(47000)
+	for range 10 {
+		bg, _ := admitFlow(t, tbl, "background-shared", port)
+		port++
+		bg.Close()
+
+		dl, line := admitFlow(t, tbl, "downloader", port)
+		port++
+		downloaderCounts[line]++
+		dl.Close()
+	}
+	if downloaderCounts["cable"] != 5 || downloaderCounts["wifi"] != 5 {
+		t.Fatalf("per-app manual 50/50 split skewed by another shared app: %v", downloaderCounts)
+	}
+}
+
+func TestCloseFlowsAppNotLinePreservesPlaceFlows(t *testing.T) {
+	tbl := New(Defaults(), nil)
+	defer tbl.CloseAll()
+	cfg := policy.Config{
+		Lines:    []platform.Line{{ID: "cable"}, {ID: "wifi"}},
+		AppLines: map[string]string{"browser": "cable"},
+		Places:   map[string][]policy.Place{"browser": {{Name: "discord.com", Line: "cable"}}},
+		Lanes:    map[string]string{"cable": "cable", "wifi": "wifi"},
+	}
+	if _, err := tbl.Apply(policy.Revision{N: 1, Hash: policy.Hash(cfg), Config: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	placeClosed, regularClosed := false, false
+	tk1, err := tbl.Begin("tcp", platform.Tuple{
+		Source:      netip.AddrPortFrom(netip.MustParseAddr("198.18.0.2"), 48001),
+		Destination: netip.AddrPortFrom(netip.MustParseAddr("203.0.113.10"), 443),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d1, err := tk1.(flowapi.NamedTicket).ResolveNamed(platform.Owner{AppID: "browser"}, "discord.com")
+	if err != nil || !d1.Place {
+		t.Fatalf("expected Place=true for discord.com, got %+v err=%v", d1, err)
+	}
+	tk1.SetCancel(func() { placeClosed = true; tk1.Close() })
+
+	tk2, err := tbl.Begin("tcp", platform.Tuple{
+		Source:      netip.AddrPortFrom(netip.MustParseAddr("198.18.0.2"), 48002),
+		Destination: netip.AddrPortFrom(netip.MustParseAddr("203.0.113.11"), 443),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2, err := tk2.(flowapi.NamedTicket).ResolveNamed(platform.Owner{AppID: "browser"}, "example.com")
+	if err != nil || d2.Place {
+		t.Fatalf("expected Place=false for example.com, got %+v err=%v", d2, err)
+	}
+	tk2.SetCancel(func() { regularClosed = true; tk2.Close() })
+
+	// Apply policy moving browser to wifi while keeping discord.com place on cable.
+	cfg.AppLines = map[string]string{"browser": "wifi"}
+	applied, err := tbl.Apply(policy.Revision{N: 2, Hash: policy.Hash(cfg), Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tbl.CloseFlows(Selector{App: "browser", NotLine: "wifi"}, applied.Point)
+	if err != nil || res.Closed != 1 || placeClosed || !regularClosed {
+		t.Fatalf("App+NotLine move: res=%+v err=%v placeClosed=%v regularClosed=%v", res, err, placeClosed, regularClosed)
+	}
+	// Cutting the app off (App without NotLine) closes the place flow too.
+	cfg.BlockedApps = []string{"browser"}
+	if _, err := tbl.Apply(policy.Revision{N: 3, Hash: policy.Hash(cfg), Config: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = tbl.CloseFlows(Selector{App: "browser"}, 0)
+	if err != nil || res.Closed != 1 || !placeClosed {
+		t.Fatalf("App cut-off: res=%+v err=%v placeClosed=%v", res, err, placeClosed)
 	}
 }
 
