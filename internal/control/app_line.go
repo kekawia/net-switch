@@ -50,11 +50,12 @@ func (c *Core) setAppLine(ctx context.Context, b map[string]any) error {
 	combining := c.combineActiveLocked(c.op.Engine.Snapshot())
 	prevHome, nextHome := prevPinned, id
 	if !combining && len(items) > 0 {
+		defaultHome := c.defaultHomeLineLocked(items)
 		if prevHome == "" {
-			prevHome = items[0].ID
+			prevHome = defaultHome
 		}
 		if nextHome == "" {
-			nextHome = items[0].ID
+			nextHome = defaultHome
 		}
 	}
 	lineChanged := prevHome != nextHome
@@ -271,7 +272,7 @@ func (c *Core) selectMoveLocked(key string, s engine.Snapshot, atomic, forceAtom
 	items := c.itemsLocked()
 	home := pinned
 	if home == "" && len(items) > 0 {
-		home = items[0].ID
+		home = c.defaultHomeLineLocked(items)
 	}
 	target := c.targetLocked(home, s)
 	l := c.lanes[target]
@@ -287,14 +288,59 @@ func (c *Core) selectMoveLocked(key string, s engine.Snapshot, atomic, forceAtom
 	if !shared {
 		move.routed = c.tracker.ConnectionIDsOffLine(key, target)
 		outside = c.outside.IDsOffLine(key, target)
-		// Connections on a line the app's places use may be to those places,
-		// where they belong.
 		places := c.placeTargetsLocked(key, identity, s)
-		for _, line := range places {
-			move.routed = keepCommon(move.routed, c.tracker.ConnectionIDsOffLine(key, line))
-			outside = keepCommon(outside, c.outside.IDsOffLine(key, line))
-		}
-		if atomic && s.AppliedPoint != 0 && len(places) == 0 && (len(move.routed) > 0 || (forceAtomic && inTracker)) {
+		if len(places) > 0 {
+			for _, line := range places {
+				outside = keepCommon(outside, c.outside.IDsOffLine(key, line))
+			}
+			// Native flows carry Lane and Place, so only flows that actually
+			// matched a place rule stay on place lines while the app's other
+			// connections move. Legacy/fake flows without Lane keep the
+			// conservative line-wide filter.
+			rules := c.pathRules()
+			hasMetadata := false
+			allHaveMetadata := true
+			placeKeep := map[string]bool{}
+			for _, conn := range c.routedConns {
+				if conn.Key(rules) != key {
+					continue
+				}
+				if conn.Lane == "" {
+					allHaveMetadata = false
+					continue
+				}
+				hasMetadata = true
+				line := apps.ConnectionLine(&conn.Connection)
+				if conn.Place && line != nil && slices.Contains(places, *line) {
+					placeKeep[conn.ID] = true
+				}
+			}
+			if hasMetadata && allHaveMetadata {
+				filtered := make([]string, 0, len(move.routed))
+				for _, id := range move.routed {
+					if !placeKeep[id] {
+						filtered = append(filtered, id)
+					}
+				}
+				move.routed = filtered
+			} else {
+				for _, line := range places {
+					move.routed = keepCommon(move.routed, c.tracker.ConnectionIDsOffLine(key, line))
+				}
+			}
+			if atomic && s.AppliedPoint != 0 && hasMetadata && allHaveMetadata && (len(move.routed) > 0 || (forceAtomic && inTracker)) {
+				app := identity
+				if app == "" {
+					app = path
+				}
+				if app != "" {
+					move.whole = app
+					move.notLine = target
+					move.startedBeforePoint = s.AppliedPoint
+					move.routed = nil
+				}
+			}
+		} else if atomic && s.AppliedPoint != 0 && (len(move.routed) > 0 || (forceAtomic && inTracker)) {
 			app := identity
 			if app == "" {
 				app = path
@@ -386,33 +432,195 @@ func (c *Core) failbackMovesLocked(s engine.Snapshot, now int64) []appMove {
 	if len(ready) == 0 {
 		return nil
 	}
-	type candidate struct{ key, identity string }
+	type candidate struct{ key, path, identity string }
 	seen := map[string]bool{}
 	var candidates []candidate
 	for _, a := range c.tracker.Snapshot(nil) {
 		if !seen[a.Key] {
 			seen[a.Key] = true
-			candidates = append(candidates, candidate{a.Key, a.Identity})
+			candidates = append(candidates, candidate{a.Key, a.Path, a.Identity})
 		}
 	}
 	for _, a := range c.outside.Entries() {
 		if !seen[a.Key] {
 			seen[a.Key] = true
-			candidates = append(candidates, candidate{a.Key, a.Identity})
+			candidates = append(candidates, candidate{a.Key, a.Path, a.Identity})
 		}
 	}
+	combining := c.combineActiveLocked(s)
+	defaultHome := c.defaultHomeLineLocked(c.itemsLocked())
+	rules := c.pathRules()
 	var moves []appMove
 	for _, cand := range candidates {
-		if !ready[c.pinnedLineLocked(cand.key, cand.identity)] {
+		home := c.pinnedLineLocked(cand.key, cand.identity)
+		if home == "" && !combining {
+			home = defaultHome
+		}
+		if ready[home] {
+			move, problem := c.selectMoveLocked(cand.key, s, true, false)
+			if problem == "" && (len(move.routed) > 0 || move.whole != "" || len(move.tuples) > 0) {
+				moves = append(moves, move)
+			}
+		}
+		if c.describeLocked(cand.path, cand.identity)["reconnectable"] != true {
 			continue
 		}
-		move, problem := c.selectMoveLocked(cand.key, s, true, false)
-		if problem != "" || (len(move.routed) == 0 && move.whole == "" && len(move.tuples) == 0) {
-			continue
+		var placeIDs []string
+		for _, conn := range c.routedConns {
+			if conn.Key(rules) != cand.key || !conn.Place || !ready[conn.Lane] {
+				continue
+			}
+			if line := apps.ConnectionLine(&conn.Connection); line != nil && *line != conn.Lane {
+				placeIDs = append(placeIDs, conn.ID)
+			}
 		}
-		moves = append(moves, move)
+		if len(placeIDs) > 0 {
+			moves = append(moves, appMove{key: cand.key, s: s, routed: placeIDs})
+		}
 	}
 	return moves
+}
+
+// moveActiveApps moves reconnectable active apps whose existing connections no
+// longer match their target line (for example after turning Combine off,
+// reordering lines, toggling strict/onlyChosen, or changing fallback). When
+// restrictedLines names a line that just became chosen-only while Combine is
+// still active, unpinned apps' non-place connections on that line close too.
+func (c *Core) moveActiveApps(ctx context.Context, restrictedLines ...string) {
+	s := c.op.Engine.Snapshot()
+	if s.Status != "on" {
+		return
+	}
+	c.mu.Lock()
+	type candidate struct{ key, path, identity string }
+	seen := map[string]bool{}
+	var candidates []candidate
+	for _, a := range c.tracker.Snapshot(nil) {
+		if !seen[a.Key] {
+			seen[a.Key] = true
+			candidates = append(candidates, candidate{a.Key, a.Path, a.Identity})
+		}
+	}
+	for _, a := range c.outside.Entries() {
+		if !seen[a.Key] {
+			seen[a.Key] = true
+			candidates = append(candidates, candidate{a.Key, a.Path, a.Identity})
+		}
+	}
+	combining := c.combineActiveLocked(s)
+	restricted := map[string]bool{}
+	for _, id := range restrictedLines {
+		if id != "" {
+			restricted[id] = true
+		}
+	}
+	rules := c.pathRules()
+	var moves []appMove
+	for _, cand := range candidates {
+		move, problem := c.selectMoveLocked(cand.key, s, true, false)
+		if problem == "" && (len(move.routed) > 0 || move.whole != "" || len(move.tuples) > 0) {
+			moves = append(moves, move)
+			continue
+		}
+		if !combining || len(restricted) == 0 || c.pinnedLineLocked(cand.key, cand.identity) != "" {
+			continue
+		}
+		if c.describeLocked(cand.path, cand.identity)["reconnectable"] != true {
+			continue
+		}
+		places := c.placeTargetsLocked(cand.key, cand.identity, s)
+		var routed []string
+		for _, conn := range c.routedConns {
+			if conn.Key(rules) != cand.key {
+				continue
+			}
+			line := apps.ConnectionLine(&conn.Connection)
+			if line == nil || !restricted[*line] {
+				continue
+			}
+			if conn.Lane != "" {
+				if conn.Place && slices.Contains(places, *line) {
+					continue
+				}
+			} else if slices.Contains(places, *line) {
+				continue
+			}
+			routed = append(routed, conn.ID)
+		}
+		var outsideIDs []string
+		if out := c.outside.Get(cand.key); out != nil {
+			for _, id := range out.IDs {
+				if restricted[id.Line] && !slices.Contains(places, id.Line) {
+					outsideIDs = append(outsideIDs, id.ID)
+				}
+			}
+		}
+		if len(routed) > 0 || len(outsideIDs) > 0 {
+			moves = append(moves, appMove{key: cand.key, s: s, routed: routed, tuples: c.outsideTuplesLocked(outsideIDs)})
+		}
+	}
+	c.mu.Unlock()
+	for _, move := range moves {
+		if _, err := c.closeAppConnections(ctx, move, "reconnect", "moved"); err != nil {
+			c.log("could not move %s's connections: %v", move.key, err)
+		}
+	}
+}
+
+// closeRemovedLine closes routed flows still referencing a line that was just
+// removed in ServiceMode so the engine stops retaining that line's routing state.
+func (c *Core) closeRemovedLine(ctx context.Context, lineID, label string) {
+	s := c.op.Engine.Snapshot()
+	if s.Status != "on" || lineID == "" {
+		return
+	}
+	c.mu.Lock()
+	count := c.connections[lineID]
+	var ids []string
+	for _, conn := range c.routedConns {
+		if id := apps.ConnectionLine(&conn.Connection); id != nil && *id == lineID {
+			ids = append(ids, conn.ID)
+		}
+	}
+	c.mu.Unlock()
+	if count == 0 && len(ids) == 0 {
+		return
+	}
+	request := engine.CloseRequest{
+		Line:               lineID,
+		Instance:           s.Instance,
+		StartedBefore:      c.op.Clock.Now(),
+		StartedBeforePoint: s.AppliedPoint,
+		ConnectionIDs:      ids,
+	}
+	intent := closureIntent{ID: c.op.ID(), Revision: s.AppliedRevision, Purpose: "removed", Label: label, Request: request}
+	intent.Request.OperationID = intent.ID
+	c.applyMu.Lock()
+	defer c.applyMu.Unlock()
+	if err := c.saveIntent(intent); err != nil {
+		c.log("could not close connections on removed line %s: %v", label, err)
+		return
+	}
+	result, err := c.op.Engine.CloseFlows(ctx, intent.Request)
+	if err != nil {
+		c.log("could not finish closure: %v", c.retryClosure(intent, err))
+		return
+	}
+	if result.Failed > 0 {
+		c.log("could not finish closure: %v", c.retryClosure(intent, fmt.Errorf("%d connections could not be closed", result.Failed)))
+		return
+	}
+	c.checkpoint("control-after-close-ack")
+	if result.Closed > 0 {
+		plural := ""
+		if result.Closed != 1 {
+			plural = "s"
+		}
+		c.log("%s was removed: closed %d connection%s still using it", label, result.Closed, plural)
+	}
+	if err := c.completeIntent(intent.ID); err != nil {
+		c.log("removed line closure completed; its durable acknowledgement is pending: %v", err)
+	}
 }
 
 // earlierWrongLineMovesLocked closes TCP connections opened before routing for
@@ -441,7 +649,7 @@ func (c *Core) earlierWrongLineMovesLocked(s engine.Snapshot, skip map[string]bo
 		if !shared {
 			home := pinned
 			if home == "" {
-				home = items[0].ID
+				home = c.defaultHomeLineLocked(items)
 			}
 			target = c.targetLocked(home, s)
 			l := c.lanes[target]

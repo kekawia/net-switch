@@ -103,10 +103,11 @@ type lane struct {
 	passedAt           int64
 	confirming         int
 	round, passedRound uint64
-	busyAt       *int64
-	uploadBusyAt *int64
-	offlineAt    *int64
-	failbackAt   *int64
+	busyAt          *int64
+	uploadBusyAt    *int64
+	offlineAt       *int64
+	failbackAt      *int64
+	closedForOutage bool
 
 	// Sustained routed internet download speed (3 consecutive polls) so a
 	// 1-second burst or local LAN copy cannot inflate stored line peaks.
@@ -150,6 +151,9 @@ type Core struct {
 	earlierClosed                                map[string]bool // see closeEarlierLocked
 	spreads                                      spreads         // see spread.go
 	evidence                                     map[string]map[string]int64
+	prevConnDown                                 map[string]float64
+	prevConnDownAt                               int64
+	routedConns                                  []engine.Connection
 	prevTCPUp                                    map[string]float64
 	prevTCPUpAt                                  int64
 	usage                                        *usage.Usage

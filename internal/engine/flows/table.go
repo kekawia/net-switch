@@ -34,6 +34,7 @@ type Record struct {
 	Source         netip.AddrPort `json:"source"`
 	Destination    netip.AddrPort `json:"destination"`
 	PhysicalSource netip.Addr     `json:"physicalSource"`
+	Name           string         `json:"name,omitempty"`
 	flowapi.Decision
 	Up      uint64 `json:"up"`
 	Down    uint64 `json:"down"`
@@ -111,6 +112,7 @@ type Table struct {
 	applied                *policy.Applied
 	epoch, nextID, point   uint64
 	k                      atomic.Uint64
+	appK                   map[string]uint64
 	named                  atomic.Bool // the policy has a place matched by site name
 	flows                  map[uint64]*ticket
 	apps                   map[string]counts
@@ -152,6 +154,7 @@ func New(l Limits, store StateStore) *Table {
 		store:             store,
 		flows:             map[uint64]*ticket{},
 		apps:              map[string]counts{},
+		appK:              map[string]uint64{},
 		appLimits:         map[string]*limit.App{},
 		balancer:          newAutoBalancer(),
 		totals:            Totals{Apps: map[string]Bytes{}, Lines: map[string]Bytes{}},
@@ -242,6 +245,7 @@ func (t *Table) Unload() {
 	t.policy = nil
 	t.named.Store(false)
 	t.applied = nil
+	clear(t.appK)
 	t.balancer.reset()
 	t.mu.Unlock()
 	t.setLimits(nil)
@@ -331,13 +335,14 @@ type liveRecord struct {
 	Protocol            string
 	Source, Destination netip.AddrPort
 	PhysicalSource      netip.Addr
+	Name                string
 	flowapi.Decision
 	Closing bool
 }
 
 func (f *ticket) snapshotRecord() Record {
 	r := f.record
-	return Record{ID: r.ID, Epoch: r.Epoch, Point: r.Point, Start: time.Unix(0, r.Start), Owner: r.Owner, Protocol: r.Protocol, Source: r.Source, Destination: r.Destination, PhysicalSource: r.PhysicalSource, Decision: r.Decision, Up: f.up.Load(), Down: f.down.Load(), Closing: r.Closing, Handshake: f.handshake, Unresolved: !f.resolved}
+	return Record{ID: r.ID, Epoch: r.Epoch, Point: r.Point, Start: time.Unix(0, r.Start), Owner: r.Owner, Protocol: r.Protocol, Source: r.Source, Destination: r.Destination, PhysicalSource: r.PhysicalSource, Name: r.Name, Decision: r.Decision, Up: f.up.Load(), Down: f.down.Load(), Closing: r.Closing, Handshake: f.handshake, Unresolved: !f.resolved}
 }
 
 func (f *ticket) Resolve(owner platform.Owner) (flowapi.Decision, error) {
@@ -373,7 +378,15 @@ func (f *ticket) ResolveNamed(owner platform.Owner, name string) (flowapi.Decisi
 		return flowapi.Decision{}, errors.New("owner identity too long")
 	}
 	to := policy.Destination{AddrPort: f.record.Destination, Name: name}
-	d, combined, err := t.policy.DecideWith(owner, f.record.Source.Port(), f.record.Destination.Addr().Is6(), to, t.k.Load()+1, func(targets []policy.ShareTarget, k uint64) (policy.ShareTarget, bool) {
+	shareK := t.k.Load() + 1
+	useAppK := false
+	if owner.AppID != "" {
+		if prev, ok := t.appK[owner.AppID]; ok || len(t.appK) < 4096 {
+			shareK = prev + 1
+			useAppK = true
+		}
+	}
+	d, combined, err := t.policy.DecideWith(owner, f.record.Source.Port(), f.record.Destination.Addr().Is6(), to, shareK, func(targets []policy.ShareTarget, k uint64) (policy.ShareTarget, bool) {
 		return t.balancer.pickLocked(targets, k, t.now())
 	})
 	if err != nil {
@@ -410,6 +423,7 @@ func (f *ticket) ResolveNamed(owner platform.Owner, name string) (flowapi.Decisi
 	}
 	t.point++
 	f.record.Point = t.point
+	f.record.Name = name
 	f.record.Decision = d
 	f.record.Owner = owner
 	t.attachLimitLocked(f)
@@ -419,6 +433,9 @@ func (f *ticket) ResolveNamed(owner platform.Owner, name string) (flowapi.Decisi
 		t.balancer.noteAdmitLocked(d.Line, f.handshake)
 		f.countedHandshake = f.handshake
 		t.k.Add(1)
+		if useAppK {
+			t.appK[owner.AppID] = shareK
+		}
 	}
 	f.resolved = true
 	if t.lineRefs == nil {
@@ -1094,7 +1111,7 @@ func (t *Table) CloseFlows(s Selector, before uint64) (CloseResult, error) {
 	}
 	result, cancels := t.closeLocked(func(id uint64, f *ticket) bool {
 		r := f.record
-		match := ids[id] || (s.Line != "" && r.Line == s.Line) || (s.App != "" && r.Owner.AppID == s.App && r.Line != s.NotLine) || f.matchesSource(s.Source) || (s.IPv6 && r.Destination.Addr().Is6())
+		match := ids[id] || (s.Line != "" && r.Line == s.Line) || (s.App != "" && r.Owner.AppID == s.App && r.Line != s.NotLine && !(s.NotLine != "" && r.Place)) || f.matchesSource(s.Source) || (s.IPv6 && r.Destination.Addr().Is6())
 		if match {
 			delete(ids, id)
 		}

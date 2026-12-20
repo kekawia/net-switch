@@ -14,6 +14,10 @@ type Decision struct {
 	Lane     string `json:"lane"`
 	Line     string `json:"line"`
 	Revision uint64 `json:"revision"`
+	// Place is true when an app place rule chose Lane rather than the app's
+	// own line or sharing. Omitted when false so wire payloads without places
+	// stay unchanged.
+	Place bool `json:"place,omitempty"`
 }
 
 // Begin reserves global capacity before lookup, goroutines or buffers. Resolve

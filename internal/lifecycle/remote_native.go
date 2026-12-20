@@ -315,6 +315,10 @@ func nativeConnection(f flows.Record) ce.Connection {
 	}
 	c.TCP = f.Protocol == "tcp"
 	c.QUIC = f.Protocol == "udp" && f.Destination.IsValid() && f.Destination.Port() == 443
+	c.Lane = f.Lane
+	c.Place = f.Place
+	c.Destination = f.Destination
+	c.Name = f.Name
 	return c
 }
 

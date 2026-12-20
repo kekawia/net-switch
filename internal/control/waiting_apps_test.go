@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -576,4 +577,180 @@ func TestUploadHealthProtectionAndDeadLineFailover(t *testing.T) {
 			t.Fatalf("AwaitingPass line skipped failed check while busy: %+v", c.lanes["a1"].health)
 		}
 	})
+}
+
+// Long-lived connections (started > 30 s ago) that keep receiving download bytes
+// from two distinct hosts prove the line is alive and suppress unnecessary probe
+// rounds; once bytes stop arriving for > 30 s, probes resume normally.
+func TestLongLivedDownloadingConnectionsSuppressProbes(t *testing.T) {
+	c, e, clock, _ := testCore(t, map[string]any{"lines": testLines()})
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	e.probe = func(engine.ProbeRequest) engine.ProbeResult { calls++; return engine.ProbeResult{Outcome: engine.OK} }
+	oldStart := clock.Now().Add(-5 * time.Minute)
+	c.lanes["b2"].probeAt = ptr(c.now() + 120000)
+
+	// Poll 1: baseline bytes on two 5-minute-old flows.
+	c.lanes["a1"].probeAt = ptr(c.now())
+	c.scheduleProbes(context.Background(), []engine.Connection{
+		waitingFlow("c1", oldStart, "one.example", true, 1000),
+		waitingFlow("c2", oldStart, "two.example", true, 2000),
+	})
+	if calls != 0 {
+		t.Fatalf("unexpected probe before interval: %d", calls)
+	}
+
+	// 15 s later, both old flows received more bytes -> realPassed suppresses probes.
+	clock.advance(15000)
+	c.scheduleProbes(context.Background(), []engine.Connection{
+		waitingFlow("c1", oldStart, "one.example", true, 5000),
+		waitingFlow("c2", oldStart, "two.example", true, 6000),
+	})
+	if calls != 0 {
+		t.Fatalf("long-lived active downloads triggered %d probes", calls)
+	}
+
+	// 35 s later with NO further byte progress -> evidence expires and probes resume.
+	clock.advance(35000)
+	c.scheduleProbes(context.Background(), []engine.Connection{
+		waitingFlow("c1", oldStart, "one.example", true, 5000),
+		waitingFlow("c2", oldStart, "two.example", true, 6000),
+	})
+	if calls == 0 {
+		t.Fatal("stalled long-lived flows suppressed probes past 30 s")
+	}
+}
+
+// When a line loses internet while its adapter keeps its address ("no internet"),
+// Control closes existing flows on that line once failover is applied so open
+// connections move immediately instead of hanging on the dead line.
+func TestNoInternetFailoverClosesExistingFlows(t *testing.T) {
+	c, e, clock, _ := testCore(t, map[string]any{"lines": testLines()})
+	e.ackPoint = 10
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var closes []engine.CloseRequest
+	var closeErr error
+	e.beforeClose = func(r engine.CloseRequest) error {
+		closes = append(closes, r)
+		return closeErr
+	}
+	conn := engine.Connection{
+		Connection: apps.Connection{ID: "stuck-1", Start: clock.Now().Format(time.RFC3339Nano), Chains: []string{"line-b2"}, Download: 500},
+		TCP:        true,
+	}
+	conn.Metadata.ProcessPath = `C:\Apps\Discord.exe`
+	e.connections = []engine.Connection{conn}
+	if err := c.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Drive b2 offline via 3 failed probes while its adapter stays up ("no internet").
+	e.probe = func(r engine.ProbeRequest) engine.ProbeResult {
+		if r.Line == "b2" {
+			return engine.ProbeResult{Outcome: engine.LineFailed}
+		}
+		return engine.ProbeResult{Outcome: engine.OK}
+	}
+	for i := range 3 {
+		if i == 0 {
+			clock.advance(15000)
+		} else {
+			clock.advance(5000)
+		}
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Next poll sees b2 down ("no internet") and closes pre-failover flows on b2 once.
+	clock.advance(1000)
+	if err := c.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(closes) != 1 || closes[0].Line != "b2" || closes[0].StartedBeforePoint == 0 {
+		t.Fatalf("expected one atomic line closure on b2 after no-internet drop, got %+v", closes)
+	}
+	// Subsequent polls while b2 stays down do not keep closing in a loop.
+	clock.advance(1000)
+	if err := c.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(closes) != 1 {
+		t.Fatalf("closed dead line repeatedly: %+v", closes)
+	}
+
+	// If a closure fails and b2 comes back up before retry fires, the pending
+	// down-line closure is dropped as undone so it never hits new flows.
+	e.probe = func(r engine.ProbeRequest) engine.ProbeResult { return engine.ProbeResult{Outcome: engine.OK} }
+	for range 2 {
+		clock.advance(5000)
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock.advance(1000)
+	if err := c.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if c.lanes["b2"].health.Up == nil || !*c.lanes["b2"].health.Up {
+		t.Fatalf("expected b2 recovered, got %+v", c.lanes["b2"].health)
+	}
+	closes = nil
+	closeErr = errors.New("busy")
+	e.probe = func(r engine.ProbeRequest) engine.ProbeResult {
+		if r.Line == "b2" {
+			return engine.ProbeResult{Outcome: engine.LineFailed}
+		}
+		return engine.ProbeResult{Outcome: engine.OK}
+	}
+	for i := range 3 {
+		if i == 0 {
+			clock.advance(15000)
+		} else {
+			clock.advance(5000)
+		}
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock.advance(1000)
+	if err := c.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if intents, _ := c.pendingClosures(); len(intents) != 1 || intents[0].Purpose != "down" {
+		t.Fatalf("expected 1 pending down closure, got %+v", intents)
+	}
+	// Fail two retries so backoff reaches 15 s, then recover b2 within 11 s
+	// before the next retry fires; finishClosures must drop the intent as undone.
+	clock.advance(2000)
+	if err := c.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(5000)
+	if err := c.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	beforeRecover := len(closes)
+	closeErr = nil
+	e.probe = func(r engine.ProbeRequest) engine.ProbeResult { return engine.ProbeResult{Outcome: engine.OK} }
+	for range 2 {
+		clock.advance(5000)
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock.advance(1000)
+	if err := c.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(60000)
+	if err := c.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if intents, _ := c.pendingClosures(); len(intents) != 0 || len(closes) != beforeRecover {
+		t.Fatalf("recovered line still ran stale down closure: closes=%d want %d intents=%+v", len(closes), beforeRecover, intents)
+	}
 }

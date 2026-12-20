@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"time"
 
 	"github.com/kekawia/net-switch/internal/apps"
@@ -165,6 +166,14 @@ type Connection struct {
 	// QUIC marks a UDP flow on port 443 (HTTP/3 / QUIC). Web and download
 	// clients reopen reset QUIC streams like TCP; other UDP stays untouched.
 	QUIC bool
+	// Lane is the chosen lane before failover (native engine only).
+	Lane string
+	// Place is true when an app place rule selected Lane.
+	Place bool
+	// Destination is the remote IP and port (native engine only).
+	Destination netip.AddrPort
+	// Name is the sniffed site name when the engine read one for places.
+	Name string
 }
 
 // Counter is a cumulative byte count within one accounting generation. A new

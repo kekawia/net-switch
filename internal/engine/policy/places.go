@@ -45,6 +45,25 @@ func (p Place) ports(port uint16) bool {
 	return !p.hasPorts() || (port >= p.PortFrom && port <= p.PortTo)
 }
 
+// Matches reports whether p applies to destination to.
+func (p Place) Matches(to Destination) bool {
+	if !to.AddrPort.IsValid() || !p.ports(to.AddrPort.Port()) {
+		return false
+	}
+	if p.Name != "" {
+		for name := to.Name; name != ""; name = parentName(name) {
+			if name == p.Name {
+				return true
+			}
+		}
+		return false
+	}
+	if p.Prefix.IsValid() {
+		return p.Prefix.Contains(to.AddrPort.Addr().Unmap())
+	}
+	return p.hasPorts()
+}
+
 // Destination is where a connection goes: its address and port, and the site
 // name the app sent first when the engine read it.
 type Destination struct {
