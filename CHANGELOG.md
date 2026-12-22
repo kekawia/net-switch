@@ -4,26 +4,32 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
-## [Unreleased]
+## [1.2.3] - 2026-12-22
 
-- **A line that works again is no longer called down.** When a line stopped
-  answering for some seconds, Net Switch could still call it down after it had
-  recovered, and close every connection on it. It now takes one last look
-  first, and a line that still brings an app data counts as working. A line
-  that is really out is noticed up to three seconds later than before.
-- **A dead line is found while apps are uploading.** What apps handed to a dead
-  line for sending counted as traffic, so with several apps uploading, Net
-  Switch could keep using that line for as long as they tried. Now an upload
-  only counts when the other side keeps taking it.
-- **Manual sharing is even again.** In 1.2.2 the first connection of every app
-  on **Shared** used the same line, so apps with a few connections didn't
-  follow the shares you set. Now they do, and one app's connections still take
-  turns.
-- **Connections no longer get stuck after both lines were out.** What apps
-  opened on a dead line while no other line worked now moves as soon as one
-  works again.
-- **Problem reports say what a line was doing when it went down**: how much it
-  carried, whether apps were waiting and how its last tests ended.
+To update, use **Update now** in Net Switch, or download the installer below
+and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
+
+- **A short hiccup no longer cuts your connections.** When a line stopped
+  answering for about ten seconds, Net Switch could call it down after it was
+  already working again, and close everything your apps had open on it. It now
+  checks once more first, and a line that still brings one of your apps data
+  counts as working. The cost: when a line really stops working, your apps move
+  about 3 seconds later than before, after about 20 seconds.
+- **A dead line is noticed while your apps upload.** With several apps
+  uploading, Net Switch could keep using a line that had stopped working for a
+  minute or longer. Now your apps move to a working line after about 20
+  seconds.
+- **Manual sharing follows the shares you set again.** In 1.2.2 the first
+  connection of every app on **Shared** went to the same line, so with 50/50,
+  apps with only one connection all used one of your two lines.
+- **Apps no longer stay stuck after both lines were out.** What they opened
+  while neither line worked now moves as soon as one of them works again.
+- **Problem reports say more about a line that went down:** what it was
+  carrying, whether apps were waiting for it, and how its last tests ended.
+
+The installers still aren't code-signed (see the
+[code signing policy](README.md#code-signing-policy)), so Windows SmartScreen
+may warn you: choose **More info**, then **Run anyway**.
 
 ## [1.2.2] - 2026-12-20
 
