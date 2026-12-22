@@ -15,7 +15,7 @@ $m6Node=(Get-Command node.exe -CommandType Application | Select-Object -First 1)
 $sbDriver=Join-Path $repoRoot 'tests/scoreboard/traffic.mjs'
 $sbOut=Join-Path $diagDir 'scoreboard'
 $null=New-Item -ItemType Directory -Force -Path $sbOut
-$sbParts=if ($env:SCOREBOARD_PARTS) { $env:SCOREBOARD_PARTS -split ',' } else { @('data','idle','upload','game','gap','failover','wake','tray','restore') }
+$sbParts=if ($env:SCOREBOARD_PARTS) { $env:SCOREBOARD_PARTS -split ',' } else { @('data','idle','upload','game','gap','failover','outage','wake','tray','restore') }
 $baseDir=[IO.Path]::GetFullPath($env:SCOREBOARD_BASE_DIR)
 if (!(Test-Path -LiteralPath (Join-Path $baseDir 'scripts/build-windows-installer.ps1'))) { throw "No base tree at $baseDir" }
 
@@ -292,6 +292,62 @@ function Measure-Failover([string]$label) {
   return $rounds
 }
 
+function Start-Hold([string]$name, [int]$count, [int]$burst) {
+  $stop=Join-Path $tempRoot "$name-hold.stop"
+  $out=Join-Path $sbOut "$name-hold.json"
+  Remove-Item -LiteralPath $stop -ErrorAction SilentlyContinue
+  $client=Start-SbNode @($sbDriver,'hold','198.19.128.2',"$($gamePorts.tcp)","$count","$burst",$stop,$out)
+  return [pscustomobject]@{Client=$client;Stop=$stop;Out=$out}
+}
+function Stop-Hold($hold) {
+  Set-Content -LiteralPath $hold.Stop -Value 'stop'
+  Wait-SbNode $hold.Client 30 'held connections'
+  return @(Get-Content -Raw -LiteralPath $hold.Out | ConvertFrom-Json)
+}
+
+# A line that is silent for 14.3 seconds and works again, while eight quiet
+# connections are open and apps keep opening new ones: how many of the eight
+# were closed. The checks that judge the line run out of time just after it
+# works again. Then an outage while apps keep handing over uploads: how long
+# until new connections run on the other line.
+function Measure-Outage([string]$label) {
+  $closed=@()
+  for ($round=0; $round -lt 4; $round++) {
+    $hold=Start-Hold "$label-stall$round" 8 0
+    $prober=Start-Prober "$label-stall$round"
+    Start-Sleep -Seconds 5
+    $t0=Now-Ms
+    Set-IspMode $primaryIsp 'drop'
+    Start-Sleep -Milliseconds 14300
+    Set-IspMode $primaryIsp 'running'
+    Start-Sleep -Seconds 25
+    Stop-Prober $prober | Out-Null
+    $closed+=@(Stop-Hold $hold | Where-Object { $_ -ge $t0 }).Count
+    Start-Sleep -Seconds 5
+  }
+  $moved=@()
+  for ($round=0; $round -lt 2; $round++) {
+    $hold=Start-Hold "$label-uploading$round" 40 131072
+    $prober=Start-Prober "$label-uploading$round"
+    Start-Sleep -Seconds 5
+    $before=Get-IspCount $secondaryIsp $probeTarget
+    $t0=Now-Ms
+    Set-IspMode $primaryIsp 'drop'
+    $at=$null
+    while ((Now-Ms) - $t0 -lt 90000) {
+      if ((Get-IspCount $secondaryIsp $probeTarget) -gt $before) { $at=(Now-Ms)-$t0; break }
+      Start-Sleep -Milliseconds 100
+    }
+    $moved+=if ($at) { $at } else { 90000 }
+    Set-IspMode $primaryIsp 'running'
+    Start-Sleep -Seconds 30
+    Stop-Prober $prober | Out-Null
+    Stop-Hold $hold | Out-Null
+    Start-Sleep -Seconds 5
+  }
+  return @{closedAfterSilence=$closed;uploadingMs=$moved}
+}
+
 # Sleep and wake as the processes see it: both lines lose their addresses,
 # every Net Switch process is frozen for 15 seconds, the processes thaw, and
 # the network returns two seconds later. Measured until a new connection runs
@@ -404,6 +460,10 @@ function Measure-Installed($build) {
   if ('tray' -in $sbParts) { $result.tray=Measure-Tray $build.Name }
   if ('restore' -in $sbParts) { $result.restore=Measure-RouteRestore }
   if ('failover' -in $sbParts) { $result.failover=Measure-Failover $build.Name }
+  if ('outage' -in $sbParts) {
+    $result.outage=Measure-Outage $build.Name
+    & (Get-Ctl $build.Version) diagnostics -out (Join-Path $sbOut "$($build.Name)-outage-diagnostics.txt") | Out-Host
+  }
   if ('wake' -in $sbParts) {
     $result.wake=Measure-Wake $build.Name
     Wait-Routing $build.Version 120

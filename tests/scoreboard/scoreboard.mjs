@@ -75,6 +75,13 @@ export function report(dir) {
       out.failoverMaxMs = Math.max(...m.failover.map(r => r.toOtherLineMs ?? Infinity));
       out.lineBackMs = median(m.failover.map(r => r.lineBackMs));
     }
+    if (m.outage) {
+      const closed = [m.outage.closedAfterSilence].flat(), moved = [m.outage.uploadingMs].flat();
+      out.closedAfterSilence = closed.reduce((a, b) => a + b, 0);
+      out.silencesThatClosed = closed.filter(n => n > 0).length;
+      out.failoverUploadingMs = median(moved);
+      out.failoverUploadingMaxMs = Math.max(...moved);
+    }
     if (m.restore) {
       out.routeRestoreMs = median(m.restore.filter(x => x >= 0));
       out.routeRestoreMisses = m.restore.filter(x => x < 0).length;

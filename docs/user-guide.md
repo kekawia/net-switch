@@ -246,11 +246,16 @@ line, or stop combining. Calls and games are often happier on one line too.
 - If no other line works, apps stay where they are, and whichever line comes
   back first takes over as above.
 
-When a line comes back, new connections go back to it. Connections that moved
-while it was down stay where they are until they end, so a call that kept
-working isn't interrupted. Only a big download on **Shared** moves a few of its
-connections back, so it uses both lines again. To bring an app with its own
-line back at once, pick another line for it, then its own line again.
+When a line stops reaching the internet and another one works, its open
+connections close, so apps open them again on the working line at once instead
+of waiting for an answer that won't come.
+
+When a line comes back, new connections go back to it. About five seconds
+later, apps with that line of their own (and, when you're not combining, every
+app without a line of its own) move back too: their connections on the other
+line close and open again on theirs. Apps on **Shared** keep the connections
+they have. Only a big download moves a few of its connections back, so it uses
+both lines again.
 
 A line counts as down when it is disconnected, or its address or default route
 is missing, two checks in a row (about two seconds), so one bad reading from
@@ -269,13 +274,16 @@ needs a moment before its internet works.
 When your apps' connections on a line have waited a second and a half for
 their servers, with none answering since, Net Switch doesn't wait for the next
 check: it runs the three HTTPS tests side by side, two seconds apart. If the
-line stays silent through all three, your apps move to another line about
-16 seconds after it went quiet, instead of about 40. A line that stays
-connected, goes quiet for a few seconds and answers again stays in use.
+line stays silent through all three, it gets one last test of up to three
+seconds, because it may work again by then. Only when that fails too do your
+apps move to another line, about 20 seconds after it went quiet instead of
+about 40. A line that stays connected, goes quiet for a few seconds and answers
+again stays in use.
 
 A line that's busy with a big transfer can be too slow to answer a test in
 time. A failed test doesn't count while traffic is still crossing that line,
-in either direction: the line is busy, not dead.
+in either direction: the line is busy, not dead. The same goes for a line that
+still brings an app data from the internet, however slowly.
 
 The checks use addresses rather than names, so a check never depends on
 looking up a name through another line. If those addresses are blocked where

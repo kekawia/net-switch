@@ -3,6 +3,7 @@ package lifecycle_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -134,16 +135,22 @@ func controlLiveFlow(t *testing.T, observer *nativeClient, fixture tunFixture, c
 func nativeControlLiveUpdates(t *testing.T, ctx context.Context, c *client, owner actor, fixture tunFixture, data string) {
 	t.Helper()
 	observer := observeNativeControl(t, ctx)
-	held, err := fixture.dial(ctx, "tcp4", fixture.target)
-	if err != nil {
-		t.Fatal(err)
+	var held net.Conn
+	var original flows.Record
+	hold := func(marker, line string) {
+		t.Helper()
+		var err error
+		if held, err = fixture.dial(ctx, "tcp4", fixture.target); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func(c net.Conn) func() { return func() { c.Close() } }(held))
+		nativeEcho(t, held, marker)
+		original = controlLiveFlow(t, observer, fixture, held)
+		if original.Line != line || original.Lane != line || original.Revision == 0 || !original.PhysicalSource.IsValid() {
+			t.Fatal("held flow starting condition", original)
+		}
 	}
-	defer held.Close()
-	nativeEcho(t, held, "held-before-control-live-update")
-	original := controlLiveFlow(t, observer, fixture, held)
-	if original.Line != "a1" || original.Lane != "a1" || original.Revision == 0 || !original.PhysicalSource.IsValid() {
-		t.Fatal("held flow starting condition", original)
-	}
+	hold("held-before-control-live-update", "a1")
 	var session struct{ URL, Token string }
 	c.must(t, "session", nil, &session)
 	action := func(path string, body any) {
@@ -155,7 +162,10 @@ func nativeControlLiveUpdates(t *testing.T, ctx context.Context, c *client, owne
 			t.Fatalf("%s: %d %s", path, code, result)
 		}
 	}
-	verify := func(label, mainID, alias string, after uint64) {
+	// moves tells that the change gives the app another line, so its held
+	// connection ends and the next one uses that line. Any other change leaves
+	// the held connection alone.
+	verify := func(label, mainID, alias string, after uint64, moves bool) {
 		var desired ce.Revision
 		wait(t, "Control acknowledged "+label, 30*time.Second, func() bool {
 			desired = controlDesired(t, data)
@@ -171,6 +181,10 @@ func nativeControlLiveUpdates(t *testing.T, ctx context.Context, c *client, owne
 			return status.State == "on" && status.Instance == observer.instance && status.Applied != nil && status.Applied.N == native.N && status.Applied.Hash == native.Hash && status.Applied.Point != 0
 		})
 		initialAck := desired.Number
+		if moves {
+			wait(t, "the held connection ends after "+label, 15*time.Second, func() bool { return connectionEnded(held) })
+			hold("held-again-after-"+label, mainID)
+		}
 		// Keep the installed product loops running across several poll and
 		// supervisor rounds; a delayed restart must fail the held exchange too.
 		for range 4 {
@@ -254,28 +268,39 @@ func nativeControlLiveUpdates(t *testing.T, ctx context.Context, c *client, owne
 				}
 			}
 		}()
-		verify("adapter-rename", "a1", renamed, before)
+		verify("adapter-rename", "a1", renamed, before, false)
 		before = controlDesired(t, data).Number
 		if err := rename(renamed, fixture.line); err != nil {
 			t.Fatal(err)
 		}
 		restoreNeeded = false
-		verify("adapter-rename-back", "a1", fixture.line, before)
+		verify("adapter-rename-back", "a1", fixture.line, before, false)
 		return
 	}
 	// Linux's reader exposes interface names, not stable rename IDs. Exercise
 	// the supported line API against the fixture's two independent real paths.
 	before := controlDesired(t, data).Number
 	action("/api/lines/add", map[string]any{"alias": fixture.churnLine})
-	verify("line-add", "a1", fixture.line, before)
+	verify("line-add", "a1", fixture.line, before, false)
 	p := controlDesired(t, data)
 	if len(p.Policy.Lines) != 2 {
 		t.Fatal("second physical line was not added", p)
 	}
 	second := p.Policy.Lines[1].ID
 	action("/api/lines/order", map[string]any{"ids": []string{second, "a1"}})
-	verify("line-order", second, fixture.churnLine, p.Number)
+	verify("line-order", second, fixture.churnLine, p.Number, true)
 	before = controlDesired(t, data).Number
 	action("/api/lines/remove", map[string]any{"id": second})
-	verify("line-remove", "a1", fixture.line, before)
+	verify("line-remove", "a1", fixture.line, before, true)
+}
+
+// connectionEnded reports whether the other side closed a connection nothing
+// is expected on.
+func connectionEnded(conn net.Conn) bool {
+	if err := conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		return true
+	}
+	_, err := conn.Read(make([]byte, 1))
+	var waited net.Error
+	return err != nil && !(errors.As(err, &waited) && waited.Timeout())
 }

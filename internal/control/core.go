@@ -103,11 +103,13 @@ type lane struct {
 	passedAt           int64
 	confirming         int
 	round, passedRound uint64
-	busyAt          *int64
-	uploadBusyAt    *int64
-	offlineAt       *int64
-	failbackAt      *int64
-	closedForOutage bool
+	busyAt             *int64
+	uploadBusyAt       *int64
+	offlineAt          *int64
+	failbackAt         *int64
+	closedForOutage    bool
+	recent             [16]lanePoll // the latest polls, as a ring
+	recentNext         int
 
 	// Sustained routed internet download speed (3 consecutive polls) so a
 	// 1-second burst or local LAN copy cannot inflate stored line peaks.
@@ -154,8 +156,8 @@ type Core struct {
 	prevConnDown                                 map[string]float64
 	prevConnDownAt                               int64
 	routedConns                                  []engine.Connection
-	prevTCPUp                                    map[string]float64
-	prevTCPUpAt                                  int64
+	uploads                                      map[string]upload // by connection, as of uploadsAt
+	uploadsAt                                    int64
 	usage                                        *usage.Usage
 	exhausted                                    map[string]bool
 	closePending                                 map[string]bool
@@ -284,8 +286,6 @@ func New(ctx context.Context, o Options) (*Core, error) {
 	c.earlierClosed = map[string]bool{}
 	c.spreads = newSpreads()
 	c.evidence = map[string]map[string]int64{}
-	c.prevTCPUp = nil
-	c.prevTCPUpAt = 0
 	c.deferClosures = map[string]uint64{}
 	c.closureRetries = map[string]closureRetry{}
 	if c.op.Crash == nil {
@@ -606,6 +606,7 @@ func (c *Core) syncLanesLocked() {
 			a.probing = false
 			a.waitingSince, a.passedAt, a.confirming = nil, 0, 0
 			a.busyAt, a.uploadBusyAt, a.offlineAt, a.failbackAt = nil, nil, nil, nil
+			a.recent = [16]lanePoll{}
 		}
 	}
 	for id := range c.lanes {
@@ -623,8 +624,7 @@ func (c *Core) resetLocked() {
 	c.earlierClosed = map[string]bool{}
 	c.spreads = newSpreads()
 	c.evidence = map[string]map[string]int64{}
-	c.prevTCPUp = nil
-	c.prevTCPUpAt = 0
+	c.uploads = nil
 	c.connections = map[string]int{}
 	c.unsupportedUDP = flows.UnsupportedUDPSummary{}
 	c.monitorFailures = 0
@@ -637,6 +637,7 @@ func (c *Core) resetLocked() {
 		l.probing = false
 		l.waitingSince, l.passedAt, l.confirming = nil, 0, 0
 		l.busyAt, l.uploadBusyAt, l.failbackAt = nil, nil, nil
+		l.recent = [16]lanePoll{}
 		l.delay = nil
 		now := c.now()
 		l.health.RestartKeeping(l.health.Offline, l.health.AwaitingPass, now)
