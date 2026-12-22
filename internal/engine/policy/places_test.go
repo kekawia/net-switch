@@ -217,8 +217,12 @@ func TestFlowsOutsidePlacesAreUnchanged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pick := func(targets []ShareTarget, k uint64) (ShareTarget, bool) {
-			return targets[k%uint64(len(targets))], true
+		pick := func(k uint64) (string, bool) {
+			targets := plain.ShareTargets()
+			if len(targets) == 0 {
+				return "", false
+			}
+			return targets[k%uint64(len(targets))].Lane, true
 		}
 		for k := uint64(1); k <= 30; k++ {
 			owner := platform.Owner{AppID: apps[rng.IntN(len(apps))], Ambiguous: rng.IntN(8) == 0}

@@ -112,8 +112,9 @@ func TestWaitingAppsConfirmAFailureSideBySide(t *testing.T) {
 	for _, run := range pending {
 		run()
 	}
-	if len(requests) != 6 {
-		t.Fatalf("expected three full rounds of two operators, got %d checks", len(requests))
+	// The third round began four seconds ago, so one last look follows it.
+	if len(requests) != 8 {
+		t.Fatalf("expected three full rounds of two operators and a last look, got %d checks", len(requests))
 	}
 	for i, r := range requests {
 		if r.Quick || r.Line != "a1" {

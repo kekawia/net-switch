@@ -365,13 +365,19 @@ func (c *Core) closeExhausted(ctx context.Context, connections []engine.Connecti
 			continue
 		}
 		l := c.lanes[line.ID]
-		if l == nil || l.closedForOutage || l.health.Up == nil || *l.health.Up || l.health.Reason == nil {
+		if l == nil || l.health.Up == nil || *l.health.Up || l.health.Reason == nil {
 			continue
 		}
 		if *l.health.Reason != "no internet" && *l.health.Reason != "no default route" {
 			continue
 		}
-		if c.connections[line.ID] == 0 || !closureNeeded(p, line.ID) {
+		if !closureNeeded(p, line.ID) {
+			// No other line works, so apps keep opening connections on this one.
+			// Those must close too once another line takes over.
+			l.closedForOutage = false
+			continue
+		}
+		if l.closedForOutage || c.connections[line.ID] == 0 {
 			continue
 		}
 		existing := false
@@ -423,7 +429,84 @@ const (
 	// uploadDrainMS: after an upload burst stops, the router's upload buffer
 	// can take several seconds to drain before pings and tests answer again.
 	uploadDrainMS = 5000
+	// lastLookMS bounds the one more full check a working line gets when the
+	// check that would call it down began longer ago than this. A check that
+	// waits out its 10 s timeout tells how the line was back then. It may work
+	// again by now, and calling it down closes every connection it carries.
+	lastLookMS = 3000
+	// receivingPolls: a line that brought apps data from the internet in this
+	// many polls while a check ran is working, however little data it was. A
+	// keep-alive's answer now and then is less than that.
+	receivingPolls = 3
+	// recentMS is how far back the log looks when a line goes down.
+	recentMS = 15000
 )
+
+// lanePoll is what a line carried in one poll.
+type lanePoll struct {
+	at       int64
+	down, up float64 // bytes a second
+	received bool    // an app got data from the internet
+}
+
+// fromInternet reports whether data on a connection came from beyond the
+// line's own network. A provider's DNS server and a modem's own page can
+// answer while the internet behind them is gone.
+func fromInternet(v *engine.Connection) bool {
+	to := v.Destination.Addr().Unmap()
+	return to.IsGlobalUnicast() && !to.IsPrivate() && v.Destination.Port() != 53
+}
+
+// carriedSinceLocked reports whether the line carried enough since a check
+// began to show that it works, though the check got no answer.
+func (c *Core) carriedSinceLocked(id string, l *lane, began int64) bool {
+	rate := c.tracker.LineRate(id)
+	if rate.Down >= lineBusyBps ||
+		(rate.Up >= lineUploadBusyBps && rate.Down > 0) ||
+		(l.busyAt != nil && *l.busyAt >= began) ||
+		(l.uploadBusyAt != nil && *l.uploadBusyAt >= began-uploadDrainMS) {
+		return true
+	}
+	if l.health.Offline || l.health.AwaitingPass {
+		return false
+	}
+	received := 0
+	for _, p := range l.recent {
+		if p.received && p.at > began {
+			received++
+		}
+	}
+	return received >= receivingPolls || c.evidenceCountSinceLocked(id, began+1) >= 2
+}
+
+// wantsLastLook reports whether a failed check that began at began would call
+// a working line down on an answer that is no longer fresh.
+func (c *Core) wantsLastLook(id string, l *lane, generation, round uint64, began int64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lanes[id] == l && l.generation == generation && round >= l.passedRound &&
+		!l.health.Offline && !l.health.AwaitingPass && l.health.ProbeFails == linehealth.ProbeFailsToFail-1 &&
+		c.now()-began > lastLookMS && !c.carriedSinceLocked(id, l, began)
+}
+
+// logOutageLocked writes what is known about a line in use at the moment its
+// checks call it down, so a report shows whether it was silent or only slow.
+func (c *Core) logOutageLocked(id string, l *lane, failures []string) {
+	now := c.now()
+	down, up := 0.0, 0.0
+	for _, p := range l.recent {
+		if now-p.at < recentMS {
+			down += p.down
+			up += p.up
+		}
+	}
+	waited := "no app was waiting for a server"
+	if l.waitingSince != nil {
+		waited = fmt.Sprintf("an app had waited %d s for a server", (now-*l.waitingSince)/1000)
+	}
+	c.log("%s fails its tests: in the last %d s it received about %.0f KB from %d servers and sent about %.0f KB, and %s. The last tests: %s",
+		c.labelLocked(id), recentMS/1000, down/1024, c.evidenceCountSinceLocked(id, now-recentMS), up/1024, waited, strings.Join(failures, "; "))
+}
 
 func (l *lane) downSince() (int64, bool) {
 	var since int64
@@ -562,6 +645,7 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 	waiting := c.waitingLinesLocked(conns, now)
 	if conns != nil {
 		nextConnDown := make(map[string]float64, len(conns))
+		received := map[string]bool{}
 		for _, conn := range conns {
 			nextConnDown[conn.ID] = conn.Download
 			line := apps.ConnectionLine(&conn.Connection)
@@ -571,6 +655,9 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 			l := c.lanes[*line]
 			var seenAt int64
 			if prev, ok := c.prevConnDown[conn.ID]; ok && conn.Download > prev {
+				if fromInternet(&conn) {
+					received[*line] = true
+				}
 				if l == nil || l.health.RecoveredAt == nil || (c.prevConnDownAt >= *l.health.RecoveredAt && now >= *l.health.RecoveredAt) {
 					seenAt = now
 				}
@@ -594,6 +681,11 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 			}
 		}
 		c.prevConnDown, c.prevConnDownAt = nextConnDown, now
+		for id, l := range c.lanes {
+			r := c.tracker.LineRate(id)
+			l.recent[l.recentNext] = lanePoll{now, r.Down, r.Up, received[id]}
+			l.recentNext = (l.recentNext + 1) % len(l.recent)
+		}
 	}
 	type probeJob struct {
 		line string
@@ -685,52 +777,71 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 		instance := s.Instance
 		jobs = append(jobs, probeJob{id, func() {
 			result := engine.ProbeResult{Outcome: engine.Unavailable}
-			probe := func(target string, quick bool) engine.ProbeResult {
+			probe := func(ctx context.Context, target string, quick bool) engine.ProbeResult {
 				answer := c.op.Engine.Probe(ctx, engine.ProbeRequest{OperationID: c.op.ID(), Line: id, Index: index, Target: target, Quick: quick, Custom: custom})
 				return acceptProbe(answer, quick, instance, c.op.Engine.Snapshot().Instance)
 			}
-			pinged := false
+			// A full check asks two operators side by side. One good answer passes.
+			failures := []string{}
+			checkFully := func(ctx context.Context, first int) engine.ProbeResult {
+				answers := make([]engine.ProbeResult, min(2, len(targets)))
+				var checks sync.WaitGroup
+				for i := range answers {
+					checks.Add(1)
+					go func() {
+						defer checks.Done()
+						defer c.op.Crash.Recover("line probe")
+						answers[i] = probe(ctx, targets[(first+i)%len(targets)], false)
+					}()
+				}
+				checks.Wait()
+				out := engine.ProbeResult{Outcome: engine.LineFailed}
+				unavailable := false
+				for _, answer := range answers {
+					if answer.Outcome == engine.Unavailable {
+						unavailable = true
+					}
+					if answer.Outcome == engine.OK && out.Outcome != engine.OK {
+						out = answer
+					}
+					if answer.Error != "" {
+						failures = append(failures, answer.Error)
+					}
+				}
+				if out.Outcome != engine.OK && unavailable {
+					out.Outcome = engine.Unavailable
+				}
+				return out
+			}
+			pinged, lookedAgain := false, false
 			if realPassed {
 				result.Outcome = engine.OK
 				if ping {
-					if answer := probe(targets[operator], true); answer.Outcome == engine.OK {
+					if answer := probe(ctx, targets[operator], true); answer.Outcome == engine.OK {
 						result.Delay, pinged = answer.Delay, true
 					}
 				}
 			} else {
 				if !doubt {
-					result = probe(targets[operator], true)
+					result = probe(ctx, targets[operator], true)
 					pinged = result.Outcome == engine.OK
 				}
 				if !pinged {
-					fullStart := operator
+					first := operator
 					if !doubt {
-						fullStart = (operator + 1) % len(targets)
+						first++
 					}
-					results := make([]engine.ProbeResult, min(2, len(targets)))
-					var checks sync.WaitGroup
-					for i := range results {
-						checks.Add(1)
-						go func() {
-							defer checks.Done()
-							defer c.op.Crash.Recover("line probe")
-							results[i] = probe(targets[(fullStart+i)%len(targets)], false)
-						}()
+					result = checkFully(ctx, first)
+				}
+				if result.Outcome == engine.LineFailed && c.wantsLastLook(id, l, generation, round, now) {
+					look, cancel := context.WithTimeout(ctx, lastLookMS*time.Millisecond)
+					result = checkFully(look, operator+2)
+					if result.Outcome == engine.Unavailable && errors.Is(look.Err(), context.DeadlineExceeded) {
+						result.Outcome = engine.LineFailed
+						failures = append(failures, fmt.Sprintf("then no answer in %d s", lastLookMS/1000))
 					}
-					checks.Wait()
-					result = engine.ProbeResult{Outcome: engine.LineFailed}
-					unavailable := false
-					for _, answer := range results {
-						if answer.Outcome == engine.Unavailable {
-							unavailable = true
-						}
-						if answer.Outcome == engine.OK && result.Outcome != engine.OK {
-							result = answer
-						}
-					}
-					if result.Outcome != engine.OK && unavailable {
-						result.Outcome = engine.Unavailable
-					}
+					cancel()
+					lookedAgain = true
 				}
 			}
 			c.mu.Lock()
@@ -760,15 +871,7 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 				l.delay = nil
 			}
 			if result.Outcome == engine.LineFailed {
-				rate := c.tracker.LineRate(id)
-				busy := rate.Down >= lineBusyBps ||
-					(rate.Up >= lineUploadBusyBps && rate.Down > 0) ||
-					(l.busyAt != nil && *l.busyAt >= now) ||
-					(l.uploadBusyAt != nil && *l.uploadBusyAt >= now-uploadDrainMS)
-				if !busy && !l.health.Offline && !l.health.AwaitingPass && c.evidenceCountSinceLocked(id, now+1) >= 2 {
-					busy = true
-				}
-				if busy && !l.health.AwaitingPass {
+				if c.carriedSinceLocked(id, l, now) && !l.health.AwaitingPass {
 					if l.health.Offline {
 						c.laneLogLocked(l, "probe-busy", fmt.Sprintf("%s didn't answer a recovery test in time while carrying traffic", c.labelLocked(id)))
 					} else {
@@ -784,8 +887,14 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 				l.health.NoteProbe(ptr(false), now)
 				if !wasOffline && l.health.Offline {
 					l.offlineAt = ptr(c.now())
+					if c.connections[id] > 0 {
+						c.logOutageLocked(id, l, failures)
+					}
 				}
 			} else {
+				if lookedAgain {
+					c.laneLogLocked(l, "last-look", fmt.Sprintf("%s was slow to answer but answers now, so it still counts as working", c.labelLocked(id)))
+				}
 				l.passedRound = max(l.passedRound, round)
 				if !realPassed {
 					l.passedAt = c.now()

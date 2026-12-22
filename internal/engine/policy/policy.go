@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/bits"
 	"net/netip"
 
@@ -75,6 +76,7 @@ type Policy struct {
 	blockedApps map[string]bool
 	proxyDNS    map[string]string
 	slices      []slice
+	turns       []string // see turnOrder
 	total       uint64
 	places      map[string]*places
 	named       bool // some app has a place matched by site name
@@ -213,8 +215,52 @@ func Compile(r Revision) (*Policy, error) {
 		}
 		p.slices = append(p.slices, s)
 	}
+	p.turns = turnOrder(p.slices, p.total)
 	return p, nil
 }
+
+// maxTurns bounds turnOrder. Control's shares are twentieths, so their order
+// repeats after 20 turns at most.
+const maxTurns = 100
+
+// turnOrder is the order in which one app's Shared connections take the lines.
+// Each turn goes to the line furthest behind its share, so any few turns in a
+// row are split as evenly as the shares allow, wherever an app starts.
+func turnOrder(slices []slice, total uint64) []string {
+	if total == 0 {
+		return nil
+	}
+	divisor := total
+	for _, s := range slices {
+		for a := s.weight; a != 0; {
+			divisor, a = a, divisor%a
+		}
+	}
+	turns := make([]string, 0, min(total/divisor, maxTurns))
+	taken := make([]float64, len(slices))
+	for n := 1; n <= cap(turns); n++ {
+		next, behind := 0, math.Inf(-1)
+		for i, s := range slices {
+			if d := float64(n)*float64(s.weight)/float64(total) - taken[i]; d > behind+1e-9 {
+				next, behind = i, d
+			}
+		}
+		taken[next]++
+		turns = append(turns, slices[next].lane)
+	}
+	return turns
+}
+
+// FirstTurn is where the nth app to use Shared starts in the order of turns.
+// Apps with a single connection are split by the shares too, instead of all
+// starting on the same line.
+func (p *Policy) FirstTurn(n uint64) uint64 {
+	first, _ := bits.Mul64(n*Fibonacci, uint64(len(p.turns)))
+	return first
+}
+
+// Turn returns the lane of an app's turn. The policy must be combining.
+func (p *Policy) Turn(turn uint64) string { return p.turns[turn%uint64(len(p.turns))] }
 
 // AppLimits returns the limited apps. The caller must not change it.
 func (p *Policy) AppLimits() map[string]AppLimit { return p.config.AppLimits }
@@ -276,13 +322,14 @@ func (p *Policy) proxyDNSLane(id string) (string, bool) {
 	return "", false
 }
 
-// DecideWith evaluates the policy identically to Decide, delegating unpinned
-// AutoBalance selection to pick when non-nil and returning whether the flow
-// was admitted through combining (as opposed to an explicit pin or fallback).
+// DecideWith evaluates the policy identically to Decide, letting pick choose
+// an unpinned flow's line when non-nil (it returns false to leave the choice
+// to k) and returning whether the flow was admitted through combining (as
+// opposed to an explicit pin or fallback).
 // A place of the owner's app that fits to sends the flow to its line as a pin
 // would; a flow that fits none is decided as if the app had no places. A
 // blocked app's flows are refused before its pin or places are looked at.
-func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, to Destination, k uint64, pick func([]ShareTarget, uint64) (ShareTarget, bool)) (flowapi.Decision, bool, error) {
+func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, to Destination, k uint64, pick func(k uint64) (lane string, ok bool)) (flowapi.Decision, bool, error) {
 	if owner.AppID != "" && p.blockedApps[owner.AppID] {
 		return flowapi.Decision{}, false, ErrAppBlocked
 	}
@@ -312,12 +359,10 @@ func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, 
 	if lane == "" {
 		lane = p.config.Lines[0].ID
 		if p.config.Combine && !owner.Ambiguous && sourcePort >= 1024 && p.total != 0 {
-			if p.config.AutoBalance && pick != nil {
-				if targets := p.ShareTargets(); len(targets) > 0 {
-					if chosen, ok := pick(targets, k); ok {
-						lane = chosen.Lane
-						combined = true
-					}
+			if pick != nil {
+				if chosen, ok := pick(k); ok {
+					lane = chosen
+					combined = true
 				}
 			}
 			if !combined {

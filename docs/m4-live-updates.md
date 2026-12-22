@@ -82,7 +82,9 @@ loops. Windows renames the real TestISP adapter and restores its name; Linux
 adds, reorders and removes the fixture's independent second line (its reader
 does not expose a stable rename identity). It checks held TCP exchanges, the
 same engine instance and flow ID/source/revision, matching native acknowledgement,
-and fresh TCP flow records on the new policy. Linux also checks the external
+and fresh TCP flow records on the new policy. Since 1.2.2, reordering or
+removing a line moves the app at once: for those two the held connection must
+end, and the next one must stay on the new line. Linux also checks the external
 responder's egress address. A read-only observer uses hello's epoch without
 attach, renew or apply. The faults proof wrapper requires this exact PASS line;
 a missing or skipped case fails the wrapper.

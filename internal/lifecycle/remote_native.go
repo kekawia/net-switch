@@ -385,7 +385,7 @@ func (r *Remote) nativeProbe(ctx context.Context, request ce.ProbeRequest) ce.Pr
 	case "ok":
 		out.Outcome = ce.OK
 	case "lineFailed":
-		out.Outcome = ce.LineFailed
+		out.Outcome, out.Error = ce.LineFailed, result.Error
 	case "engineUnavailable", "":
 		out.Outcome = ce.Unavailable
 	default:

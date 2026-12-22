@@ -112,8 +112,8 @@ type Table struct {
 	applied                *policy.Applied
 	epoch, nextID, point   uint64
 	k                      atomic.Uint64
-	appK                   map[string]uint64
-	named                  atomic.Bool // the policy has a place matched by site name
+	appTurns               map[string]uint64 // see appTurnLocked
+	named                  atomic.Bool       // the policy has a place matched by site name
 	flows                  map[uint64]*ticket
 	apps                   map[string]counts
 	appLimits              map[string]*limit.App // every app limited since the start; changed under applyMu and mu
@@ -154,7 +154,7 @@ func New(l Limits, store StateStore) *Table {
 		store:             store,
 		flows:             map[uint64]*ticket{},
 		apps:              map[string]counts{},
-		appK:              map[string]uint64{},
+		appTurns:          map[string]uint64{},
 		appLimits:         map[string]*limit.App{},
 		balancer:          newAutoBalancer(),
 		totals:            Totals{Apps: map[string]Bytes{}, Lines: map[string]Bytes{}},
@@ -245,7 +245,7 @@ func (t *Table) Unload() {
 	t.policy = nil
 	t.named.Store(false)
 	t.applied = nil
-	clear(t.appK)
+	clear(t.appTurns)
 	t.balancer.reset()
 	t.mu.Unlock()
 	t.setLimits(nil)
@@ -362,6 +362,27 @@ func (f *ticket) WantsName(owner platform.Owner) bool {
 	return t.policy != nil && t.policy.WantsName(owner)
 }
 
+// maxAppTurns bounds the apps with a turn of their own. Later ones, and
+// connections with no known app, share the common counter k.
+const maxAppTurns = 4096
+
+// appTurnLocked returns whose turn it is for an app's next Shared connection
+// under fixed shares. Each app has its own turns, so another app's connections
+// never take one of its lines away, and starts at its own place in their
+// order, so apps with one connection don't all use the same line.
+func (t *Table) appTurnLocked(app string) (uint64, bool) {
+	if app == "" {
+		return 0, false
+	}
+	if turn, ok := t.appTurns[app]; ok {
+		return turn, true
+	}
+	if len(t.appTurns) >= maxAppTurns {
+		return 0, false
+	}
+	return t.policy.FirstTurn(uint64(len(t.appTurns)) + 1), true
+}
+
 // ResolveNamed is Resolve with the site name the app sent first, "" when it
 // sent none or it was not read.
 func (f *ticket) ResolveNamed(owner platform.Owner, name string) (flowapi.Decision, error) {
@@ -378,16 +399,17 @@ func (f *ticket) ResolveNamed(owner platform.Owner, name string) (flowapi.Decisi
 		return flowapi.Decision{}, errors.New("owner identity too long")
 	}
 	to := policy.Destination{AddrPort: f.record.Destination, Name: name}
-	shareK := t.k.Load() + 1
-	useAppK := false
-	if owner.AppID != "" {
-		if prev, ok := t.appK[owner.AppID]; ok || len(t.appK) < 4096 {
-			shareK = prev + 1
-			useAppK = true
+	turn, taken := uint64(0), false
+	d, combined, err := t.policy.DecideWith(owner, f.record.Source.Port(), f.record.Destination.Addr().Is6(), to, t.k.Load()+1, func(k uint64) (string, bool) {
+		if t.policy.AutoBalance() {
+			chosen, ok := t.balancer.pickLocked(t.policy.ShareTargets(), k, t.now())
+			return chosen.Lane, ok
 		}
-	}
-	d, combined, err := t.policy.DecideWith(owner, f.record.Source.Port(), f.record.Destination.Addr().Is6(), to, shareK, func(targets []policy.ShareTarget, k uint64) (policy.ShareTarget, bool) {
-		return t.balancer.pickLocked(targets, k, t.now())
+		turn, taken = t.appTurnLocked(owner.AppID)
+		if !taken {
+			return "", false
+		}
+		return t.policy.Turn(turn), true
 	})
 	if err != nil {
 		t.refusal(f.record.Protocol).Policy++
@@ -433,8 +455,8 @@ func (f *ticket) ResolveNamed(owner platform.Owner, name string) (flowapi.Decisi
 		t.balancer.noteAdmitLocked(d.Line, f.handshake)
 		f.countedHandshake = f.handshake
 		t.k.Add(1)
-		if useAppK {
-			t.appK[owner.AppID] = shareK
+		if taken {
+			t.appTurns[owner.AppID] = turn + 1
 		}
 	}
 	f.resolved = true

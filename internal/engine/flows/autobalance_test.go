@@ -3,6 +3,7 @@ package flows
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"net/netip"
 	"testing"
@@ -584,6 +585,40 @@ func TestManualCombineCounterIsPerApp(t *testing.T) {
 	}
 	if downloaderCounts["cable"] != 5 || downloaderCounts["wifi"] != 5 {
 		t.Fatalf("per-app manual 50/50 split skewed by another shared app: %v", downloaderCounts)
+	}
+}
+
+// Under fixed shares, apps with only a few connections follow the shares
+// together, and each app's own connections still take turns. In 1.2.2 every
+// app started on the same line: 40 apps with one connection each all used the
+// second line, and three connections each came out 40 to 80.
+func TestManualSharesHoldAcrossAppsWithFewConnections(t *testing.T) {
+	for _, tc := range []struct{ cable, wifi uint64 }{{10, 10}, {15, 5}, {6, 14}, {19, 1}} {
+		for each := 1; each <= 6; each++ {
+			now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+			tbl := makeAutoTable(t, &now, false, map[string]uint64{"cable": tc.cable * 50_000, "wifi": tc.wifi * 50_000})
+			const apps = 100
+			share := float64(tc.cable) / 20
+			total, port := 0, uint16(20000)
+			for app := range apps {
+				own := 0
+				for range each {
+					tk, line := admitFlow(t, tbl, fmt.Sprintf("app-%d", app), port)
+					port++
+					tk.Close()
+					if line == "cable" {
+						own++
+					}
+				}
+				if off := math.Abs(float64(own) - share*float64(each)); off > 1 {
+					t.Fatalf("%d/%d: one app opened %d of its %d connections on the cable", tc.cable, tc.wifi, own, each)
+				}
+				total += own
+			}
+			if got := float64(total) / float64(apps*each); math.Abs(got-share) > 0.03 {
+				t.Fatalf("%d/%d with %d connections per app: the cable got %.0f%% of them, want %.0f%%", tc.cable, tc.wifi, each, got*100, share*100)
+			}
+		}
 	}
 }
 

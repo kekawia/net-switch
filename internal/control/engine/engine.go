@@ -153,6 +153,8 @@ type ProbeResult struct {
 	// Instance is the engine instance that answered. A result from an instance
 	// that is no longer current is dropped.
 	Instance string `json:"engineInstanceId,omitempty"`
+	// Error is why a failed check failed, for the log.
+	Error string `json:"error,omitempty"`
 }
 type Connection struct {
 	apps.Connection
