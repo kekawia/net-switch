@@ -276,7 +276,7 @@ their servers, with none answering since, Net Switch doesn't wait for the next
 check: it runs the three HTTPS tests side by side, two seconds apart. If the
 line stays silent through all three, it gets one last test of up to three
 seconds, because it may work again by then. Only when that fails too do your
-apps move to another line, about 19 seconds after it went quiet instead of
+apps move to another line, about 20 seconds after it went quiet instead of
 about 40. A line that stays connected, goes quiet for a few seconds and answers
 again stays in use.
 
