@@ -58,8 +58,7 @@ func (c *Core) Poll(ctx context.Context) error {
 	}
 	gen := c.generation
 	if s.Status != "on" {
-		c.prevTCPUp = nil
-		c.prevTCPUpAt = 0
+		c.uploads = nil
 		c.prevConnDown = nil
 		c.prevConnDownAt = 0
 		c.routedConns = nil
@@ -84,8 +83,7 @@ func (c *Core) Poll(ctx context.Context) error {
 			c.monitorFailures++
 			if c.monitorFailures == 3 {
 				c.tracker.Reset()
-				c.prevTCPUp = nil
-				c.prevTCPUpAt = 0
+				c.uploads = nil
 				c.prevConnDown = nil
 				c.prevConnDownAt = 0
 				c.routedConns = nil
@@ -116,41 +114,10 @@ func (c *Core) Poll(ctx context.Context) error {
 		}
 	}
 	c.tracker.Ingest(routed, now)
-	tcpUpBytes := map[string]float64{}
-	nextTCPUp := map[string]float64{}
-	seconds := 0.0
-	if c.prevTCPUpAt != 0 && now > c.prevTCPUpAt {
-		seconds = float64(now-c.prevTCPUpAt) / 1000
-	}
-	for _, v := range connections {
-		if !v.TCP {
-			continue
-		}
-		nextTCPUp[v.ID] = v.Upload
-		line := apps.ConnectionLine(&v.Connection)
-		if line == nil || seconds == 0 {
-			continue
-		}
-		delta := 0.0
-		if prev, ok := c.prevTCPUp[v.ID]; ok {
-			delta = math.Max(0, v.Upload-prev)
-		} else if c.prevTCPUpAt != 0 {
-			if start, err := time.Parse(time.RFC3339Nano, v.Start); err == nil && start.UnixMilli() >= c.prevTCPUpAt-2000 {
-				delta = v.Upload
-			}
-		}
-		if delta > 0 {
-			tcpUpBytes[*line] += delta
-		}
-	}
-	c.prevTCPUp, c.prevTCPUpAt = nextTCPUp, now
+	uploading := c.uploadingLocked(connections, now)
 	for id, l := range c.lanes {
 		r := c.tracker.LineRate(id)
-		tcpUp := 0.0
-		if seconds > 0 {
-			tcpUp = tcpUpBytes[id] / seconds
-		}
-		uploadBusy := tcpUp >= lineUploadBusyBps || (r.Up >= lineUploadBusyBps && r.Down > 0)
+		uploadBusy := uploading[id] >= lineUploadBusyBps
 		if r.Down >= lineBusyBps || uploadBusy {
 			l.busyAt = ptr(now)
 		}
@@ -429,6 +396,10 @@ const (
 	// uploadDrainMS: after an upload burst stops, the router's upload buffer
 	// can take several seconds to drain before pings and tests answer again.
 	uploadDrainMS = 5000
+	// An upload is one that keeps going when it grew in uploadingPolls polls
+	// with no pause longer than uploadPauseMS (see uploadingLocked).
+	uploadingPolls = 3
+	uploadPauseMS  = 3000
 	// lastLookMS bounds the one more full check a working line gets when the
 	// check that would call it down began longer ago than this. A check that
 	// waits out its 10 s timeout tells how the line was back then. It may work
@@ -441,6 +412,51 @@ const (
 	// recentMS is how far back the log looks when a line goes down.
 	recentMS = 15000
 )
+
+// upload follows what one connection has sent.
+type upload struct {
+	sent   float64
+	polls  int   // polls it grew in, one after another
+	grewAt int64 // the last of them
+}
+
+// uploadingLocked returns the bytes a second that uploads bring over each line
+// for certain. The system takes an app's data into the connection's buffer at
+// once, also on a dead line, so a TCP upload counts from uploadingPolls polls
+// on: only the other side taking the data makes room for more. A UDP upload
+// counts while its server answers.
+func (c *Core) uploadingLocked(connections []engine.Connection, now int64) map[string]float64 {
+	next := make(map[string]upload, len(connections))
+	bytes := map[string]float64{}
+	for i := range connections {
+		v := &connections[i]
+		u := upload{sent: v.Upload}
+		if prev, ok := c.uploads[v.ID]; ok {
+			u.polls, u.grewAt = prev.polls, prev.grewAt
+			if v.Upload > prev.sent {
+				if now-prev.grewAt > uploadPauseMS {
+					u.polls = 0
+				}
+				u.polls, u.grewAt = u.polls+1, now
+				sure := u.polls >= uploadingPolls
+				if !v.TCP {
+					was, seen := c.prevConnDown[v.ID]
+					sure = seen && v.Download > was
+				}
+				if line := apps.ConnectionLine(&v.Connection); line != nil && sure {
+					bytes[*line] += v.Upload - prev.sent
+				}
+			}
+		}
+		next[v.ID] = u
+	}
+	seconds := max(float64(now-c.uploadsAt)/1000, 0.2)
+	c.uploads, c.uploadsAt = next, now
+	for id := range bytes {
+		bytes[id] /= seconds
+	}
+	return bytes
+}
 
 // lanePoll is what a line carried in one poll.
 type lanePoll struct {
@@ -460,9 +476,7 @@ func fromInternet(v *engine.Connection) bool {
 // carriedSinceLocked reports whether the line carried enough since a check
 // began to show that it works, though the check got no answer.
 func (c *Core) carriedSinceLocked(id string, l *lane, began int64) bool {
-	rate := c.tracker.LineRate(id)
-	if rate.Down >= lineBusyBps ||
-		(rate.Up >= lineUploadBusyBps && rate.Down > 0) ||
+	if c.tracker.LineRate(id).Down >= lineBusyBps ||
 		(l.busyAt != nil && *l.busyAt >= began) ||
 		(l.uploadBusyAt != nil && *l.uploadBusyAt >= began-uploadDrainMS) {
 		return true
@@ -704,9 +718,7 @@ func (c *Core) scheduleProbes(ctx context.Context, conns []engine.Connection) {
 		// on a silent line each waits out its 10 s timeout, so in sequence the
 		// apps waited about 40 s. A line nobody waits on, or one actively
 		// downloading, uploading, or draining a recent upload, keeps that schedule.
-		r := c.tracker.LineRate(item.ID)
-		carryingNow := r.Down >= lineBusyBps ||
-			(r.Up >= lineUploadBusyBps && r.Down > 0) ||
+		carryingNow := c.tracker.LineRate(item.ID).Down >= lineBusyBps ||
 			(l.uploadBusyAt != nil && now-*l.uploadBusyAt <= uploadDrainMS)
 		confirm := waiting[item.ID] && !l.health.Offline && !l.health.AwaitingPass && !carryingNow
 		running := l.confirming

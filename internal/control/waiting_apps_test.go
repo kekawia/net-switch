@@ -388,10 +388,10 @@ func uploadFlow(id string, start time.Time, host string, tcp bool, up, down floa
 }
 
 // Uploading on a slow asymmetric line can starve download ACKs and bloat
-// router latency. Active TCP uploads (even with 0 download) and two-way UDP
-// uploads must not trigger confirming probe storms or false drops, including
-// during the 5-second router buffer drain after an upload pauses, while blind
-// one-way UDP into a dead line still fails over.
+// router latency. TCP uploads that keep going (even with 0 download) and
+// two-way UDP uploads must not trigger confirming probe storms or false drops,
+// including during the 5-second router buffer drain after an upload pauses,
+// while blind one-way UDP into a dead line still fails over.
 func TestUploadHealthProtectionAndDeadLineFailover(t *testing.T) {
 	t.Run("TCP upload with zero download blocks confirm storms and excuses drain timeout", func(t *testing.T) {
 		c, e, clock, _ := testCore(t, map[string]any{"lines": testLines()})
@@ -405,15 +405,15 @@ func TestUploadHealthProtectionAndDeadLineFailover(t *testing.T) {
 		c.lanes["a1"].probeAt = ptr(c.now())
 		c.lanes["b2"].probeAt = ptr(c.now() + 120000)
 
-		// Active 10 KB/s TCP upload with 0 download while another app waits:
-		// no confirming probes start.
+		// A 10 KB/s TCP upload with 0 download has kept going for three seconds
+		// when another app starts to wait: no confirming probes start.
 		upBytes := 0.0
 		for second := 1; second <= 6; second++ {
 			clock.advance(1000)
 			upBytes += 10_000
-			e.connections = []engine.Connection{
-				uploadFlow("up", origin.Add(-5*time.Second), "upload.example", true, upBytes, 0),
-				waitingFlow("stuck", origin.Add(100*time.Millisecond), "", true, 0),
+			e.connections = []engine.Connection{uploadFlow("up", origin.Add(-5*time.Second), "upload.example", true, upBytes, 0)}
+			if second >= 4 {
+				e.connections = append(e.connections, waitingFlow("stuck", origin.Add(3100*time.Millisecond), "", true, 0))
 			}
 			if err := c.Poll(context.Background()); err != nil {
 				t.Fatal(err)
@@ -545,10 +545,12 @@ func TestUploadHealthProtectionAndDeadLineFailover(t *testing.T) {
 		if len(pending) != 1 {
 			t.Fatalf("expected 1 recovery probe, got %d", len(pending))
 		}
-		clock.advance(1000)
-		e.connections = []engine.Connection{uploadFlow("up", origin, "upload.example", true, 20_000, 0)}
-		if err := c.Poll(context.Background()); err != nil {
-			t.Fatal(err)
+		for _, sent := range []float64{10_000, 20_000, 30_000} {
+			clock.advance(1000)
+			e.connections = []engine.Connection{uploadFlow("up", origin, "upload.example", true, sent, 0)}
+			if err := c.Poll(context.Background()); err != nil {
+				t.Fatal(err)
+			}
 		}
 		pending[0]()
 		if c.lanes["a1"].health.ProbePasses != 1 || !c.lanes["a1"].health.Offline {

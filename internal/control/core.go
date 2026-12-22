@@ -156,8 +156,8 @@ type Core struct {
 	prevConnDown                                 map[string]float64
 	prevConnDownAt                               int64
 	routedConns                                  []engine.Connection
-	prevTCPUp                                    map[string]float64
-	prevTCPUpAt                                  int64
+	uploads                                      map[string]upload // by connection, as of uploadsAt
+	uploadsAt                                    int64
 	usage                                        *usage.Usage
 	exhausted                                    map[string]bool
 	closePending                                 map[string]bool
@@ -286,8 +286,6 @@ func New(ctx context.Context, o Options) (*Core, error) {
 	c.earlierClosed = map[string]bool{}
 	c.spreads = newSpreads()
 	c.evidence = map[string]map[string]int64{}
-	c.prevTCPUp = nil
-	c.prevTCPUpAt = 0
 	c.deferClosures = map[string]uint64{}
 	c.closureRetries = map[string]closureRetry{}
 	if c.op.Crash == nil {
@@ -626,8 +624,7 @@ func (c *Core) resetLocked() {
 	c.earlierClosed = map[string]bool{}
 	c.spreads = newSpreads()
 	c.evidence = map[string]map[string]int64{}
-	c.prevTCPUp = nil
-	c.prevTCPUpAt = 0
+	c.uploads = nil
 	c.connections = map[string]int{}
 	c.unsupportedUDP = flows.UnsupportedUDPSummary{}
 	c.monitorFailures = 0

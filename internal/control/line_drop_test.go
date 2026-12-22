@@ -195,6 +195,44 @@ func TestSilentLineIsStillCalledDown(t *testing.T) {
 	}
 }
 
+// On 2026-12-22 a cable that was out for 35 seconds was never called down.
+// The system takes what an app uploads into each connection's buffer at once,
+// also on a dead line, and every such burst counted as traffic.
+func TestUploadsHandedToADeadLineDoNotKeepItUp(t *testing.T) {
+	down, closed, _ := lineStory{seconds: 80, works: func(s int) bool { return s < 20 },
+		flows: func(origin time.Time, s int) []engine.Connection {
+			flows := quietFlows(origin, s, 1000)
+			// One more connection takes a burst every three seconds.
+			for i := range 12 {
+				flows[i].Upload = 2000
+				if s >= 20+3*i {
+					flows[i].Upload += 128 << 10
+				}
+			}
+			return flows
+		}}.play(t)
+	if len(down) != 1 || down[0] > 42 {
+		t.Fatalf("an outage from second 20 on was found at %v, want one by second 42", down)
+	}
+	if closed < 16 {
+		t.Fatalf("only %d connections on the dead line were closed", closed)
+	}
+}
+
+// An upload the other side keeps taking fills a slow line, so new connections
+// can't get through for a while. The line works.
+func TestLongUploadDoesNotCallTheLineDown(t *testing.T) {
+	down, closed, _ := lineStory{seconds: 100, works: func(s int) bool { return s < 20 || s > 62 },
+		flows: func(origin time.Time, s int) []engine.Connection {
+			flows := quietFlows(origin, s, 63)
+			flows[0].Upload = 2000 + 100_000*float64(min(max(s-16, 0), 44))
+			return flows
+		}}.play(t)
+	if len(down) != 0 || closed != 0 {
+		t.Fatalf("the line went down at %v and %d connections were closed during an upload", down, closed)
+	}
+}
+
 // While both lines are out, apps are sent back to the dead one and open
 // connections there. Those close too when the other line works again.
 func TestConnectionsOpenedWhileBothLinesWereOutAreClosed(t *testing.T) {

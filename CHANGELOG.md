@@ -11,6 +11,10 @@ change behavior.
   recovered, and close every connection on it. It now takes one last look
   first, and a line that still brings an app data counts as working. A line
   that is really out is noticed up to three seconds later than before.
+- **A dead line is found while apps are uploading.** What apps handed to a dead
+  line for sending counted as traffic, so with several apps uploading, Net
+  Switch could keep using that line for as long as they tried. Now an upload
+  only counts when the other side keeps taking it.
 - **Manual sharing is even again.** In 1.2.2 the first connection of every app
   on **Shared** used the same line, so apps with a few connections didn't
   follow the shares you set. Now they do, and one app's connections still take
