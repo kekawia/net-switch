@@ -185,6 +185,35 @@ export async function probe(host, port, stopFile, out, intervalMs = 50, timeoutM
   writeFileSync(out, JSON.stringify({origin, attempts}));
 }
 
+// Connections that stay open through an outage. With a burst size, one of them
+// hands over that much every second, like apps that keep trying to upload. A
+// closed one opens again half a second later. Records when each one closed.
+export async function hold(host, port, count, burst, stopFile, out) {
+  const origin = Date.now() - now();
+  const closed = [], sockets = [];
+  let stopping = false;
+  const open = i => {
+    let connected = false;
+    const socket = sockets[i] = createConnection({host, port});
+    socket.on('connect', () => { connected = true; socket.write('up 4000000000\n'); });
+    socket.on('error', () => {});
+    socket.on('close', () => {
+      if (stopping) return;
+      if (connected) closed.push(origin + now());
+      setTimeout(() => { if (!stopping) open(i); }, 500);
+    });
+  };
+  for (let i = 0; i < count; i++) open(i);
+  const data = Buffer.alloc(burst, 9);
+  for (let turn = 0; !existsSync(stopFile); turn++) {
+    if (burst) sockets[turn % count].write(data);
+    await sleep(1000);
+  }
+  stopping = true;
+  for (const socket of sockets) socket.destroy();
+  writeFileSync(out, JSON.stringify(closed));
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   assert(process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted');
   const [mode, ...args] = process.argv.slice(2);
@@ -209,5 +238,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else if (mode === 'probe') {
     const [host, port, stopFile, out] = args;
     await probe(host, Number(port), stopFile, out);
+  } else if (mode === 'hold') {
+    const [host, port, count, burst, stopFile, out] = args;
+    await hold(host, Number(port), Number(count), Number(burst), stopFile, out);
   } else throw Error('unknown scoreboard traffic mode');
 }
