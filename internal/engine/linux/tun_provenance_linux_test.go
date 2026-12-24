@@ -600,6 +600,29 @@ func TestTunProvenanceLiveEpochRebuildRecoversWithoutAdmittingFaultedBurst(t *te
 	}
 }
 
+// A packet that arrives while routing stops is refused as if its epoch had to be
+// rebuilt. That rebuild is refused too, but it has already taken the reader over
+// from the pump. Left open, it kept the bridge from closing and the engine quit.
+func TestTunProvenanceClosesItsReaderWhenRoutingStopsDuringARead(t *testing.T) {
+	owners := &Owners{}
+	owners.ebpf.stopped = true
+	reader := &fakeProvBurstSource{bursts: []fakeProvBurst{{err: ownerbpf.ErrEpochRebuild}}}
+	tun := &Tun{mtu: 9000}
+	tun.AttachProvenanceReader(&rebuildableProvBurstSource{fakeProvBurstSource: reader, rebuildFn: owners.rebuildProvenanceEpoch},
+		func([][]byte, []int, []ownerbpf.ReadDecision, int, []*ownerbpf.ProvenanceEnvelope) {})
+	unbind, err := tun.BindPumpThread()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := tun.ReadPacketWithProvenance(context.Background(), make([]byte, 9000)); !errors.Is(err, ownerbpf.ErrEpochRebuild) {
+		t.Fatalf("read while stopping: %v, want ErrEpochRebuild", err)
+	}
+	unbind()
+	if !reader.closed {
+		t.Fatal("the reader stayed open after the pump ended")
+	}
+}
+
 func TestNeedsPacketProvenanceEnvelopeAndUntypedNilReturn(t *testing.T) {
 	rt := ownerbpf.NewProvenanceRuntime(3, ownerbpf.NewIdentityLedger(16, 16<<10), ownerbpf.NewSocketSlotTable(16))
 	defer rt.Close()

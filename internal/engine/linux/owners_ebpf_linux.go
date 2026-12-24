@@ -364,15 +364,18 @@ func (o *Owners) rebuildProvenanceEpoch(
 	probe := o.ebpf.probe
 	rt := o.ebpf.runtime
 	o.ebpf.mu.Unlock()
-	if stopped || rt == nil || probe == nil {
-		return nil, nil, errors.New("provenance stopped or detached before epoch rebuild")
-	}
 
 	if oldBridge != nil {
 		_ = oldBridge.Stop()
 	}
+	// Also while routing stops, which refuses the burst being read just like a
+	// fault does. The pump has let go of this reader, so nobody else closes it,
+	// and a bridge that still has a reader can't be closed.
 	if closeOldReader != nil {
 		_ = closeOldReader()
+	}
+	if stopped || rt == nil || probe == nil {
+		return nil, nil, errors.New("provenance stopped or detached before epoch rebuild")
 	}
 
 	o.ebpf.mu.Lock()

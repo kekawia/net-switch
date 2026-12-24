@@ -30,6 +30,9 @@ and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
   version refused to, and after an update that failed and couldn't go back, no
   installer helped. Your settings stay, unless other programs could change them
   too: then Net Switch starts with new ones.
+- **On Linux, turning routing off no longer fails now and then.** When a packet
+  arrived at that very moment, or just as Net Switch paused for your VPN's kill
+  switch, its engine quit with an error instead of stopping cleanly.
 
 The installers still aren't code-signed (see the
 [code signing policy](README.md#code-signing-policy)), so Windows SmartScreen
