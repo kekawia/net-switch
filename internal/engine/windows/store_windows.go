@@ -216,11 +216,11 @@ func (OwnershipLock) Acquire(ctx context.Context) (func() error, error) {
 }
 
 func acquireOwnershipLock(ctx context.Context) (string, func() error, error) {
-	root, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	path, err := OwnershipDirectory()
 	if err != nil {
 		return "", nil, err
 	}
-	directory, err := ownershipDirectory(ctx, filepath.Join(root, "Net Switch Engine Ownership"))
+	directory, err := ownershipDirectory(ctx, path)
 	if err != nil {
 		return "", nil, err
 	}

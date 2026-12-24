@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	winengine "github.com/kekawia/net-switch/internal/engine/windows"
 	js "github.com/kekawia/net-switch/internal/jsvalue"
 	win "github.com/kekawia/net-switch/internal/platform/windows"
 	"github.com/kekawia/net-switch/internal/settings"
@@ -250,7 +251,9 @@ func hasUndoChanges(values map[string]any) bool {
 
 // CleanupMachineDataCommand removes the machine data folder, quarantined trees,
 // and HKLM directory certificate after RestoreWindows succeeds or the user
-// explicitly chooses to discard the Undo record.
+// explicitly chooses to discard the Undo record. The engine's own folder belongs
+// to the installation, so it goes with the usual data folder and stays when
+// another one was named.
 func CleanupMachineDataCommand(dataDir string) error {
 	if !Administrator() {
 		return errors.New("cleaning machine data requires an administrator")
@@ -263,7 +266,16 @@ func CleanupMachineDataCommand(dataDir string) error {
 	if err != nil {
 		return err
 	}
-	return win.CleanupMachineData(dataDir, func(s string) { fmt.Fprintln(os.Stderr, s) })
+	log := func(s string) { fmt.Fprintln(os.Stderr, s) }
+	var engineErr error
+	if strings.EqualFold(dataDir, DefaultData()) {
+		engineDir, err := winengine.OwnershipDirectory()
+		if err != nil {
+			return err
+		}
+		engineErr = win.CleanupMachineData(engineDir, log)
+	}
+	return errors.Join(engineErr, win.CleanupMachineData(dataDir, log))
 }
 
 // WhoamiCommand returns the calling token's user SID and account name, and
