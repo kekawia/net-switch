@@ -25,9 +25,10 @@ and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
   you
   [how to close the drive again](docs/user-guide.md#when-the-c-drive-was-opened-up).
   If an older version is stuck like that on your PC, close the drive first.
-- **Running the installer again repairs Net Switch.** When its files were
-  damaged or deleted, or their permissions changed, the installer of the same
-  version refused to touch them.
+- **Running the installer again repairs Net Switch.** It puts back damaged and
+  deleted files and changed permissions, and keeps your settings. Before, the
+  installer of the same version refused to, and after an update that failed and
+  couldn't go back, no installer helped.
 
 The installers still aren't code-signed (see the
 [code signing policy](README.md#code-signing-policy)), so Windows SmartScreen

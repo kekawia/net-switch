@@ -395,8 +395,11 @@ var
   FindRec: TFindRec;
 begin
   AppRoot := ExpandConstant('{app}');
-  DeleteFile(AddBackslash(AppRoot) + 'current');
-  DeleteFile(AddBackslash(AppRoot) + 'netswitch-desktop.exe');
+  { DelTree, because DeleteFile leaves a read-only file behind. }
+  DelTree(AddBackslash(AppRoot) + 'current', False, True, False);
+  DelTree(AddBackslash(AppRoot) + 'netswitch-desktop.exe', False, True, False);
+  { One that was still open when an installer replaced it. }
+  DelTree(AddBackslash(AppRoot) + 'netswitch-desktop.exe.*.old', False, True, False);
   if DirExists(AddBackslash(AppRoot) + 'updates') then
     DelTree(AddBackslash(AppRoot) + 'updates', True, True, True);
   if FindFirst(AddBackslash(AppRoot) + 'app-*', FindRec) then begin
@@ -425,7 +428,7 @@ begin
   SrcCtl := FindInstalledCtl;
   if SrcCtl = '' then begin
     Log('Cannot locate netswitchctl.exe under {app}.');
-    SuppressibleMsgBox('Net Switch setup helper could not be found in ' + ExpandConstant('{app}') + '. Reinstall Net Switch to repair and uninstall.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox('Some of Net Switch''s files are missing, so it can''t be uninstalled yet. Run the Net Switch installer again, then uninstall it.', mbError, MB_OK, IDOK);
     Exit;
   end;
   UninstallCtlPath := ExpandConstant('{tmp}\netswitchctl.exe');
@@ -446,7 +449,7 @@ begin
     if ErrMsg <> '' then Log('Net Switch uninstall detail: ' + ErrMsg);
   end;
   if not Result then
-    SuppressibleMsgBox('Net Switch could not be stopped, so nothing has been removed. Restart your PC, then uninstall it again.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox('Net Switch couldn''t be uninstalled completely, and its files are still there. Restart your PC, then uninstall it again.', mbError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

@@ -76,7 +76,31 @@ func durableRename(from, to string) error {
 	if err != nil {
 		return err
 	}
-	return windows.MoveFileEx(src, dst, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+	const how = windows.MOVEFILE_REPLACE_EXISTING | windows.MOVEFILE_WRITE_THROUGH
+	err = windows.MoveFileEx(src, dst, how)
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		// Somebody may have ticked Read-only on our file.
+		const other = windows.FILE_ATTRIBUTE_DIRECTORY | windows.FILE_ATTRIBUTE_REPARSE_POINT
+		attributes, attributesErr := windows.GetFileAttributes(dst)
+		if attributesErr == nil && attributes&(windows.FILE_ATTRIBUTE_READONLY|other) == windows.FILE_ATTRIBUTE_READONLY &&
+			windows.SetFileAttributes(dst, attributes&^windows.FILE_ATTRIBUTE_READONLY) == nil {
+			err = windows.MoveFileEx(src, dst, how)
+		}
+	}
+	return err
+}
+
+// deleteOpened deletes what h has open, also when it is read-only, and frees
+// its name at once even while another program still looks at it.
+func deleteOpened(h windows.Handle) error {
+	flags := uint32(windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE)
+	err := windows.SetFileInformationByHandle(h, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)))
+	if err == nil || errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) {
+		return err
+	}
+	// The drive's format doesn't know these flags.
+	disposition := byte(1)
+	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &disposition, 1)
 }
 func writeStoreFile(path string, data []byte, _ os.FileMode) error {
 	// Installer/ctl writes must not leave their interactive user as the

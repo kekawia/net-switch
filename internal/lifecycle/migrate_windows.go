@@ -954,78 +954,32 @@ func copyStageTree(stageDir, appDir, versionDir string) error {
 	if err != nil {
 		return err
 	}
+	whole := VerifyStageChecksums(versionDir) == nil
 	same := currentErr == nil && bytes.Equal(current, staged)
-	if same && wintrust.Path(versionDir, false) == nil && VerifyStageChecksums(versionDir) == nil {
+	if whole && same && wintrust.Path(versionDir, false) == nil {
 		return nil
 	}
-	inUse := false
-	if marker, exists, err := readNoFollowMarker(filepath.Join(appDir, "current")); err != nil {
+	inUse := versionInUse(appDir, versionDir)
+	if inUse && whole && !same {
+		return errors.New("This installer can't repair the Net Switch that's installed. Uninstall it first, then install this one.")
+	}
+	if err := wintrust.MakeFolder(appDir); err != nil {
 		return err
-	} else if exists {
-		sub, err := ParseCurrentMarker(marker)
-		if err != nil {
-			return err
-		}
-		inUse = strings.EqualFold(filepath.Join(appDir, sub), versionDir)
 	}
-	if inUse {
-		if !same {
-			return errors.New("This installer can't repair the Net Switch that's installed. Uninstall it first, then install this one.")
-		}
-		// Somebody changed the permissions or lost a file. Lock what is there
-		// before comparing it, then put back only what differs.
-		if err := wintrust.HardenInstallation(appDir, versionDir); err != nil {
-			return err
-		}
-	} else {
-		if err := wintrust.MakeFolder(appDir); err != nil {
-			return err
-		}
-		if err := removeInactiveVersion(appDir, versionDir); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if err := os.MkdirAll(versionDir, 0755); err != nil {
+	if !inUse {
+		if err := removeInactiveVersion(appDir, versionDir); err != nil {
 			return err
 		}
 	}
-	var copyWalk func(string, string) error
-	copyWalk = func(srcDir, dstDir string) error {
-		entries, err := readDirNoFollow(srcDir)
-		if err != nil {
-			return err
-		}
-		for _, name := range entries {
-			sChild := filepath.Join(srcDir, name)
-			dChild := filepath.Join(dstDir, name)
-			isDir, err := isNoFollowDir(sChild)
-			if err != nil {
-				return err
-			}
-			if isDir {
-				if err := os.MkdirAll(dChild, 0755); err != nil {
-					return err
-				}
-				if err := copyWalk(sChild, dChild); err != nil {
-					return err
-				}
-				continue
-			}
-			if inUse {
-				want, err := hashNoFollowRegularFile(sChild)
-				if err != nil {
-					return err
-				}
-				if have, err := hashNoFollowRegularFile(dChild); err == nil && have == want {
-					continue
-				}
-			}
-			if err := copyNoFollowFile(sChild, dChild); err != nil {
-				return err
-			}
-		}
-		return nil
+	if err := wintrust.MakeFolder(versionDir); err != nil {
+		return err
 	}
-	return copyWalk(stageDir, versionDir)
+	// Somebody may have opened up the version in use: lock what is there before
+	// comparing it with the installer.
+	if err := wintrust.HardenInstallation(appDir, versionDir); err != nil {
+		return err
+	}
+	return matchTree(stageDir, versionDir)
 }
 
 // Cleanup may follow a rejected stage as well as a successful copy. The caller
@@ -1034,18 +988,8 @@ func removeInactiveVersion(appDir, versionDir string) error {
 	if !filepath.IsAbs(appDir) || !strings.EqualFold(filepath.Dir(versionDir), filepath.Clean(appDir)) {
 		return errors.New("version cleanup escaped the installation root")
 	}
-	marker, exists, err := readNoFollowMarker(filepath.Join(appDir, "current"))
-	if err != nil {
-		return err
-	}
-	if exists {
-		sub, err := ParseCurrentMarker(marker)
-		if err != nil {
-			return err
-		}
-		if strings.EqualFold(filepath.Join(appDir, sub), versionDir) {
-			return errors.New("refusing to remove the current version")
-		}
+	if versionInUse(appDir, versionDir) {
+		return errors.New("refusing to remove the current version")
 	}
 	return removeNoFollowTree(versionDir)
 }
@@ -1083,8 +1027,7 @@ func removeNoFollowTree(target string) error {
 			}
 		}
 	}
-	disposition := byte(1)
-	delErr := windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &disposition, 1)
+	delErr := deleteOpened(h)
 	closeErr := f.Close()
 	if delErr != nil {
 		return fmt.Errorf("remove %s: %w", target, delErr)
@@ -1437,12 +1380,10 @@ func publishRootDesktopFiles(appDir, version, versionDir string) error {
 		return err
 	}
 	// The launcher passes a start on and ends. One that is still there tells
-	// somebody why Net Switch can't open, perhaps to run this very installer,
-	// and its file can't be replaced until it is gone.
-	if err := stopDesktops(appDir, isLauncher); err != nil {
-		return err
-	}
-	if err := copyNoFollowFile(filepath.Join(versionDir, "netswitch-desktop.exe"), filepath.Join(appDir, "netswitch-desktop.exe")); err != nil {
+	// somebody why Net Switch can't open, perhaps to run this very installer.
+	// Another account's can't be ended from here and stays.
+	_ = stopDesktops(appDir, isLauncher)
+	if err := replaceProgram(filepath.Join(versionDir, "netswitch-desktop.exe"), filepath.Join(appDir, "netswitch-desktop.exe")); err != nil {
 		return err
 	}
 	srcIcon := filepath.Join(versionDir, "assets", "net-switch.ico")
@@ -2310,6 +2251,11 @@ func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) error {
 	}
 	if err := publishRootDesktopFiles(appDir, version, versionDir); err != nil {
 		return rollbackToPrev(err)
+	}
+	if opts.UpdateOperation == "" {
+		if err := closeFailedUpdate(storeDir); err != nil {
+			return rollbackToPrev(err)
+		}
 	}
 	if owner.User != "" {
 		healthID := randomID()

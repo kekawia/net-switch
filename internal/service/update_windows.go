@@ -85,6 +85,26 @@ func ActivateAfterUpdate(ctx context.Context) error {
 	return startService(ctx, Control, true)
 }
 
+// RunFrom reports whether Windows starts one of our services from directory.
+func RunFrom(directory string) bool {
+	for _, name := range []string{Engine, Control} {
+		s, err := open(name, windows.SERVICE_QUERY_CONFIG)
+		if err != nil {
+			continue
+		}
+		config, err := s.Config()
+		_ = s.Close()
+		if err != nil {
+			continue
+		}
+		args, err := windows.DecomposeCommandLine(config.BinaryPathName)
+		if err == nil && len(args) > 0 && strings.EqualFold(filepath.Dir(args[0]), directory) {
+			return true
+		}
+	}
+	return false
+}
+
 // UpdatePaths changes only image paths and Engine's matching recovery command.
 // Account, privileges, owner ACLs, failure actions and start policy are retained.
 // A partial change is recovered by the enclosing signed-update journal.
