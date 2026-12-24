@@ -16,9 +16,12 @@ change behavior.
   and offers one that works.
 - **Net Switch no longer gets stuck on a C: drive that was opened up.** After a
   tool gave every program full control over the drive, Net Switch didn't open,
-  didn't say why, and couldn't be uninstalled. Now it uninstalls, and opening
-  it shows you
+  didn't say why, and couldn't be uninstalled. From this version on it
+  uninstalls, and opening it shows you
   [how to close the drive again](docs/user-guide.md#when-the-c-drive-was-opened-up).
+  If an older version is stuck like that on your PC, close the drive first.
+- **Running the installer again repairs Net Switch.** When its own files were
+  changed or lost, the installer of the same version refused to touch them.
 
 ## [1.2.3] - 2026-12-22
 

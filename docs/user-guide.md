@@ -386,7 +386,8 @@ guides open it to everybody ("take ownership", "full control"), and in March
 2026 a Samsung app
 [changed it on many laptops](https://support.microsoft.com/en-us/topic/recovery-steps-samsung-galaxy-connect-or-samsung-continuity-service-might-cause-loss-of-access-to-the-c-drive-48c242aa-242a-4ddd-a9ad-98ea25fc04c1).
 Any program can then swap the files of every other one, so Net Switch can't be
-installed, and if it already was, it won't open. Uninstalling it still works.
+installed, and if it already was, it won't open. You can still uninstall it,
+but versions up to 1.2.3 only once the drive is closed again.
 
 To close the drive again, right-click the Start button, choose **Terminal
 (Admin)** or **PowerShell (Admin)**, and paste these lines. They are the ones

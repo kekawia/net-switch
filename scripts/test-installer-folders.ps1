@@ -48,15 +48,21 @@ try {
   Remove-SecondDrive
 }
 
-# Somebody changes the rights of Net Switch's own files. Its message says to run
-# the installer again, so that has to work while the message is on the screen.
+# Somebody changes the rights of Net Switch's folder, and a program file goes
+# missing. The message says to run the installer again, so that has to work with
+# the same version, and while the message is on the screen.
 Invoke-SilentInstaller -ExePath $setup100 -LogName 'case6-usual-folder.log' | Out-Null
 Assert-Installed 'from the usual folder'
-& icacls.exe (Join-Path $appDir 'current') /grant '*S-1-5-32-545:F' | Out-Null
+$engine = Join-Path $appDir 'app-1.0.0\netswitch-engine.exe'
+& icacls.exe $appDir /grant '*S-1-5-32-545:(OI)(CI)F' /T /Q | Out-Null
+Remove-Item -LiteralPath $engine -Force
 $message = Open-Blocked 'its own folder was changed'
 Invoke-SilentInstaller -ExePath $setup100 -LogName 'case6-repair.log' | Out-Null
 if (-not $message.HasExited) { throw 'Case 6: the message outlived the repair' }
+if (-not (Test-Path -LiteralPath $engine -PathType Leaf)) { throw 'Case 6: the repair left the engine missing' }
 Assert-Installed 'after the repair'
+$version = (& (Join-Path $appDir 'netswitch-desktop.exe') --version | Out-String).Trim()
+if ($version -ne 'netswitch-desktop v1.0.0') { throw "Case 6: the launcher still refuses after the repair: '$version'" }
 
 # A tool or a guide opens up the whole C: drive while Net Switch is installed.
 # Its services won't run from there any more, and it still has to go.

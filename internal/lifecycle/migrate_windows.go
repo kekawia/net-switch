@@ -949,13 +949,16 @@ func copyStageTree(stageDir, appDir, versionDir string) error {
 	// Rollback normally returns to an immutable folder which the old desktop
 	// still has mapped. Reuse it only after checking every file against the
 	// kept installer's exact manifest; never delete a live matching version.
-	if wintrust.Path(versionDir, false) == nil && VerifyStageChecksums(versionDir) == nil {
-		current, currentErr := readNoFollowRegularFile(filepath.Join(versionDir, "STAGE-SHA256SUMS.txt"), 4<<20)
-		staged, stagedErr := readNoFollowRegularFile(filepath.Join(stageDir, "STAGE-SHA256SUMS.txt"), 4<<20)
-		if currentErr == nil && stagedErr == nil && bytes.Equal(current, staged) {
-			return nil
-		}
+	current, currentErr := readNoFollowRegularFile(filepath.Join(versionDir, "STAGE-SHA256SUMS.txt"), 4<<20)
+	staged, err := readNoFollowRegularFile(filepath.Join(stageDir, "STAGE-SHA256SUMS.txt"), 4<<20)
+	if err != nil {
+		return err
 	}
+	same := currentErr == nil && bytes.Equal(current, staged)
+	if same && wintrust.Path(versionDir, false) == nil && VerifyStageChecksums(versionDir) == nil {
+		return nil
+	}
+	inUse := false
 	if marker, exists, err := readNoFollowMarker(filepath.Join(appDir, "current")); err != nil {
 		return err
 	} else if exists {
@@ -963,18 +966,27 @@ func copyStageTree(stageDir, appDir, versionDir string) error {
 		if err != nil {
 			return err
 		}
-		if strings.EqualFold(filepath.Join(appDir, sub), versionDir) {
-			return errors.New("the running version differs from this installer; install a newer version to repair it")
+		inUse = strings.EqualFold(filepath.Join(appDir, sub), versionDir)
+	}
+	if inUse {
+		if !same {
+			return errors.New("This installer can't repair the Net Switch that's installed. Uninstall it first, then install this one.")
 		}
-	}
-	if err := wintrust.MakeFolder(appDir); err != nil {
-		return err
-	}
-	if err := removeInactiveVersion(appDir, versionDir); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := os.MkdirAll(versionDir, 0755); err != nil {
-		return err
+		// Somebody changed the permissions or lost a file. Lock what is there
+		// before comparing it, then put back only what differs.
+		if err := wintrust.HardenInstallation(appDir, versionDir); err != nil {
+			return err
+		}
+	} else {
+		if err := wintrust.MakeFolder(appDir); err != nil {
+			return err
+		}
+		if err := removeInactiveVersion(appDir, versionDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.MkdirAll(versionDir, 0755); err != nil {
+			return err
+		}
 	}
 	var copyWalk func(string, string) error
 	copyWalk = func(srcDir, dstDir string) error {
@@ -997,6 +1009,15 @@ func copyStageTree(stageDir, appDir, versionDir string) error {
 					return err
 				}
 				continue
+			}
+			if inUse {
+				want, err := hashNoFollowRegularFile(sChild)
+				if err != nil {
+					return err
+				}
+				if have, err := hashNoFollowRegularFile(dChild); err == nil && have == want {
+					continue
+				}
 			}
 			if err := copyNoFollowFile(sChild, dChild); err != nil {
 				return err
