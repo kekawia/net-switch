@@ -105,7 +105,9 @@ A minute after it starts, then twice a day, the service asks GitHub's API for
 this project's latest release
 (`api.github.com/repositories/1418987447/releases/latest`). The request says
 which Net Switch version is asking, and GitHub sees your public address, as
-with any request. Nothing is downloaded unless you press **Update now**.
+with any request. If there's a newer version, Net Switch on Windows also
+downloads the four small signed files that describe it. The update itself is
+only downloaded when you press **Update now**.
 
 Then the service downloads the update's files from GitHub's release hosts only
 and checks them before running anything:
@@ -135,20 +137,19 @@ take turns:
 
 - `1.1.1.1` (Cloudflare);
 - `8.8.8.8` (Google);
-- `9.9.9.9` (Quad9, which is sent a DNS question for `example.com`).
+- `9.9.9.9` (Quad9).
 
 A quick check only opens a connection. A full check, which brings a line back
-after a problem, makes an HTTPS request. A line that has just carried your own
-traffic isn't checked, and neither is a line that has reached its data cap.
-The checks carry nothing about you, though like any request they show those
-companies your public addresses. You can change the addresses in the window's
-settings.
+after a problem, makes an HTTPS request; Google and Quad9 are asked for the
+address of `example.com`. A line that's carrying your own traffic only gets a
+quick check about once a minute, and a line that has reached its data cap gets
+none. The checks carry nothing about you, though like any request they show
+those companies your public addresses. You can change the addresses in the
+window's settings.
 
-Those services' own policies:
-[Cloudflare](https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/),
-[Google](https://developers.google.com/speed/public-dns/privacy),
-[Quad9](https://quad9.net/privacy/policy/) and
-[GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+On Windows, the window is shown by Microsoft Edge WebView2, which reports to
+Microsoft on its own. [PRIVACY.md](PRIVACY.md) has more on that, on what Net
+Switch keeps on your PC, and links to these services' own policies.
 
 ## Bug reports and logs
 
@@ -156,6 +157,6 @@ A [problem report](docs/user-guide.md#problem-reports) holds the newest lines
 of the two services' logs. Your user and computer names, email addresses,
 public IP addresses, hardware addresses and IDs are replaced with labels, but
 it can still contain program paths and network names, so read it before
-attaching it to an issue. Proxy and VPN passwords aren't in the logs or the
-report. They're kept in `%ProgramData%\Net Switch\proxy-secrets.json`,
-encrypted with Windows' DPAPI for the service account.
+attaching it to an issue. Proxy logins aren't in the logs or the report.
+They're kept in `%ProgramData%\Net Switch\proxy-secrets.json`, encrypted with
+Windows' DPAPI for the service account. Net Switch never sees a VPN's password.

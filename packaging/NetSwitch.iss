@@ -418,6 +418,17 @@ begin
   end;
 end;
 
+{ Windows' own quiet uninstall, which winget uses, runs /SILENT without
+  /SUPPRESSMSGBOXES. A SuppressibleMsgBox would still wait for a click there. }
+function UninstallMsgBox(const Text: String; const Typ: TMsgBoxType; const Buttons, QuietAnswer: Integer): Integer;
+begin
+  if UninstallSilent then begin
+    Log(Format('Quiet, so nobody was asked (answer %d): %s', [QuietAnswer, Text]));
+    Result := QuietAnswer;
+  end else
+    Result := MsgBox(Text, Typ, Buttons);
+end;
+
 function InitializeUninstall: Boolean;
 var
   SrcCtl, ErrFile, ErrMsg: String;
@@ -428,13 +439,13 @@ begin
   SrcCtl := FindInstalledCtl;
   if SrcCtl = '' then begin
     Log('Cannot locate netswitchctl.exe under {app}.');
-    SuppressibleMsgBox('Some of Net Switch''s files are missing, so it can''t be uninstalled yet. Run the Net Switch installer again, then uninstall it.', mbError, MB_OK, IDOK);
+    UninstallMsgBox('Some of Net Switch''s files are missing, so it can''t be uninstalled yet. Run the Net Switch installer again, then uninstall it.', mbError, MB_OK, IDOK);
     Exit;
   end;
   UninstallCtlPath := ExpandConstant('{tmp}\netswitchctl.exe');
   if not CopyFile(SrcCtl, UninstallCtlPath, False) then begin
     Log('Failed to copy netswitchctl.exe to {tmp}.');
-    SuppressibleMsgBox('Net Switch could not prepare the uninstaller helper. No files have been removed.', mbError, MB_OK, IDOK);
+    UninstallMsgBox('Net Switch could not prepare the uninstaller helper. No files have been removed.', mbError, MB_OK, IDOK);
     Exit;
   end;
   ExitCode := -1;
@@ -449,7 +460,7 @@ begin
     if ErrMsg <> '' then Log('Net Switch uninstall detail: ' + ErrMsg);
   end;
   if not Result then
-    SuppressibleMsgBox('Net Switch couldn''t be uninstalled completely, and its files are still there. Restart your PC, then uninstall it again.', mbError, MB_OK, IDOK);
+    UninstallMsgBox('Net Switch couldn''t be uninstalled completely, and its files are still there. Restart your PC, then uninstall it again.', mbError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -457,10 +468,9 @@ var
   ExitCode: Integer;
   ErrFile, ErrMsg: String;
 begin
-  { SuppressibleMsgBox takes its default answer during silent uninstall (/SILENT or /VERYSILENT). }
   if CurUninstallStep = usUninstall then begin
     DeleteMachineData := False;
-    if SuppressibleMsgBox('Undo the Windows settings Net Switch changed (connection priority, keeping Wi-Fi on with the cable)?',
+    if UninstallMsgBox('Undo the Windows settings Net Switch changed (connection priority, keeping Wi-Fi on with the cable)?',
       mbConfirmation, MB_YESNO or MB_DEFBUTTON1, IDYES) = IDYES then begin
       ExitCode := -1;
       ErrFile := ExpandConstant('{tmp}\restore-error.txt');
@@ -475,11 +485,11 @@ begin
         if ErrMsg <> '' then Log('Net Switch restore detail: ' + ErrMsg);
       end;
       if not DeleteMachineData then
-        SuppressibleMsgBox('Windows settings could not be fully restored. Your undo record is kept in ' +
+        UninstallMsgBox('Windows settings could not be fully restored. Your undo record is kept in ' +
           ExpandConstant('{commonappdata}\Net Switch') +
           '. Reinstall Net Switch to retry restoring them.', mbError, MB_OK, IDOK);
     end else begin
-      DeleteMachineData := SuppressibleMsgBox('Delete the Windows undo record anyway? The current Windows settings will stay in place, and Net Switch will no longer be able to undo them.',
+      DeleteMachineData := UninstallMsgBox('Delete the Windows undo record anyway? The current Windows settings will stay in place, and Net Switch will no longer be able to undo them.',
         mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
     end;
     RemoveManagedAppFiles;
@@ -492,7 +502,7 @@ begin
         SW_HIDE, ewWaitUntilTerminated, ExitCode);
       Log(Format('Net Switch machine data cleanup result: %d', [ExitCode]));
       if (ExitCode <> 0) and DirExists(ExpandConstant('{commonappdata}\Net Switch')) then
-        SuppressibleMsgBox('Some Net Switch machine data could not be deleted from ' + ExpandConstant('{commonappdata}\Net Switch') + '.', mbError, MB_OK, IDOK);
+        UninstallMsgBox('Some Net Switch machine data could not be deleted from ' + ExpandConstant('{commonappdata}\Net Switch') + '.', mbError, MB_OK, IDOK);
     end;
     { User settings and logs in AppData\Local\Net Switch are always retained. }
   end;

@@ -195,16 +195,12 @@ until it's approved, the installers are unsigned.
   unmodified and listed with its license in
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), such as the Wintun driver,
   which WireGuard LLC signs.
-- **Privacy:** no telemetry, and nothing about you or your apps is sent
-  anywhere. On its own, Net Switch only checks each line's internet with small
-  requests to Cloudflare (1.1.1.1), Google (8.8.8.8) or Quad9 (9.9.9.9) and
-  asks GitHub about new versions;
-  [SECURITY.md](SECURITY.md#what-it-sends-over-the-network) says exactly when
-  and what. Those services' own policies:
-  [Cloudflare](https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/),
-  [Google](https://developers.google.com/speed/public-dns/privacy),
-  [Quad9](https://quad9.net/privacy/policy/) and
-  [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+- **Privacy:** Net Switch has no telemetry of its own and sends nothing about
+  you or your apps to anyone. On its own, it only checks each line's internet
+  with small requests to Cloudflare (1.1.1.1), Google (8.8.8.8) or Quad9
+  (9.9.9.9) and asks GitHub about new versions. [PRIVACY.md](PRIVACY.md) is the
+  privacy policy: what it keeps on your PC, what it sends, what Microsoft's part
+  of the window sends, and how to delete everything.
 
 ## License
 

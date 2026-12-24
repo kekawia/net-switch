@@ -442,13 +442,14 @@ the folder the installer suggests.
 
 ## Where Net Switch keeps its files
 
-An installed copy uses three places:
+An installed copy uses four places:
 
 | Folder | What's in it |
 | --- | --- |
 | `C:\Program Files\Net Switch` | The installed versions, desktop launcher and protected update files |
-| `%LOCALAPPDATA%\Net Switch` | Your tray preferences (`tray-settings.json`) and settings retained from older installations |
+| `%LOCALAPPDATA%\Net Switch` | Your tray preferences (`tray-settings.json`), the window's own files (`WebView2`) and settings retained from older installations |
 | `%ProgramData%\Net Switch` | Routing settings, usage, Windows undo records, service logs (see [Problem reports](#problem-reports)) and update recovery records (administrators only) |
+| `%ProgramData%\Net Switch Engine Ownership` | The routing engine's lock and its notes about Net Switch's own network adapter (administrators only) |
 
 Settings from older versions, with a cable and a second connection, become two
 lines the first time a newer version starts, with every app keeping its line.
@@ -459,11 +460,11 @@ the backup is damaged too. A single setting with an impossible value goes back
 to its default on its own.
 
 Uninstalling removes the program folder and the entry that starts Net Switch
-with Windows. It removes `%ProgramData%\Net Switch` only once the Windows
-changes are undone, or if you tell it to drop the undo record; if undoing
-fails, the record stays so a reinstall can try again. The current routing
-settings are removed with that machine store. Your per-user files in
-`%LOCALAPPDATA%\Net Switch` stay. Delete that folder if you don't want them.
+with Windows. It removes the two folders in `%ProgramData%`, and your routing
+settings with them, only once the Windows changes are undone, or if you tell it
+to drop the undo record; if undoing fails, the record stays so a reinstall can
+try again. Versions up to 1.2.4 leave the engine's folder. Your per-user files
+in `%LOCALAPPDATA%\Net Switch` stay. Delete that folder if you don't want them.
 
 ## Updates
 

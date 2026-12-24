@@ -44,12 +44,22 @@ func ownershipDirectory(ctx context.Context, path string) (*winhandle.File, erro
 	return directory, err
 }
 
-func resolvedOwnershipDirectory() (string, error) {
+// OwnershipDirectory is the engine's own folder beside the data folder. It holds
+// the machine-wide lock and notes about Net Switch's own network adapters.
+func OwnershipDirectory() (string, error) {
 	root, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
 	if err != nil {
 		return "", err
 	}
-	return winplatform.ResolveMachineDirectory(filepath.Join(root, "Net Switch Engine Ownership"))
+	return filepath.Join(root, "Net Switch Engine Ownership"), nil
+}
+
+func resolvedOwnershipDirectory() (string, error) {
+	path, err := OwnershipDirectory()
+	if err != nil {
+		return "", err
+	}
+	return winplatform.ResolveMachineDirectory(path)
 }
 
 func withOwnershipPreparation(ctx context.Context, prepare func() error) (err error) {

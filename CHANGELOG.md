@@ -4,6 +4,18 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
+## [Unreleased]
+
+- **Removing Net Switch quietly no longer waits for a click.** winget and some
+  tools that manage PCs uninstall programs with a quiet command that Windows
+  keeps. The uninstaller still asked there whether to undo the Windows settings
+  Net Switch changed, and waited for an answer. It now undoes them without
+  asking.
+- **Uninstalling removes one more folder.** `Net Switch Engine Ownership` stayed
+  behind in `C:\ProgramData`. It held nothing about you.
+- **There's a [privacy page](PRIVACY.md).** It says what Net Switch keeps on your
+  PC, what it sends, and how to delete everything.
+
 ## [1.2.4] - 2026-12-24
 
 To update, use **Update now** in Net Switch, or download the installer below
