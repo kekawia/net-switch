@@ -48,6 +48,7 @@ func PrepareDirectory(path string) error {
 	}
 	return CheckDirectory(path)
 }
+func uninstalling() (done func()) { return func() {} }
 func CheckDirectory(path string) error {
 	if !filepath.IsAbs(path) {
 		return errors.New("service store needs an absolute path")

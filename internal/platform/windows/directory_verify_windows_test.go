@@ -1,14 +1,70 @@
 package winplatform
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/kekawia/net-switch/internal/wintrust"
 	"golang.org/x/sys/windows"
 )
+
+// The services stop using their data once anybody may swap a folder above it.
+// Removing Net Switch still has to work then, on its own data only.
+func TestUninstallingReadsAStoreBelowAnOpenFolder(t *testing.T) {
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
+		t.Skip("native store protection is hosted-only")
+	}
+	open := filepath.Join(os.Getenv("ProgramData"), fmt.Sprintf("NetSwitch-open-%d", time.Now().UnixNano()))
+	t.Cleanup(func() {
+		if err := os.RemoveAll(open); err != nil {
+			t.Error(err)
+		}
+	})
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;BU)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, _ := windows.UTF16PtrFromString(open)
+	if err := windows.CreateDirectory(name, &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}); err != nil {
+		t.Fatal(err)
+	}
+	store, stranger := filepath.Join(open, "store"), filepath.Join(open, "stranger")
+	if err := ProtectDirectory(store); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(stranger, 0700); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(when string) {
+		t.Helper()
+		var refusal *wintrust.Refusal
+		if err := VerifyDirectory(store); !errors.As(err, &refusal) || refusal.Path != open {
+			t.Fatalf("%s: the open folder above gave %v", when, err)
+		}
+		if _, err := PrepareMachineDirectory(store); !errors.As(err, &refusal) || refusal.Path != open {
+			t.Fatalf("%s: the engine's folder below an open one gave %v", when, err)
+		}
+	}
+	refused("installed")
+	done := Uninstalling()
+	defer done()
+	if err := VerifyDirectory(store); err != nil {
+		t.Fatal(err)
+	}
+	if resolved, err := PrepareMachineDirectory(store); err != nil || resolved != store {
+		t.Fatalf("got %s: %v", resolved, err)
+	}
+	if err := VerifyDirectory(stranger); err == nil {
+		t.Fatal("uninstalling trusted a folder that isn't ours")
+	}
+	done()
+	refused("afterwards")
+}
 
 func TestVerifyMachineStoreWithLiveEngineDirectory(t *testing.T) {
 	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {

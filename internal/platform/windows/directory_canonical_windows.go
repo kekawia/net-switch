@@ -6,10 +6,32 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/kekawia/net-switch/internal/wintrust"
 	"golang.org/x/sys/windows"
 )
+
+// uninstalling is set while Net Switch is being removed. The services need the
+// folders above their store to be safe. Removing them doesn't, and refusing
+// would leave no way to uninstall after somebody opened up the whole drive.
+var uninstalling atomic.Bool
+
+// Uninstalling stops judging the folders above a machine store until done is
+// called. The store itself still has to prove that it is ours.
+func Uninstalling() (done func()) {
+	uninstalling.Store(true)
+	return func() { uninstalling.Store(false) }
+}
+
+// checkAncestor refuses a folder above a machine store that people without
+// administrator rights could swap.
+func checkAncestor(folder string) error {
+	if uninstalling.Load() {
+		return nil
+	}
+	return wintrust.Path(folder, true)
+}
 
 func validateMachineLeaf(path, base string) error {
 	if filepath.Dir(path) == path || base == "" || base == "." || base == ".." || strings.ContainsAny(base, `*?\/:`) {
@@ -48,7 +70,7 @@ func pinMachineParent(path string, checkTrust bool) (string, func(), error) {
 	for i := len(ancestors) - 1; i >= 0; i-- {
 		parent := ancestors[i]
 		if checkTrust {
-			if err := wintrust.Path(parent, true); err != nil {
+			if err := checkAncestor(parent); err != nil {
 				release()
 				return "", nil, err
 			}

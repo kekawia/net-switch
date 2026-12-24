@@ -5,9 +5,9 @@
 param(
   [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64',
   [ValidateSet('installer', 'compare', 'scoreboard')] [string] $Qualification = 'installer',
-  # Pull requests run the installer cases as three jobs side by side: the five
-  # migration cases, the ten signed-update outcomes, and the seven updater
-  # deaths. Every other run takes all of them in one job.
+  # Pull requests run the installer cases as three jobs side by side: the six
+  # migration, fresh-install and folder cases, the ten signed-update outcomes,
+  # and the seven updater deaths. Every other run takes all of them in one job.
   [ValidateSet('all', 'migration', 'signed-updates', 'updater-deaths')] [string] $Cases = 'all'
 )
 
@@ -238,6 +238,40 @@ function Invoke-SilentUninstaller([string] $LogName) {
     throw "The uninstaller left $appDir behind, holding: $(if ($left.Count) { $left -join '; ' } else { 'nothing' })"
   }
   return $logPath
+}
+
+# Sets one folder's own rights and leaves what is in it alone: icacls and
+# Set-Acl would go through every file on C:\.
+Add-Type -Namespace NetSwitchSuite -Name Rights -MemberDefinition @'
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl, int revision, out IntPtr descriptor, IntPtr size);
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern bool SetFileSecurity(string path, int what, IntPtr descriptor);
+public static void Set(string path, string dacl) {
+  IntPtr descriptor;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptor(dacl, 1, out descriptor, IntPtr.Zero) || !SetFileSecurity(path, 4, descriptor))
+    throw new System.ComponentModel.Win32Exception();
+}
+'@
+
+# V: as Windows 10 and 11 make a second drive, where everybody may change
+# things. Windows Server, which most of these jobs run on, makes it tighter.
+function New-SecondDrive {
+  $disk = Join-Path $tempRoot 'second-drive.vhdx'
+  $steps = Join-Path $tempRoot 'second-drive.txt'
+  [IO.File]::WriteAllLines($steps, @("create vdisk file=`"$disk`" maximum=900 type=expandable", "select vdisk file=`"$disk`"",
+    'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V'))
+  & diskpart.exe /s $steps | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw "diskpart could not make a second drive (exit $LASTEXITCODE)" }
+  [NetSwitchSuite.Rights]::Set('V:\', 'D:(A;OICI;0x1301bf;;;AU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)')
+}
+function Remove-SecondDrive {
+  $disk = Join-Path $tempRoot 'second-drive.vhdx'
+  if (-not (Test-Path -LiteralPath $disk)) { return }
+  $steps = Join-Path $tempRoot 'second-drive.txt'
+  [IO.File]::WriteAllLines($steps, @("select vdisk file=`"$disk`"", 'detach vdisk'))
+  & diskpart.exe /s $steps | Out-Null
+  Remove-Item -LiteralPath $disk -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host "=== Warming up Windows PowerShell 5.1 before timed migration checks ==="
@@ -855,10 +889,18 @@ setInterval(() => {}, 60000);
   $passedCases += 1
   Write-Host 'CASE 5 PASS'
 
-  if ($passedCases -ne 5) {
-    throw "Expected 5 passed installer cases, got $passedCases"
+  # =========================================================================
+  # CASE 6: A second drive, an open folder on it, and an opened-up C: drive
+  # =========================================================================
+  Write-Host "=== CASE 6: folders and drives Net Switch does and doesn't install in ==="
+  . (Join-Path $PSScriptRoot 'test-installer-folders.ps1')
+  $passedCases += 1
+  Write-Host 'CASE 6 PASS'
+
+  if ($passedCases -ne 6) {
+    throw "Expected 6 passed installer cases, got $passedCases"
   }
-  Write-Host "INSTALLER SUITE SUMMARY ($Arch): $passedCases/5 cases passed"
+  Write-Host "INSTALLER SUITE SUMMARY ($Arch): $passedCases/6 cases passed"
   if ($Cases -eq 'all') {
     . (Join-Path $PSScriptRoot 'test-signed-updates.ps1')
   }

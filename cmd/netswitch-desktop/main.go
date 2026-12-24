@@ -18,6 +18,7 @@ import (
 func main() {
 	if delegated, code, err := lifecycle.MaybeDelegateVersionedDesktop(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		lifecycle.ShowCannotOpen(os.Args[1:], err)
 		os.Exit(1)
 	} else if delegated {
 		os.Exit(code)

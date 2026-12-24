@@ -949,13 +949,16 @@ func copyStageTree(stageDir, appDir, versionDir string) error {
 	// Rollback normally returns to an immutable folder which the old desktop
 	// still has mapped. Reuse it only after checking every file against the
 	// kept installer's exact manifest; never delete a live matching version.
-	if wintrust.Path(versionDir, false) == nil && VerifyStageChecksums(versionDir) == nil {
-		current, currentErr := readNoFollowRegularFile(filepath.Join(versionDir, "STAGE-SHA256SUMS.txt"), 4<<20)
-		staged, stagedErr := readNoFollowRegularFile(filepath.Join(stageDir, "STAGE-SHA256SUMS.txt"), 4<<20)
-		if currentErr == nil && stagedErr == nil && bytes.Equal(current, staged) {
-			return nil
-		}
+	current, currentErr := readNoFollowRegularFile(filepath.Join(versionDir, "STAGE-SHA256SUMS.txt"), 4<<20)
+	staged, err := readNoFollowRegularFile(filepath.Join(stageDir, "STAGE-SHA256SUMS.txt"), 4<<20)
+	if err != nil {
+		return err
 	}
+	same := currentErr == nil && bytes.Equal(current, staged)
+	if same && wintrust.Path(versionDir, false) == nil && VerifyStageChecksums(versionDir) == nil {
+		return nil
+	}
+	inUse := false
 	if marker, exists, err := readNoFollowMarker(filepath.Join(appDir, "current")); err != nil {
 		return err
 	} else if exists {
@@ -963,18 +966,27 @@ func copyStageTree(stageDir, appDir, versionDir string) error {
 		if err != nil {
 			return err
 		}
-		if strings.EqualFold(filepath.Join(appDir, sub), versionDir) {
-			return errors.New("the running version differs from this installer; install a newer version to repair it")
+		inUse = strings.EqualFold(filepath.Join(appDir, sub), versionDir)
+	}
+	if inUse {
+		if !same {
+			return errors.New("This installer can't repair the Net Switch that's installed. Uninstall it first, then install this one.")
 		}
-	}
-	if err := os.MkdirAll(appDir, 0755); err != nil {
-		return err
-	}
-	if err := removeInactiveVersion(appDir, versionDir); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := os.MkdirAll(versionDir, 0755); err != nil {
-		return err
+		// Somebody changed the permissions or lost a file. Lock what is there
+		// before comparing it, then put back only what differs.
+		if err := wintrust.HardenInstallation(appDir, versionDir); err != nil {
+			return err
+		}
+	} else {
+		if err := wintrust.MakeFolder(appDir); err != nil {
+			return err
+		}
+		if err := removeInactiveVersion(appDir, versionDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.MkdirAll(versionDir, 0755); err != nil {
+			return err
+		}
 	}
 	var copyWalk func(string, string) error
 	copyWalk = func(srcDir, dstDir string) error {
@@ -997,6 +1009,15 @@ func copyStageTree(stageDir, appDir, versionDir string) error {
 					return err
 				}
 				continue
+			}
+			if inUse {
+				want, err := hashNoFollowRegularFile(sChild)
+				if err != nil {
+					return err
+				}
+				if have, err := hashNoFollowRegularFile(dChild); err == nil && have == want {
+					continue
+				}
 			}
 			if err := copyNoFollowFile(sChild, dChild); err != nil {
 				return err
@@ -1415,6 +1436,12 @@ func publishRootDesktopFiles(appDir, version, versionDir string) error {
 		_ = os.Remove(tempMarker)
 		return err
 	}
+	// The launcher passes a start on and ends. One that is still there tells
+	// somebody why Net Switch can't open, perhaps to run this very installer,
+	// and its file can't be replaced until it is gone.
+	if err := stopDesktops(appDir, isLauncher); err != nil {
+		return err
+	}
 	if err := copyNoFollowFile(filepath.Join(versionDir, "netswitch-desktop.exe"), filepath.Join(appDir, "netswitch-desktop.exe")); err != nil {
 		return err
 	}
@@ -1489,7 +1516,10 @@ func Migrate(ctx context.Context, opts MigrateOptions) error {
 		}
 	}
 
-	// Phase 1: Checked (architecture, desktop owner, and profile ambiguity).
+	// Phase 1: Checked (folder, architecture, desktop owner, and profile ambiguity).
+	if err := checkInstallFolder(appDir, dataDir); err != nil {
+		return err
+	}
 	profRes, err := MigrateProfiles(appDir, opts.Owner, "", "")
 	if err != nil {
 		return err
@@ -2120,6 +2150,9 @@ func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) error {
 	if mode != "tun" {
 		return errors.New("native service qualification requires tun mode")
 	}
+	if err := checkInstallFolder(appDir, dataDir); err != nil {
+		return err
+	}
 	versionDir := filepath.Join(appDir, "app-"+version)
 
 	var prevSub string
@@ -2184,6 +2217,13 @@ func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) error {
 	}
 
 	if opts.InstallerSource != "" {
+		if opts.UpdateOperation == "" && ensureUpdateStore(appDir) != nil {
+			// Its permissions were changed. It only holds copies of installers,
+			// so start a new one instead of trusting what is in there.
+			if err := removeNoFollowTree(updateRoot(appDir)); err != nil {
+				return fmt.Errorf("replace the update folder: %w", err)
+			}
+		}
 		if err := keepUpdateInstaller(appDir, version, opts.InstallerSource, architecture); err != nil {
 			return fmt.Errorf("keep recovery installer before install: %w", err)
 		}
@@ -2411,6 +2451,10 @@ func pruneSupersededVersionDirs(appDir, keepCurrent, keepPrev string) {
 // whose full verified executable path sits inside rootDir (either
 // {rootDir}\netswitch-desktop.exe or {rootDir}\app-*\netswitch-desktop.exe).
 func StopInstalledDesktopProcesses(rootDir string) error {
+	return stopDesktops(rootDir, matchesInstalledDesktopExe)
+}
+
+func stopDesktops(rootDir string, matches func(exePath, absRoot string) bool) error {
 	if rootDir == "" {
 		return nil
 	}
@@ -2421,7 +2465,7 @@ func StopInstalledDesktopProcesses(rootDir string) error {
 	absRoot = filepath.Clean(absRoot)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		remaining, err := stopDesktopUnderRootOnce(absRoot)
+		remaining, err := stopDesktopsOnce(absRoot, matches)
 		if err != nil {
 			return err
 		}
@@ -2435,7 +2479,7 @@ func StopInstalledDesktopProcesses(rootDir string) error {
 	}
 }
 
-func stopDesktopUnderRootOnce(absRoot string) ([]string, error) {
+func stopDesktopsOnce(absRoot string, matches func(exePath, absRoot string) bool) ([]string, error) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return nil, err
@@ -2461,7 +2505,7 @@ func stopDesktopUnderRootOnce(absRoot string) ([]string, error) {
 				}
 				defer windows.CloseHandle(query)
 				exePath := queryHandleImagePath(query)
-				if !matchesInstalledDesktopExe(exePath, absRoot) {
+				if !matches(exePath, absRoot) {
 					return
 				}
 				term, tErr := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pid)
@@ -2488,6 +2532,10 @@ func stopDesktopUnderRootOnce(absRoot string) ([]string, error) {
 		}
 	}
 	return remaining, nil
+}
+
+func isLauncher(exePath, absRoot string) bool {
+	return strings.EqualFold(exePath, filepath.Join(absRoot, "netswitch-desktop.exe"))
 }
 
 func matchesInstalledDesktopExe(exePath, absRoot string) bool {
