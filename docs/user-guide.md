@@ -433,6 +433,9 @@ icacls C:\ProgramData /remove:g "$env:USERNAME"
 icacls C:\ProgramData /setowner "*S-1-5-18"
 ```
 
+Net Switch keeps its settings in there. If other programs could change those
+too, Net Switch starts with new ones.
+
 **If the message names another folder or drive** and Net Switch is installed
 there, it was opened up afterwards. Uninstall Net Switch, then install it in
 the folder the installer suggests.
@@ -515,8 +518,9 @@ window's **Settings**.
   [When the C: drive was opened up](#when-the-c-drive-was-opened-up).
 - **Nothing opens when I start Net Switch.** Its background service may still
   be starting; the window opens by itself once it answers. If nothing opens
-  within a minute, run the Net Switch installer again: it repairs Net Switch
-  and keeps your settings. If that doesn't help, make a
+  within a minute, run the Net Switch installer again to repair it. Your
+  settings stay, unless other programs could change them too: then Net Switch
+  starts with new ones. If that doesn't help, make a
   [problem report](#problem-reports) from a PowerShell window opened as
   administrator.
 - **The internet stopped working and Net Switch won't open.** Open PowerShell

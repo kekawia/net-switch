@@ -58,6 +58,8 @@ function Assert-Repaired([string] $LogName, [string] $After) {
   # The launcher checks every file before it answers.
   $answer = (& (Join-Path $appDir 'netswitch-desktop.exe') --version | Out-String).Trim()
   if ($answer -ne 'netswitch-desktop v1.0.0') { throw "Case 6: the launcher still refuses after ${After}: '$answer'" }
+  $open = @(& icacls.exe $appDir /T /C /Q | Select-String -Pattern 'BUILTIN\\Users:\S*\((F|M|W)\)')
+  if ($open) { throw "Case 6: everybody can still change files after ${After}: $($open -join '; ')" }
 }
 Invoke-SilentInstaller -ExePath $setup100 -LogName 'case6-usual-folder.log' | Out-Null
 Assert-Installed 'from the usual folder'
@@ -65,7 +67,7 @@ Assert-Installed 'from the usual folder'
 & icacls.exe $appDir /grant '*S-1-5-32-545:(OI)(CI)F' /T /Q | Out-Null
 Remove-Item -LiteralPath $engine -Force
 foreach ($file in 'LICENSE', 'netswitch.exe.0123456789abcdef.tmp') { [IO.File]::WriteAllText((Join-Path $version $file), 'damaged, or left by an interrupted repair') }
-foreach ($file in 'current', 'netswitch-desktop.exe', 'app-1.0.0\LICENSE') { (Get-Item -LiteralPath (Join-Path $appDir $file)).IsReadOnly = $true }
+foreach ($file in 'current', 'netswitch-desktop.exe', 'app-1.0.0\LICENSE', 'unins000.exe', 'unins000.dat') { (Get-Item -LiteralPath (Join-Path $appDir $file)).IsReadOnly = $true }
 $message = Open-Blocked 'its own folder was changed'
 Assert-Repaired 'case6-repair-files.log' 'its files and their rights were changed'
 if (-not $message.HasExited) { throw 'Case 6: the message outlived the repair' }

@@ -213,7 +213,7 @@ func HardenInstallation(appDir, versionDir string) error {
 }
 
 // HardenRootFiles hardens the stable top-level launcher, current version
-// marker, and shortcut icon in appDir after commit or install.
+// marker, uninstaller, and shortcut icon in appDir after commit or install.
 func HardenRootFiles(appDir string) error {
 	if !filepath.IsAbs(appDir) {
 		return fmt.Errorf("installation needs absolute paths")
@@ -231,6 +231,21 @@ func HardenRootFiles(appDir string) error {
 	}
 	if _, err := hardenSingle(filepath.Join(appDir, "netswitch-desktop.exe"), false, execFileSDDL); err != nil {
 		return err
+	}
+	// The uninstaller obeys its list as an administrator, and Setup writes to
+	// both after this, which it can't when somebody ticked Read-only on them.
+	for _, name := range []string{"unins000.exe", "unins000.dat", "unins000.msg"} {
+		path := filepath.Join(appDir, name)
+		_, err := hardenSingle(path, false, execFileSDDL)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = os.Chmod(path, 0600)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	assetsDir := filepath.Join(appDir, "assets")
 	if _, err := hardenSingle(assetsDir, true, dirSDDL); err != nil {

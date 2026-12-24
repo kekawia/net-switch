@@ -283,16 +283,17 @@ func Activate(ctx context.Context) error { return Start(ctx, Control) }
 // ClearRestartDelay has nothing to do on Windows: the service manager resets
 // the failure count itself after the 600-second reset period set at install.
 func ClearRestartDelay(context.Context, string) (int, error) { return 0, nil }
+
+// Stop returns once the service has stopped. One that is just starting doesn't
+// accept a stop yet: a desktop may have activated Control while the update
+// startup guard exits, and Windows keeps restarting a Control that can't run.
+// So wait for its state instead of reporting that ordinary moment as a failure.
 func Stop(ctx context.Context, name string) error {
 	s, err := open(name, windows.SERVICE_STOP|windows.SERVICE_QUERY_STATUS)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	_, err = s.Control(svc.Stop)
-	if err != nil && err != windows.ERROR_SERVICE_NOT_ACTIVE {
-		return err
-	}
 	for {
 		state, err := s.Query()
 		if err != nil {
@@ -301,9 +302,25 @@ func Stop(ctx context.Context, name string) error {
 		if state.State == svc.Stopped {
 			return nil
 		}
+		if state.State == svc.Running {
+			if _, err := s.Control(svc.Stop); err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) && !errors.Is(err, windows.ERROR_SERVICE_CANNOT_ACCEPT_CTRL) {
+				// A new StartPending instance does not yet accept controls.
+				// Only tolerate that race after observing the transition.
+				if !errors.Is(err, windows.ERROR_INVALID_SERVICE_CONTROL) {
+					return err
+				}
+				current, queryErr := s.Query()
+				if queryErr != nil {
+					return queryErr
+				}
+				if current.State == svc.Running {
+					return err
+				}
+			}
+		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("%s did not stop: %w", name, ctx.Err())
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
@@ -420,7 +437,7 @@ func InstallOrReplace(ctx context.Context, c Config) error {
 	}
 }
 func Uninstall(ctx context.Context) error {
-	if err := Stop(ctx, Control); err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) && !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+	if err := Stop(ctx, Control); err != nil && !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return err
 	}
 	// Control's clean stop asks Engine to exit through IPC; if Control was not
