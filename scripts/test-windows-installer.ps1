@@ -60,6 +60,7 @@ New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
 
 $appDir = Join-Path $env:ProgramFiles 'Net Switch'
 $machineData = Join-Path $env:ProgramData 'Net Switch'
+$engineData = Join-Path $env:ProgramData 'Net Switch Engine Ownership'
 $userData = Join-Path $env:LOCALAPPDATA 'Net Switch'
 $runKeyPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $policyRegPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WcmSvc\GroupPolicy'
@@ -771,13 +772,16 @@ setInterval(() => {}, 60000);
   } | Out-Null
   Assert-RoutedEcho 'Case 3 (1.0.1 post-upgrade)'
 
+  # The engine makes a folder of its own when routing starts.
+  if (-not (Test-Path -LiteralPath $engineData)) { throw "Case 3: routing is on without $engineData" }
+
   $uninsLog3 = Invoke-SilentUninstaller -LogName 'case3-uninstall-1.0.1.log'
   $uninsText3 = Get-Content -LiteralPath $uninsLog3 -Raw
   if ($uninsText3 -notmatch 'Net Switch Windows restore result: 0') {
     throw "Case 3: uninstall log did not record successful native restore-windows:`n$uninsText3"
   }
-  if (Test-Path -LiteralPath $machineData) {
-    throw "Case 3: $machineData was not cleaned up after successful restore-windows"
+  foreach ($left in $machineData, $engineData, 'HKLM:\SOFTWARE\NetSwitch.ControlDirectoryCertificates.v1') {
+    if (Test-Path -LiteralPath $left) { throw "Case 3: $left was not cleaned up after successful restore-windows" }
   }
 
   $restoredProp = if (Test-Path -LiteralPath $policyRegPath) {

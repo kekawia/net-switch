@@ -10,7 +10,7 @@ function Assert-Gone([string] $When) {
     if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "Case 6: $name survived uninstalling $When" }
   }
   # The uninstaller's process ends a moment before the last of its clean-up.
-  foreach ($folder in $machineData, "$machineData Engine Ownership") {
+  foreach ($folder in $machineData, $engineData) {
     Wait-Until "$folder goes when uninstalling $When" 20 { -not (Test-Path -LiteralPath $folder) } | Out-Null
   }
 }
