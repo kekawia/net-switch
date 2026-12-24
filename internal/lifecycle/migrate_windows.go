@@ -2217,6 +2217,13 @@ func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) error {
 	}
 
 	if opts.InstallerSource != "" {
+		if opts.UpdateOperation == "" && ensureUpdateStore(appDir) != nil {
+			// Its permissions were changed. It only holds copies of installers,
+			// so start a new one instead of trusting what is in there.
+			if err := removeNoFollowTree(updateRoot(appDir)); err != nil {
+				return fmt.Errorf("replace the update folder: %w", err)
+			}
+		}
 		if err := keepUpdateInstaller(appDir, version, opts.InstallerSource, architecture); err != nil {
 			return fmt.Errorf("keep recovery installer before install: %w", err)
 		}
