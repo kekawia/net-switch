@@ -30,6 +30,22 @@ function Open-Blocked([string] $Why) {
   return $launcher
 }
 
+# The command Windows keeps for removing Net Switch quietly. winget runs it too,
+# and nobody is there to answer a question.
+function Invoke-QuietUninstall {
+  $command = (Get-ItemProperty -LiteralPath 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{3ECce0AD-AE44-4768-8219-2C15C098976C}_is1').QuietUninstallString
+  if ($command -notmatch '^"(?<exe>[^"]+)" (?<arguments>.+)$') { throw "Case 6: Windows has another quiet uninstall now: $command" }
+  $uninstall = Start-Process -FilePath $Matches.exe -ArgumentList $Matches.arguments -PassThru
+  $null = $uninstall.Handle # or its exit code is lost
+  if (-not $uninstall.WaitForExit(90000)) {
+    Get-Process | Where-Object MainWindowTitle | ForEach-Object { Write-Host "  still open: $($_.ProcessName): $($_.MainWindowTitle)" }
+    Stop-Process -Id $uninstall.Id -Force
+    throw 'Case 6: the quiet uninstall waits for an answer'
+  }
+  if ($uninstall.ExitCode -ne 0) { throw "Case 6: the quiet uninstall ended with $($uninstall.ExitCode)" }
+  Wait-Until "$appDir goes with it" 25 { -not (Test-Path -LiteralPath $appDir) } | Out-Null
+}
+
 Reset-CleanSlate
 New-SecondDrive
 try {
@@ -37,7 +53,7 @@ try {
     $appDir = 'V:\Net Switch'
     Invoke-SilentInstaller -ExePath $setup100 -LogName 'case6-second-drive.log' -ExtraArgs "`"/DIR=$appDir`"" | Out-Null
     Assert-Installed 'from the second drive'
-    Invoke-SilentUninstaller -LogName 'case6-second-drive-uninstall.log' | Out-Null
+    Invoke-QuietUninstall
     Assert-Gone 'from the second drive'
   }
 
