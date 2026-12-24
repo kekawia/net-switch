@@ -240,6 +240,40 @@ function Invoke-SilentUninstaller([string] $LogName) {
   return $logPath
 }
 
+# Sets one folder's own rights and leaves what is in it alone: icacls and
+# Set-Acl would go through every file on C:\.
+Add-Type -Namespace NetSwitchSuite -Name Rights -MemberDefinition @'
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl, int revision, out IntPtr descriptor, IntPtr size);
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern bool SetFileSecurity(string path, int what, IntPtr descriptor);
+public static void Set(string path, string dacl) {
+  IntPtr descriptor;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptor(dacl, 1, out descriptor, IntPtr.Zero) || !SetFileSecurity(path, 4, descriptor))
+    throw new System.ComponentModel.Win32Exception();
+}
+'@
+
+# V: as Windows 10 and 11 make a second drive, where everybody may change
+# things. Windows Server, which most of these jobs run on, makes it tighter.
+function New-SecondDrive {
+  $disk = Join-Path $tempRoot 'second-drive.vhdx'
+  $steps = Join-Path $tempRoot 'second-drive.txt'
+  [IO.File]::WriteAllLines($steps, @("create vdisk file=`"$disk`" maximum=900 type=expandable", "select vdisk file=`"$disk`"",
+    'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V'))
+  & diskpart.exe /s $steps | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw "diskpart could not make a second drive (exit $LASTEXITCODE)" }
+  [NetSwitchSuite.Rights]::Set('V:\', 'D:(A;OICI;0x1301bf;;;AU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)')
+}
+function Remove-SecondDrive {
+  $disk = Join-Path $tempRoot 'second-drive.vhdx'
+  if (-not (Test-Path -LiteralPath $disk)) { return }
+  $steps = Join-Path $tempRoot 'second-drive.txt'
+  [IO.File]::WriteAllLines($steps, @("select vdisk file=`"$disk`"", 'detach vdisk'))
+  & diskpart.exe /s $steps | Out-Null
+  Remove-Item -LiteralPath $disk -Force -ErrorAction SilentlyContinue
+}
+
 Write-Host "=== Warming up Windows PowerShell 5.1 before timed migration checks ==="
 & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()' | Write-Host
 

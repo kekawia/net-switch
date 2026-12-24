@@ -1415,6 +1415,12 @@ func publishRootDesktopFiles(appDir, version, versionDir string) error {
 		_ = os.Remove(tempMarker)
 		return err
 	}
+	// The launcher passes a start on and ends. One that is still there tells
+	// somebody why Net Switch can't open, perhaps to run this very installer,
+	// and its file can't be replaced until it is gone.
+	if err := stopDesktops(appDir, isLauncher); err != nil {
+		return err
+	}
 	if err := copyNoFollowFile(filepath.Join(versionDir, "netswitch-desktop.exe"), filepath.Join(appDir, "netswitch-desktop.exe")); err != nil {
 		return err
 	}
@@ -2417,6 +2423,10 @@ func pruneSupersededVersionDirs(appDir, keepCurrent, keepPrev string) {
 // whose full verified executable path sits inside rootDir (either
 // {rootDir}\netswitch-desktop.exe or {rootDir}\app-*\netswitch-desktop.exe).
 func StopInstalledDesktopProcesses(rootDir string) error {
+	return stopDesktops(rootDir, matchesInstalledDesktopExe)
+}
+
+func stopDesktops(rootDir string, matches func(exePath, absRoot string) bool) error {
 	if rootDir == "" {
 		return nil
 	}
@@ -2427,7 +2437,7 @@ func StopInstalledDesktopProcesses(rootDir string) error {
 	absRoot = filepath.Clean(absRoot)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		remaining, err := stopDesktopUnderRootOnce(absRoot)
+		remaining, err := stopDesktopsOnce(absRoot, matches)
 		if err != nil {
 			return err
 		}
@@ -2441,7 +2451,7 @@ func StopInstalledDesktopProcesses(rootDir string) error {
 	}
 }
 
-func stopDesktopUnderRootOnce(absRoot string) ([]string, error) {
+func stopDesktopsOnce(absRoot string, matches func(exePath, absRoot string) bool) ([]string, error) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return nil, err
@@ -2467,7 +2477,7 @@ func stopDesktopUnderRootOnce(absRoot string) ([]string, error) {
 				}
 				defer windows.CloseHandle(query)
 				exePath := queryHandleImagePath(query)
-				if !matchesInstalledDesktopExe(exePath, absRoot) {
+				if !matches(exePath, absRoot) {
 					return
 				}
 				term, tErr := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pid)
@@ -2494,6 +2504,10 @@ func stopDesktopUnderRootOnce(absRoot string) ([]string, error) {
 		}
 	}
 	return remaining, nil
+}
+
+func isLauncher(exePath, absRoot string) bool {
+	return strings.EqualFold(exePath, filepath.Join(absRoot, "netswitch-desktop.exe"))
 }
 
 func matchesInstalledDesktopExe(exePath, absRoot string) bool {

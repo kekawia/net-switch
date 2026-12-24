@@ -104,7 +104,7 @@ function Set-UpdateSourceMode([string] $Mode) {
 
 function Start-SignedBase([bool] $RoutingOn) {
   Reset-CleanSlate
-  Invoke-SilentInstaller -ExePath $signedSetup -LogName "signed-$signedPassed-base.log" -ExtraArgs @("/OWNER=$ownerSid") | Out-Null
+  Invoke-SilentInstaller -ExePath $signedSetup -LogName "signed-$signedPassed-base.log" -ExtraArgs @("/OWNER=$ownerSid", "`"/DIR=$appDir`"") | Out-Null
   Stop-Service -Name 'NetSwitch'
   Wait-Until 'base Control stops before fixture writes' 20 { (Get-Service NetSwitch).Status -eq 'Stopped' } | Out-Null
   Assert-NoStopOverrun 'before the fixture writes'
@@ -203,7 +203,11 @@ try {
     if ((Read-SignedStatus).controlPID -ne $before.controlPID) { throw 'Installer tampering stopped Control.' }
     $signedPassed++; Write-Host 'SIGNED UPDATE PASS: reject tampered installer before service changes'
 
+    # With routing off, Net Switch is on a second drive.
+    $usualAppDir = $appDir
+    New-SecondDrive
     foreach ($routingOn in @($false,$true)) {
+      $appDir = if ($routingOn) { $usualAppDir } else { 'V:\Net Switch' }
       foreach ($rollback in @($false,$true)) {
         $before = Start-SignedBase $routingOn
         if ($rollback) { Write-UpdateFixtureFile 'fault-update-health' 'fail' }
@@ -212,7 +216,7 @@ try {
         $null = Wait-UpdateTerminal $phase
         $expectedVersion = if ($rollback) { $signedBase } else { $signedTarget }
         Assert-SignedResult $expectedVersion $routingOn $before.desktopPID
-        $signedPassed++; Write-Host "SIGNED UPDATE PASS: $phase routing=$routingOn with settings and desktop restart"
+        $signedPassed++; Write-Host "SIGNED UPDATE PASS: $phase routing=$routingOn in $appDir with settings and desktop restart"
       }
     }
 
@@ -255,4 +259,5 @@ try {
   Write-Host "SIGNED UPDATE SUMMARY ($Arch): $signedPassed/$signedExpected cases passed"
 } finally {
   if (-not $sourceProcess.HasExited) { $sourceProcess.Kill(); $sourceProcess.WaitForExit(10000)|Out-Null }
+  Remove-SecondDrive
 }

@@ -1,21 +1,6 @@
 # Dot-sourced by test-windows-installer.ps1 as its case 6: which folders and
 # drives Net Switch installs in, what it says about the others, and that it can
-# always be removed. Windows Server gives a new drive tighter rights than
-# Windows 10 and 11 do, so the case sets those rights itself.
-
-Add-Type -Namespace NetSwitchSuite -Name Rights -MemberDefinition @'
-[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl, int revision, out IntPtr descriptor, IntPtr size);
-[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-static extern bool SetFileSecurity(string path, int what, IntPtr descriptor);
-// One folder's own rights, leaving what is in it alone: icacls and Set-Acl
-// would go through every file on C:\.
-public static void Set(string path, string dacl) {
-  IntPtr descriptor;
-  if (!ConvertStringSecurityDescriptorToSecurityDescriptor(dacl, 1, out descriptor, IntPtr.Zero) || !SetFileSecurity(path, 4, descriptor))
-    throw new System.ComponentModel.Win32Exception();
-}
-'@
+# always be removed.
 
 function Assert-Installed([string] $When) {
   Wait-Until "Control runs $When" 30 { (Get-Service -Name 'NetSwitch' -ErrorAction SilentlyContinue).Status -eq 'Running' } | Out-Null
@@ -33,15 +18,21 @@ function Assert-Refused([string] $Exe, [string] $LogName, [string[]] $ExtraArgs,
     throw "Case 6: $LogName doesn't say '$Says':`n$((Get-Content -LiteralPath $run.LogPath -Tail 30) -join "`n")"
   }
 }
+# Opens Net Switch while it can't run. The launcher then stays, with a message
+# that waits for an answer nobody gives here.
+function Open-Blocked([string] $Why) {
+  $launcher = Start-Process -FilePath (Join-Path $appDir 'netswitch-desktop.exe') -PassThru
+  Wait-Until "a message says $Why" 20 {
+    $launcher.Refresh()
+    if ($launcher.HasExited) { throw "the launcher ended with $($launcher.ExitCode)" }
+    $launcher.MainWindowTitle -eq 'Net Switch'
+  } | Out-Null
+  return $launcher
+}
 
-$disk = Join-Path $tempRoot 'second-drive.vhdx'
-$steps = Join-Path $tempRoot 'second-drive.txt'
-[IO.File]::WriteAllLines($steps, @("create vdisk file=`"$disk`" maximum=700 type=expandable", "select vdisk file=`"$disk`"",
-  'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V'))
-& diskpart.exe /s $steps | Out-Host
-if ($LASTEXITCODE -ne 0) { throw "Case 6: diskpart could not make a second drive (exit $LASTEXITCODE)" }
+Reset-CleanSlate
+New-SecondDrive
 try {
-  [NetSwitchSuite.Rights]::Set('V:\', 'D:(A;OICI;0x1301bf;;;AU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)')
   & {
     $appDir = 'V:\Net Switch'
     Invoke-SilentInstaller -ExePath $setup100 -LogName 'case6-second-drive.log' -ExtraArgs "`"/DIR=$appDir`"" | Out-Null
@@ -54,19 +45,27 @@ try {
   Assert-Refused $setup100 'case6-open-folder.log' '"/DIR=V:\Games\Net Switch"' "Any program on this PC can change V:\Games, so a harmful one could replace Net Switch's files. Install it in V:\Net Switch instead."
   if (Test-Path -LiteralPath 'V:\Games') { throw 'Case 6: the refused install left V:\Games behind' }
 } finally {
-  [IO.File]::WriteAllLines($steps, @("select vdisk file=`"$disk`"", 'detach vdisk'))
-  & diskpart.exe /s $steps | Out-Null
+  Remove-SecondDrive
 }
+
+# Somebody changes the rights of Net Switch's own files. Its message says to run
+# the installer again, so that has to work while the message is on the screen.
+Invoke-SilentInstaller -ExePath $setup100 -LogName 'case6-usual-folder.log' | Out-Null
+Assert-Installed 'from the usual folder'
+& icacls.exe (Join-Path $appDir 'current') /grant '*S-1-5-32-545:F' | Out-Null
+$message = Open-Blocked 'its own folder was changed'
+Invoke-SilentInstaller -ExePath $setup100 -LogName 'case6-repair.log' | Out-Null
+if (-not $message.HasExited) { throw 'Case 6: the message outlived the repair' }
+Assert-Installed 'after the repair'
 
 # A tool or a guide opens up the whole C: drive while Net Switch is installed.
 # Its services won't run from there any more, and it still has to go.
-Invoke-SilentInstaller -ExePath $setup100 -LogName 'case6-before-c-opens.log' | Out-Null
-Assert-Installed 'before C: opens'
 $drive = $env:SystemDrive + '\'
 $asWindowsMadeIt = 'D:' + ((Get-Acl -LiteralPath $drive).Sddl -replace '^.*?D:' -replace 'S:.*$')
 [NetSwitchSuite.Rights]::Set($drive, $asWindowsMadeIt + '(A;OICI;FA;;;BU)')
 try {
   Assert-Refused $setup101 'case6-c-open.log' @() "Any program on this PC can change the $env:SystemDrive drive itself, so a harmful one could replace Net Switch's files. Windows doesn't come that way, so a tool or a guide probably changed it. How to fix it: https://"
+  $null = Open-Blocked 'C: is open'
   Invoke-SilentUninstaller -LogName 'case6-c-open-uninstall.log' | Out-Null
   Assert-Gone 'with C: open'
 } finally {

@@ -119,8 +119,12 @@ func ShowCannotOpen(args []string, err error) {
 		return
 	}
 	var refused *wintrust.Refusal
-	if !errors.As(err, &refused) || ownFile(refused.Path) {
+	if !errors.As(err, &refused) {
 		showWarning("Net Switch can't open. Running the Net Switch installer again usually repairs it.\n\n"+err.Error(), windows.MB_OK)
+		return
+	}
+	if ownFile(refused.Path) {
+		showWarning("Net Switch can't open, because the permissions of its folder were changed. Run the Net Switch installer again to repair it.", windows.MB_OK)
 		return
 	}
 	const yes = 6 // IDYES

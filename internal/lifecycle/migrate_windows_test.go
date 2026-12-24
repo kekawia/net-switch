@@ -159,6 +159,10 @@ func TestMatchesInstalledDesktopExeAndSelfCommandLine(t *testing.T) {
 	if matchesInstalledDesktopExe(`C:\Elsewhere\netswitch-desktop.exe`, root) {
 		t.Fatal("outside directory must not match")
 	}
+	// An upgrade ends the launcher and leaves the open window alone.
+	if !isLauncher(`c:\program files\net switch\netswitch-desktop.exe`, root) || isLauncher(`C:\Program Files\Net Switch\app-1.0.0\netswitch-desktop.exe`, root) {
+		t.Fatal("only the root launcher is the launcher")
+	}
 
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(os.Getpid()))
 	if err != nil {
