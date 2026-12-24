@@ -382,33 +382,63 @@ the installer says so and offers one that is:
 ### When the C: drive was opened up
 
 Windows keeps the C: drive itself closed to ordinary programs. Some tools and
-guides open it to everybody ("take ownership", "full control"), and in March
-2026 a Samsung app
-[changed it on many laptops](https://support.microsoft.com/en-us/topic/recovery-steps-samsung-galaxy-connect-or-samsung-continuity-service-might-cause-loss-of-access-to-the-c-drive-48c242aa-242a-4ddd-a9ad-98ea25fc04c1).
-Any program can then swap the files of every other one, so Net Switch can't be
+guides open it to everybody ("take ownership", "full control"). From then on,
+any program can swap the files of other programs, so Net Switch can't be
 installed, and if it already was, it won't open. You can still uninstall it,
-but versions up to 1.2.3 only once the drive is closed again.
+but with versions 1.0 to 1.2.3 you have to close the drive first.
 
-To close the drive again, right-click the Start button, choose **Terminal
-(Admin)** or **PowerShell (Admin)**, and paste these lines. They are the ones
-from Microsoft's page above, and also take back what was given to every user
-and to your own account:
+To close the drive again:
+
+1. Right-click the Start button and choose **Terminal (Admin)** on Windows 11,
+   or **Windows PowerShell (Admin)** on Windows 10. Answer **Yes** when Windows
+   asks.
+2. Copy these lines, paste them there and press **Enter**. If you're asked
+   about pasting several lines, choose **Paste anyway**.
+
+   ```powershell
+   icacls C:\ /grant "*S-1-5-32-544:(OI)(CI)(F)" "*S-1-5-18:(OI)(CI)(F)"
+   icacls C:\ /grant:r "*S-1-5-32-545:(OI)(CI)(RX)"
+   icacls C:\ /remove:g "*S-1-5-11" "*S-1-1-0"
+   icacls C:\ /grant "*S-1-5-11:(OI)(CI)(IO)(M)" "*S-1-5-11:(AD)"
+   icacls C:\ /remove:g "$env:USERNAME"
+   icacls C:\ /setowner "*S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+   ```
+
+3. Wait until all six lines are done and you can type again. That can take
+   several minutes. It changes who may change things on the drive, not what's
+   in your files.
+4. Open Net Switch, or run its installer, again.
+
+The lines follow
+[Microsoft's own](https://support.microsoft.com/en-us/topic/recovery-steps-samsung-galaxy-connect-or-samsung-continuity-service-might-cause-loss-of-access-to-the-c-drive-48c242aa-242a-4ddd-a9ad-98ea25fc04c1)
+for PCs that a Samsung app locked out of their C: drive in March 2026. They
+also take back what was given to every user and to your own account. If you
+can't open the C: drive at all, follow Microsoft's page instead. On a work PC,
+ask your IT department first.
+
+**If the message still names the C: drive**, run `icacls C:\`. If it lists a
+person's account, take that back with `icacls C:\ /remove:g "name"`, using the
+name exactly as it's shown.
+
+**If the message names `C:\ProgramData`**, the folders on the drive were opened
+up as well. Paste these lines the same way, then run the Net Switch installer
+again:
 
 ```powershell
-icacls C:\ /grant "*S-1-5-32-544:(OI)(CI)(F)" "*S-1-5-18:(OI)(CI)(F)"
-icacls C:\ /grant:r "*S-1-5-32-545:(OI)(CI)(RX)"
-icacls C:\ /remove:g "*S-1-5-11" "*S-1-1-0"
-icacls C:\ /grant "*S-1-5-11:(OI)(CI)(IO)(M)" "*S-1-5-11:(AD)"
-icacls C:\ /remove:g "$env:USERNAME"
-icacls C:\ /setowner "*S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+icacls C:\ProgramData /grant "*S-1-5-32-544:(OI)(CI)(F)" "*S-1-5-18:(OI)(CI)(F)" "*S-1-3-0:(OI)(CI)(IO)(F)"
+icacls C:\ProgramData /grant:r "*S-1-5-32-545:(OI)(CI)(RX)"
+icacls C:\ProgramData /grant "*S-1-5-32-545:(CI)(WD,AD,WEA,WA)"
+icacls C:\ProgramData /remove:g "*S-1-5-11" "*S-1-1-0"
+icacls C:\ProgramData /remove:g "$env:USERNAME"
+icacls C:\ProgramData /setowner "*S-1-5-18"
 ```
 
-This can take a few minutes and doesn't touch what's in your files. Then open
-Net Switch, or run the installer, again.
+Net Switch keeps its settings in there. If other programs could change those
+too, Net Switch starts with new ones.
 
-If the message names another folder or drive, it was opened up after you
-installed Net Switch there. Uninstall Net Switch, then install it in the folder
-the installer suggests.
+**If the message names another folder or drive** and Net Switch is installed
+there, it was opened up afterwards. Uninstall Net Switch, then install it in
+the folder the installer suggests.
 
 ## Where Net Switch keeps its files
 
@@ -488,8 +518,11 @@ window's **Settings**.
   [When the C: drive was opened up](#when-the-c-drive-was-opened-up).
 - **Nothing opens when I start Net Switch.** Its background service may still
   be starting; the window opens by itself once it answers. If nothing opens
-  within a minute, make a [problem report](#problem-reports) from a PowerShell
-  window opened as administrator.
+  within a minute, run the Net Switch installer again to repair it. Your
+  settings stay, unless other programs could change them too: then Net Switch
+  starts with new ones. If that doesn't help, make a
+  [problem report](#problem-reports) from a PowerShell window opened as
+  administrator.
 - **The internet stopped working and Net Switch won't open.** Open PowerShell
   as administrator and run:
 

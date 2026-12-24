@@ -48,21 +48,38 @@ try {
   Remove-SecondDrive
 }
 
-# Somebody changes the rights of Net Switch's folder, and a program file goes
-# missing. The message says to run the installer again, so that has to work with
-# the same version, and while the message is on the screen.
+# Net Switch's message says to run the installer again, so the same version has
+# to repair whatever happened to its files, also while that message is open.
+$version = Join-Path $appDir 'app-1.0.0'
+$engine = Join-Path $version 'netswitch-engine.exe'
+function Assert-Repaired([string] $LogName, [string] $After) {
+  Invoke-SilentInstaller -ExePath $setup100 -LogName $LogName | Out-Null
+  Assert-Installed "after $After"
+  # The launcher checks every file before it answers.
+  $answer = (& (Join-Path $appDir 'netswitch-desktop.exe') --version | Out-String).Trim()
+  if ($answer -ne 'netswitch-desktop v1.0.0') { throw "Case 6: the launcher still refuses after ${After}: '$answer'" }
+  $open = @(& icacls.exe $appDir /T /C /Q | Select-String -Pattern 'BUILTIN\\Users:\S*\((F|M|W)\)')
+  if ($open) { throw "Case 6: everybody can still change files after ${After}: $($open -join '; ')" }
+}
 Invoke-SilentInstaller -ExePath $setup100 -LogName 'case6-usual-folder.log' | Out-Null
 Assert-Installed 'from the usual folder'
-$engine = Join-Path $appDir 'app-1.0.0\netswitch-engine.exe'
+
 & icacls.exe $appDir /grant '*S-1-5-32-545:(OI)(CI)F' /T /Q | Out-Null
 Remove-Item -LiteralPath $engine -Force
+foreach ($file in 'LICENSE', 'netswitch.exe.0123456789abcdef.tmp') { [IO.File]::WriteAllText((Join-Path $version $file), 'damaged, or left by an interrupted repair') }
+foreach ($file in 'current', 'netswitch-desktop.exe', 'app-1.0.0\LICENSE', 'unins000.exe', 'unins000.dat') { (Get-Item -LiteralPath (Join-Path $appDir $file)).IsReadOnly = $true }
 $message = Open-Blocked 'its own folder was changed'
-Invoke-SilentInstaller -ExePath $setup100 -LogName 'case6-repair.log' | Out-Null
+Assert-Repaired 'case6-repair-files.log' 'its files and their rights were changed'
 if (-not $message.HasExited) { throw 'Case 6: the message outlived the repair' }
-if (-not (Test-Path -LiteralPath $engine -PathType Leaf)) { throw 'Case 6: the repair left the engine missing' }
-Assert-Installed 'after the repair'
-$version = (& (Join-Path $appDir 'netswitch-desktop.exe') --version | Out-String).Trim()
-if ($version -ne 'netswitch-desktop v1.0.0') { throw "Case 6: the launcher still refuses after the repair: '$version'" }
+
+Stop-Service -Name 'NetSwitch' -Force
+Wait-Until 'Control stops before its folder goes' 20 { (Get-Service -Name 'NetSwitch').Status -eq 'Stopped' } | Out-Null
+Remove-Item -LiteralPath $version -Recurse -Force
+Assert-Repaired 'case6-repair-folder.log' 'its whole folder was deleted'
+
+# Deleted in Explorer while it ran: Windows keeps only what is in use.
+Remove-Item -LiteralPath $engine, (Join-Path $appDir 'current') -Force
+Assert-Repaired 'case6-repair-current.log' 'most of it was deleted while it ran'
 
 # A tool or a guide opens up the whole C: drive while Net Switch is installed.
 # Its services won't run from there any more, and it still has to go.

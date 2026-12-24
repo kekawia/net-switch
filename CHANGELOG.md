@@ -4,24 +4,39 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
-## [Unreleased]
+## [1.2.4] - 2026-12-24
+
+To update, use **Update now** in Net Switch, or download the installer below
+and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
 
 - **You can install Net Switch on a second drive.** On Windows 10 and 11 the
-  installer refused every folder there, `D:\Net Switch` included, because of a
-  right that does no harm on a drive itself. Some C: drives had the same
-  problem.
-- **The installer tells you what to do when a folder isn't safe.** It used to
-  stop at the end with "installation is writable or replaceable by a
-  non-administrator". Now it says what's wrong as soon as you pick the folder,
-  and offers one that works.
-- **Net Switch no longer gets stuck on a C: drive that was opened up.** After a
-  tool gave every program full control over the drive, Net Switch didn't open,
-  didn't say why, and couldn't be uninstalled. From this version on it
-  uninstalls, and opening it shows you
+  installer refused every folder there, even `D:\Net Switch`, because of a
+  permission that does no harm on a drive itself. It also refused the usual
+  folder on PCs whose C: drive has that same permission. If you still have 0.3
+  in a folder like `D:\Net Switch`, you can now upgrade it.
+- **The installer helps when a folder isn't safe.** It used to stop at the end
+  with "installation is writable or replaceable by a non-administrator". Now it
+  tells you what's wrong as soon as you pick the folder, and offers one that
+  works.
+- **You no longer get stuck when a tool opened up your C: drive.** Net Switch
+  can't run safely while every program on your PC has full control over that
+  drive. It used to stay closed without a word, and you couldn't repair or
+  uninstall it. From this version on you can uninstall it, and opening it shows
+  you
   [how to close the drive again](docs/user-guide.md#when-the-c-drive-was-opened-up).
   If an older version is stuck like that on your PC, close the drive first.
-- **Running the installer again repairs Net Switch.** When its own files were
-  changed or lost, the installer of the same version refused to touch them.
+- **Running the installer again repairs Net Switch.** It puts back damaged and
+  deleted files and changed permissions. Before, the installer of the same
+  version refused to, and after an update that failed and couldn't go back, no
+  installer helped. Your settings stay, unless other programs could change them
+  too: then Net Switch starts with new ones.
+- **On Linux, turning routing off no longer fails now and then.** When a packet
+  arrived at that very moment, or just as Net Switch paused for your VPN's kill
+  switch, its engine quit with an error instead of stopping cleanly.
+
+The installers still aren't code-signed (see the
+[code signing policy](README.md#code-signing-policy)), so Windows SmartScreen
+may warn you: choose **More info**, then **Run anyway**.
 
 ## [1.2.3] - 2026-12-22
 

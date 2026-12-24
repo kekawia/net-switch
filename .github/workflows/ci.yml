@@ -1213,7 +1213,7 @@ jobs:
       - *windows-node-tests
 
   # Four migration cases, a fresh install and uninstall, the folders it does and
-  # doesn't go in, and 17 signed-update cases: 8.4 minutes in one job on #193,
+  # doesn't go in, and 18 signed-update cases: 8.4 minutes in one job on #193,
   # before the folders. A pull request or merge to main runs them as three jobs
   # side by side (scripts/test-windows-installer.ps1 -Cases); the nightly and
   # manual runs keep one job with every case.

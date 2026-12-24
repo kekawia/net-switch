@@ -222,7 +222,7 @@ test('Installer smoke test passes only when every installer job passed', () => {
 
 // A pull request's installer jobs share out the whole suite's cases; each job
 // counts its own cases and fails on a different number (6 migration, install
-// and folder cases, 10 signed-update outcomes, 7 updater deaths: 23, as in one
+// and folder cases, 11 signed-update outcomes, 7 updater deaths: 24, as in one
 // whole run).
 test('the installer jobs of a pull request run every installer case', () => {
   const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -233,7 +233,7 @@ test('the installer jobs of a pull request run every installer case', () => {
   assert.match(jobText('ci', 'installer-cases'), /test-windows-installer\.ps1 -Arch x64 -Cases \$\{\{ matrix\.cases \}\}$/m);
   assert.match(read('scripts/test-windows-installer.ps1'), /\[ValidateSet\('all', 'migration', 'signed-updates', 'updater-deaths'\)\] \[string\] \$Cases = 'all'$/m);
   assert.match(read('scripts/test-windows-installer.ps1'), /if \(\$passedCases -ne 6\) \{/);
-  assert.match(read('scripts/test-signed-updates.ps1'), /^\$signedExpected = switch \(\$Cases\) \{ 'signed-updates' \{ 10 \} 'updater-deaths' \{ 7 \} default \{ 17 \} \}$/m);
+  assert.match(read('scripts/test-signed-updates.ps1'), /^\$signedExpected = switch \(\$Cases\) \{ 'signed-updates' \{ 11 \} 'updater-deaths' \{ 7 \} default \{ 18 \} \}$/m);
 });
 
 // Suites that pull requests run only when they change the suite itself run

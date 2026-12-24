@@ -18,9 +18,10 @@ $fixtureExe = Join-Path $tempRoot 'update-fixture.exe'
 $fixtureState = Join-Path $tempRoot 'update-source.json'
 $ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $signedPassed = 0
-# Ten outcomes (refusals, complete and rolled back with routing off and on, a
-# reboot) and seven updater deaths; pull requests run each set as its own job.
-$signedExpected = switch ($Cases) { 'signed-updates' { 10 } 'updater-deaths' { 7 } default { 17 } }
+# Eleven outcomes (refusals, complete and rolled back with routing off and on, a
+# reboot, a failure repaired by hand) and seven updater deaths; pull requests run
+# each set as its own job.
+$signedExpected = switch ($Cases) { 'signed-updates' { 11 } 'updater-deaths' { 7 } default { 18 } }
 $deathPoints = if ($Cases -eq 'signed-updates') { @() } else { @('preparing','stopped','snapshotted','applying','checking','rolling-back','complete') }
 
 $oldFixtureGoEnv = @{}
@@ -227,6 +228,25 @@ try {
     if (-not $journal.status.rebootRequired) { throw 'Real Inno 3010 result was lost.' }
     Assert-SignedResult $signedTarget $false $before.desktopPID
     $signedPassed++; Write-Host 'SIGNED UPDATE PASS: real Inno reboot exit 3010'
+
+    # An update that could neither finish nor go back leaves a record that keeps
+    # Control from starting. Running an installer by hand is the way out. The
+    # desktop would start Control again before the record is there.
+    Get-Process -Name 'netswitch-desktop' -ErrorAction SilentlyContinue | Stop-Process -Force
+    Stop-Service -Name 'NetSwitch'
+    Wait-Until 'Control stops before its update fails' 20 { (Get-Service NetSwitch).Status -eq 'Stopped' } | Out-Null
+    $failed = Get-Content -LiteralPath (Join-Path $machineData 'update-journal.json') -Raw | ConvertFrom-Json -AsHashtable
+    $failed.status.phase = 'failed'
+    foreach ($name in 'update-journal.json', 'update-journal.json.bak') { Write-UpdateFixtureFile $name ($failed|ConvertTo-Json -Depth 20 -Compress) }
+    Start-Service -Name 'NetSwitch' -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 3
+    if ((Get-Service NetSwitch).Status -eq 'Running') { throw 'Control started with a failed update on record, so this case proves nothing.' }
+    Invoke-SilentInstaller -ExePath $signedTargetSetup -LogName "signed-$signedPassed-by-hand.log" -ExtraArgs @("/OWNER=$ownerSid") | Out-Null
+    Wait-Until 'Control runs again after a failed update' 30 { (Read-SignedStatus).routing -eq 'off' } | Out-Null
+    if ($null -ne (Read-UpdateJournal)) { throw 'The failed update is still on record.' }
+    $saved = Get-Content -LiteralPath (Join-Path $machineData 'settings.json') -Raw | ConvertFrom-Json
+    if ($saved.lines[0].label -ne 'Update primary' -or $saved.lines[1].label -ne 'Update backup') { throw 'Repairing after a failed update lost the settings.' }
+    $signedPassed++; Write-Host 'SIGNED UPDATE PASS: an installer run by hand repairs a failed update'
   }
 
   foreach ($point in $deathPoints) {

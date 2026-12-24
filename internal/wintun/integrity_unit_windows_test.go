@@ -590,6 +590,30 @@ func TestPerformanceReferenceFaults(t *testing.T) {
 	}
 }
 
+// Measured on a faster ARM64 machine on 2026-12-24: our own session against
+// itself, in MB/s, one connection. Equal code has to score equal, a real
+// slowdown still has to fail, and a lost pair must not change either.
+func TestPerformanceRatioBalancesWhoIsFirst(t *testing.T) {
+	samples := func(mode string, scale float64, values ...float64) []performanceSample {
+		s := newPerformanceSamples(len(values), mode, "tcp_1_MBps")
+		for i, value := range values {
+			s[i].finish(value*scale, nil)
+		}
+		return s
+	}
+	for _, c := range []struct{ scale, low, high float64 }{{1, 0.97, 1.03}, {0.88, 0.85, 0.90}} {
+		ours := samples("ours", c.scale, 746, 798, 921, 764, 949, 776, 943, 780, 931, 746, 962, 784)
+		dll := samples("dll", 1, 965, 940, 753, 946, 772, 931, 736, 971, 776, 989, 774, 960)
+		if got := balancedRatio(ours, dll); got < c.low || got >= c.high {
+			t.Errorf("speed x%g scored %.3f, want %g to %g", c.scale, got, c.low, c.high)
+		}
+		dll[3].finish(0, ErrCorrupt)
+		if got := balancedRatio(ours, dll); got < c.low || got >= c.high {
+			t.Errorf("speed x%g with a lost pair scored %.3f, want %g to %g", c.scale, got, c.low, c.high)
+		}
+	}
+}
+
 func BenchmarkIntegrityPayloadCheck(b *testing.B) {
 	body := integrityTestBody(257, 0, 1<<20)
 	c := &integrityConnection{ID: 257, Failures: make(map[string]integrityFailure), Coverage: make(map[string]integrityCoverage)}

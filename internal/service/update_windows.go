@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -15,7 +14,7 @@ import (
 // StopForUpdate leaves both registrations available to the owner's desktop
 // after a power loss. Deleting them would remove the recovery entry point.
 func StopForUpdate(ctx context.Context) error {
-	if err := stopUpdateControl(ctx); err != nil {
+	if err := Stop(ctx, Control); err != nil {
 		return err
 	}
 	// Control requests a clean Engine shutdown; a lost Control connection also
@@ -36,53 +35,31 @@ func StopForUpdate(ctx context.Context) error {
 	}
 }
 
-// A desktop activation can be in StartPending while the update startup guard
-// exits. That guard has no writers and must not need to accept a Stop control
-// before exiting. Reconcile the observed SCM state instead of treating an
-// ordinary concurrent start/stop transition as an installer failure.
-func stopUpdateControl(ctx context.Context) error {
-	s, err := open(Control, windows.SERVICE_STOP|windows.SERVICE_QUERY_STATUS)
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-	for {
-		state, err := s.Query()
-		if err != nil {
-			return err
-		}
-		if state.State == svc.Stopped {
-			return nil
-		}
-		if state.State == svc.Running {
-			if _, err := s.Control(svc.Stop); err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) && !errors.Is(err, windows.ERROR_SERVICE_CANNOT_ACCEPT_CTRL) {
-				// A new StartPending instance does not yet accept controls.
-				// Only tolerate that race after observing the transition.
-				if !errors.Is(err, windows.ERROR_INVALID_SERVICE_CONTROL) {
-					return err
-				}
-				current, queryErr := s.Query()
-				if queryErr != nil {
-					return queryErr
-				}
-				if current.State == svc.Running {
-					return err
-				}
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("%s did not stop for the update: %w", Control, ctx.Err())
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-}
-
 // ActivateAfterUpdate waits out a deferred startup before asking SCM to launch
 // the configured version. Its clean exit must not be mistaken for a failure of
 // the new instance, whose matching health record is now ready.
 func ActivateAfterUpdate(ctx context.Context) error {
 	return startService(ctx, Control, true)
+}
+
+// RunFrom reports whether Windows starts one of our services from directory.
+func RunFrom(directory string) bool {
+	for _, name := range []string{Engine, Control} {
+		s, err := open(name, windows.SERVICE_QUERY_CONFIG)
+		if err != nil {
+			continue
+		}
+		config, err := s.Config()
+		_ = s.Close()
+		if err != nil {
+			continue
+		}
+		args, err := windows.DecomposeCommandLine(config.BinaryPathName)
+		if err == nil && len(args) > 0 && strings.EqualFold(filepath.Dir(args[0]), directory) {
+			return true
+		}
+	}
+	return false
 }
 
 // UpdatePaths changes only image paths and Engine's matching recovery command.
@@ -117,7 +94,7 @@ func updateServicePath(ctx context.Context, c Config, name, file string) error {
 		// The desktop can activate the no-writer startup guard after the
 		// transaction's earlier stop. Settle that activation at the actual
 		// path-change boundary; the guard exits while health is not ready.
-		if err := stopUpdateControl(ctx); err != nil {
+		if err := Stop(ctx, Control); err != nil {
 			return err
 		}
 	}

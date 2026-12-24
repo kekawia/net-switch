@@ -6,7 +6,7 @@ param(
   [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64',
   [ValidateSet('installer', 'compare', 'scoreboard')] [string] $Qualification = 'installer',
   # Pull requests run the installer cases as three jobs side by side: the six
-  # migration, fresh-install and folder cases, the ten signed-update outcomes,
+  # migration, fresh-install and folder cases, the eleven signed-update outcomes,
   # and the seven updater deaths. Every other run takes all of them in one job.
   [ValidateSet('all', 'migration', 'signed-updates', 'updater-deaths')] [string] $Cases = 'all'
 )
