@@ -704,14 +704,14 @@ func TestWintunPerformance(t *testing.T) {
 			report(t, map[string]any{"test": "integrity_pairs_complete", "pairs": pairs, "reference_faults": faults, "metric": metric.name})
 			continue
 		}
-		ratio := median(ratios)
-		report(t, map[string]any{"test": "performance_paired", "statistic": "median_pair_ratio", "arch": runtime.GOARCH, "reference": reference, "pairs": pairs, "reference_faults": faults, "metric": metric.name, "ratio": ratio, "pair_ratios": ratios, "dll_samples": dll, "ours_samples": ours})
+		ratio := balancedRatio(ours, dll)
+		report(t, map[string]any{"test": "performance_paired", "statistic": "order_balanced_median", "arch": runtime.GOARCH, "reference": reference, "pairs": pairs, "reference_faults": faults, "metric": metric.name, "ratio": ratio, "pair_ratios": ratios, "dll_samples": dll, "ours_samples": ours})
 		if metric.name == "udp_p95_us" {
 			if ratio > 1.10 {
-				t.Errorf("latency regression: median matched ratio %.3f > 1.10", ratio)
+				t.Errorf("latency regression: balanced matched ratio %.3f > 1.10", ratio)
 			}
 		} else if ratio < 0.90 {
-			t.Errorf("throughput regression %s: median matched ratio %.3f < 0.90", metric.name, ratio)
+			t.Errorf("throughput regression %s: balanced matched ratio %.3f < 0.90", metric.name, ratio)
 		}
 	}
 }

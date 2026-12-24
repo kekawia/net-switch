@@ -450,8 +450,13 @@ show both implementations' initial connections warming from roughly 320–450 to
 state of a long-lived engine. All measured samples and errors are reported:
 a failed DLL measurement also fails the comparison instead of supplying a
 favorable denominator. No failed sample is retried into a pass.
-The 10% regression gate applies to the median of the twelve **per-pair**
-ours/DLL ratios, not the ratio of separately pooled medians. Throughput must
+The 10% regression gate applies to **per-pair** ours/DLL ratios, not the ratio
+of separately pooled medians. It takes one median over the pairs that measured
+ours first, one over those that measured the DLL first, and the middle between
+the two (their geometric mean). On GitHub's faster ARM64 machines whoever is
+measured second is 15 to 20% slower, and one median over all twelve pairs fell
+into either group by chance: on 2026-12-24 our own session against itself scored
+0.84 that way, and 1.00 this way. Throughput must
 reach 0.90; latency must stay at or below 1.10. This design decision controls
 for changing runner conditions without changing the regression allowance.
 Both implementations report read packets per successful native read wake-up
@@ -462,8 +467,7 @@ Isolated batch copy, publication and SetEvent cost (1, 8 and 64 packets) are
 reported separately.
 Packet corruption in delivered data,
 unknown reference errors and failures of our session fail CI.
-The median averages the two central ratios and retains raw pair order and
-all sample values in the report. A
+The report retains raw pair order and all sample values. A
 sustained regression still fails the same 10% gate.
 
 TCP failures report session counters and ring cursors before socket or stack

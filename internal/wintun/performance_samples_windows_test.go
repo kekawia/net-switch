@@ -120,3 +120,19 @@ func pairedSampleRatios(ours, dll []performanceSample, reference ...string) ([]f
 	}
 	return ratios, nil
 }
+
+// balancedRatio judges the pairs that measured ours first and those that
+// measured the reference first on their own, and returns the middle between the
+// two medians. On GitHub's faster ARM64 machines whoever is measured second is
+// 15 to 20% slower, and one median over all pairs then lands in either group by
+// chance: our own session against itself scored 0.84 on 2026-12-24.
+// pairedSampleRatios has checked the samples and leaves pairs of both kinds.
+func balancedRatio(ours, reference []performanceSample) float64 {
+	var byOrder [2][]float64
+	for i := range ours {
+		if ours[i].Value != nil && reference[i].Value != nil {
+			byOrder[i%2] = append(byOrder[i%2], *ours[i].Value / *reference[i].Value)
+		}
+	}
+	return math.Sqrt(median(byOrder[0]) * median(byOrder[1]))
+}
