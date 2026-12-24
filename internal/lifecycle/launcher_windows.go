@@ -63,6 +63,11 @@ func MaybeDelegateVersionedDesktop(args []string) (bool, int, error) {
 		}
 		return true, 0, nil
 	}
+	// The services keep their data on the Windows drive and won't start while
+	// anybody could swap it there. Say so instead of waiting for them.
+	if err := wintrust.Above(DefaultData()); errors.As(err, new(*wintrust.Refusal)) {
+		return false, 0, err
+	}
 	appName, err := windows.UTF16PtrFromString(targetExe)
 	if err != nil {
 		return false, 0, err

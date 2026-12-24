@@ -4,6 +4,22 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
+## [Unreleased]
+
+- **You can install Net Switch on a second drive.** On Windows 10 and 11 the
+  installer refused every folder there, `D:\Net Switch` included, because of a
+  right that does no harm on a drive itself. Some C: drives had the same
+  problem.
+- **The installer tells you what to do when a folder isn't safe.** It used to
+  stop at the end with "installation is writable or replaceable by a
+  non-administrator". Now it says what's wrong as soon as you pick the folder,
+  and offers one that works.
+- **Net Switch no longer gets stuck on a C: drive that was opened up.** After a
+  tool gave every program full control over the drive, Net Switch didn't open,
+  didn't say why, and couldn't be uninstalled. Now it uninstalls, and opening
+  it shows you
+  [how to close the drive again](docs/user-guide.md#when-the-c-drive-was-opened-up).
+
 ## [1.2.3] - 2026-12-22
 
 To update, use **Update now** in Net Switch, or download the installer below

@@ -65,7 +65,7 @@ func EnsurePrivateDirectory(path string) error {
 	if !filepath.IsAbs(path) {
 		return errors.New("update storage needs an absolute path")
 	}
-	if err := checkAncestorsAbove(path); err != nil {
+	if err := Above(path); err != nil {
 		return err
 	}
 	name, err := windows.UTF16PtrFromString(path)
@@ -94,7 +94,7 @@ func PinPrivateDirectory(path string) (*os.File, error) {
 	if !filepath.IsAbs(path) {
 		return nil, errors.New("update storage needs an absolute path")
 	}
-	if err := checkAncestorsAbove(path); err != nil {
+	if err := Above(path); err != nil {
 		return nil, err
 	}
 	name, err := windows.UTF16PtrFromString(path)

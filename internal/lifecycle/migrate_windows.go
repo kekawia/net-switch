@@ -967,7 +967,7 @@ func copyStageTree(stageDir, appDir, versionDir string) error {
 			return errors.New("the running version differs from this installer; install a newer version to repair it")
 		}
 	}
-	if err := os.MkdirAll(appDir, 0755); err != nil {
+	if err := wintrust.MakeFolder(appDir); err != nil {
 		return err
 	}
 	if err := removeInactiveVersion(appDir, versionDir); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -1489,7 +1489,10 @@ func Migrate(ctx context.Context, opts MigrateOptions) error {
 		}
 	}
 
-	// Phase 1: Checked (architecture, desktop owner, and profile ambiguity).
+	// Phase 1: Checked (folder, architecture, desktop owner, and profile ambiguity).
+	if err := checkInstallFolder(appDir, dataDir); err != nil {
+		return err
+	}
 	profRes, err := MigrateProfiles(appDir, opts.Owner, "", "")
 	if err != nil {
 		return err
@@ -2119,6 +2122,9 @@ func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) error {
 	}
 	if mode != "tun" {
 		return errors.New("native service qualification requires tun mode")
+	}
+	if err := checkInstallFolder(appDir, dataDir); err != nil {
+		return err
 	}
 	versionDir := filepath.Join(appDir, "app-"+version)
 

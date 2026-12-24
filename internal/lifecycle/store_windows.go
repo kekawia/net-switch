@@ -59,6 +59,9 @@ func ResolveStore(path string) (string, error) { return win.ResolveMachineDirect
 func CheckDirectory(path string) error {
 	return win.VerifyDirectory(path)
 }
+
+// uninstalling lets a store be read for removal on a drive that was opened up.
+func uninstalling() (done func()) { return win.Uninstalling() }
 func SyncDirectory(string) error {
 	// NTFS file handles are flushed before atomic replacement. Windows does
 	// not implement FlushFileBuffers on a directory handle.

@@ -5,9 +5,9 @@
 param(
   [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64',
   [ValidateSet('installer', 'compare', 'scoreboard')] [string] $Qualification = 'installer',
-  # Pull requests run the installer cases as three jobs side by side: the five
-  # migration cases, the ten signed-update outcomes, and the seven updater
-  # deaths. Every other run takes all of them in one job.
+  # Pull requests run the installer cases as three jobs side by side: the six
+  # migration, fresh-install and folder cases, the ten signed-update outcomes,
+  # and the seven updater deaths. Every other run takes all of them in one job.
   [ValidateSet('all', 'migration', 'signed-updates', 'updater-deaths')] [string] $Cases = 'all'
 )
 
@@ -855,10 +855,18 @@ setInterval(() => {}, 60000);
   $passedCases += 1
   Write-Host 'CASE 5 PASS'
 
-  if ($passedCases -ne 5) {
-    throw "Expected 5 passed installer cases, got $passedCases"
+  # =========================================================================
+  # CASE 6: A second drive, an open folder on it, and an opened-up C: drive
+  # =========================================================================
+  Write-Host "=== CASE 6: folders and drives Net Switch does and doesn't install in ==="
+  . (Join-Path $PSScriptRoot 'test-installer-folders.ps1')
+  $passedCases += 1
+  Write-Host 'CASE 6 PASS'
+
+  if ($passedCases -ne 6) {
+    throw "Expected 6 passed installer cases, got $passedCases"
   }
-  Write-Host "INSTALLER SUITE SUMMARY ($Arch): $passedCases/5 cases passed"
+  Write-Host "INSTALLER SUITE SUMMARY ($Arch): $passedCases/6 cases passed"
   if ($Cases -eq 'all') {
     . (Join-Path $PSScriptRoot 'test-signed-updates.ps1')
   }

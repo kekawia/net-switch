@@ -8,6 +8,10 @@ func RestoreWindows(string) error {
 	return errors.New("restore-windows is only supported on Windows")
 }
 
+func CheckFolder(string, string, string) error {
+	return errors.New("check-folder is only supported on Windows")
+}
+
 func CleanupMachineDataCommand(string) error {
 	return errors.New("cleanup-machine-data is only supported on Windows")
 }

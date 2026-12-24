@@ -77,7 +77,7 @@ func hardenSingle(path string, wantDir bool, sddl string) ([]string, error) {
 	}
 	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		f.Close()
-		return nil, fmt.Errorf("installation links are refused: %s", path)
+		return nil, linkRefused(path)
 	}
 	isDir := info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
 	if isDir != wantDir {
@@ -149,7 +149,7 @@ func hardenSubtree(dir string) error {
 			return infoErr
 		}
 		if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-			return fmt.Errorf("installation links are refused: %s", child)
+			return linkRefused(child)
 		}
 		if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
 			if err := hardenSubtree(child); err != nil {
@@ -164,15 +164,27 @@ func hardenSubtree(dir string) error {
 	return nil
 }
 
-func checkAncestorsAbove(dir string) error {
-	for parent := filepath.Dir(dir); ; parent = filepath.Dir(parent) {
-		if err := Path(parent, true); err != nil {
-			return err
-		}
-		if filepath.Dir(parent) == parent {
-			return nil
-		}
+// MakeFolder makes the folder to install in with the rights it will keep, and
+// whatever is copied into it takes them over. On a second drive a new folder
+// would otherwise be open to everybody until the copy is hardened.
+func MakeFolder(dir string) error {
+	if err := os.MkdirAll(filepath.Dir(dir), 0755); err != nil {
+		return err
 	}
+	name, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	sa, err := privateAttributes(dirSDDL)
+	if err != nil {
+		return err
+	}
+	if err := windows.CreateDirectory(name, sa); !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return err
+	}
+	enableOwnershipPrivileges()
+	_, err = hardenSingle(dir, true, dirSDDL)
+	return err
 }
 
 // HardenInstallation verifies every ancestor above appDir, hardens appDir
@@ -188,7 +200,7 @@ func HardenInstallation(appDir, versionDir string) error {
 		return fmt.Errorf("version directory %s must sit directly under %s", versionDir, appDir)
 	}
 	enableOwnershipPrivileges()
-	if err := checkAncestorsAbove(appDir); err != nil {
+	if err := Folder(appDir); err != nil {
 		return err
 	}
 	if _, err := hardenSingle(appDir, true, dirSDDL); err != nil {
@@ -208,7 +220,7 @@ func HardenRootFiles(appDir string) error {
 	}
 	appDir = filepath.Clean(appDir)
 	enableOwnershipPrivileges()
-	if err := checkAncestorsAbove(appDir); err != nil {
+	if err := Folder(appDir); err != nil {
 		return err
 	}
 	if _, err := hardenSingle(appDir, true, dirSDDL); err != nil {

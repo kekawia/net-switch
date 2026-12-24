@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/kekawia/net-switch/internal/wintrust"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -69,7 +68,7 @@ func prepareMachineDirectory(path string, beforePublish func(string) error) (str
 	}
 	// Validate ancestors before touching a candidate or choosing a new name.
 	for parent := filepath.Dir(path); ; parent = filepath.Dir(parent) {
-		if err := wintrust.Path(parent, true); err != nil {
+		if err := checkAncestor(parent); err != nil {
 			return "", err
 		}
 		if filepath.Dir(parent) == parent {

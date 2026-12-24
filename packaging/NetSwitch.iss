@@ -27,6 +27,9 @@ DefaultDirName={autopf}\Net Switch
 DefaultGroupName=Net Switch
 DisableProgramGroupPage=yes
 UsePreviousAppDir=yes
+; The services start before anybody signs in and connects a network drive.
+AllowNetworkDrive=no
+AllowUNCPath=no
 WizardStyle=modern
 PrivilegesRequired=admin
 ArchitecturesAllowed={#AllowedArch}
@@ -218,6 +221,63 @@ begin
     ProfilePage.SelectedValueIndex := DefaultIdx;
 end;
 
+function AnswerFor(const Lines: TArrayOfString; const Name: String): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to GetArrayLength(Lines) - 1 do
+    if Pos(Name + '=', Lines[I]) = 1 then
+      Result := Copy(Lines[I], Length(Name) + 2, Length(Lines[I]));
+end;
+
+{ Asks netswitchctl whether Net Switch can run safely from the chosen folder.
+  Anything but a clear no goes on, because installing checks it again. }
+function FolderWillDo(const CanPickAnother: Boolean): Boolean;
+var
+  AnswerFile, Problem, Instead: String;
+  Lines: TArrayOfString;
+  ExitCode: Integer;
+begin
+  Result := True;
+  if WizardSilent or not EnsureStageExtracted then
+    Exit;
+  AnswerFile := ExpandConstant('{tmp}\folder-answer.txt');
+  DeleteFile(AnswerFile);
+  if not Exec(ExpandConstant('{tmp}\stage\netswitchctl.exe'),
+    'check-folder --app-dir "' + WizardDirValue + '" --wizard-out "' + AnswerFile + '"',
+    ExpandConstant('{tmp}\stage'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+    Exit;
+  if (ExitCode = 0) or (not LoadStringsFromFile(AnswerFile, Lines)) then
+    Exit;
+
+  Problem := AnswerFor(Lines, 'PROBLEM');
+  Instead := AnswerFor(Lines, 'INSTEAD');
+  Log('Folder refused: ' + Problem);
+  if Instead = '' then begin
+    Result := False;
+    if TaskDialogMsgBox('Net Switch can''t be installed on this PC yet', Problem,
+      mbError, MB_YESNO, ['Show me how to fix it', 'Not now'], 0) = IDYES then
+      ShellExecAsOriginalUser('open', AnswerFor(Lines, 'HELP'), '', '', SW_SHOWNORMAL, ewNoWait, ExitCode);
+  end else if CanPickAnother then begin
+    Result := False;
+    if TaskDialogMsgBox('Net Switch can''t go in that folder', Problem,
+      mbInformation, MB_YESNO, ['Use ' + Instead, 'Choose another folder'], 0) = IDYES then begin
+      WizardForm.DirEdit.Text := Instead;
+      { If it exists already, Setup asks about that on the next click. }
+      Result := not DirExists(Instead);
+    end;
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  { An upgrade has no folder page, so ask on the last page as well. }
+  if (CurPageID = wpSelectDir) or (CurPageID = wpReady) then
+    Result := FolderWillDo(CurPageID = wpSelectDir);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   CtlExe, AppPath, ErrFile, CallerSID, ChosenProfile, SubCmd, Params, ErrMsg: String;
@@ -386,7 +446,7 @@ begin
     if ErrMsg <> '' then Log('Net Switch uninstall detail: ' + ErrMsg);
   end;
   if not Result then
-    SuppressibleMsgBox('Net Switch could not be stopped. Retry uninstalling. No files have been removed.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox('Net Switch could not be stopped, so nothing has been removed. Restart your PC, then uninstall it again.', mbError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

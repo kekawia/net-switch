@@ -14,6 +14,7 @@ situation, for when you want to know why an app ended up on a line.
 - [Phone data and caps](#phone-data-and-caps)
 - [The tray icon](#the-tray-icon)
 - [Windows settings Net Switch can change](#windows-settings-net-switch-can-change)
+- [Where Net Switch can be installed](#where-net-switch-can-be-installed)
 - [Where Net Switch keeps its files](#where-net-switch-keeps-its-files)
 - [Updates](#updates)
 - [Limitations](#limitations)
@@ -360,6 +361,54 @@ puts it back. So does uninstalling, which asks first (see
 connected when you undo, Net Switch keeps that part of the record and tells
 you to connect it and press Undo again.
 
+## Where Net Switch can be installed
+
+`C:\Program Files\Net Switch`, the folder the installer suggests, is right for
+almost everybody. A second drive works too, in a folder right on that drive,
+like `D:\Net Switch`.
+
+Part of Net Switch runs with full rights over your PC, so its files must be in
+a place that only administrators can change. If you pick a folder that isn't,
+the installer says so and offers one that is:
+
+- **A folder inside another folder on a second drive**, like
+  `D:\Games\Net Switch`. Windows lets any program move or delete `D:\Games`,
+  with everything in it.
+- **A drive formatted as exFAT or FAT32.** It can't limit who changes its
+  files.
+- **A folder that is really a link** to another place.
+
+<!-- The installer and the window open the page at this heading: keep its name. -->
+### When the C: drive was opened up
+
+Windows keeps the C: drive itself closed to ordinary programs. Some tools and
+guides open it to everybody ("take ownership", "full control"), and in March
+2026 a Samsung app
+[changed it on many laptops](https://support.microsoft.com/en-us/topic/recovery-steps-samsung-galaxy-connect-or-samsung-continuity-service-might-cause-loss-of-access-to-the-c-drive-48c242aa-242a-4ddd-a9ad-98ea25fc04c1).
+Any program can then swap the files of every other one, so Net Switch can't be
+installed, and if it already was, it won't open. Uninstalling it still works.
+
+To close the drive again, right-click the Start button, choose **Terminal
+(Admin)** or **PowerShell (Admin)**, and paste these lines. They are the ones
+from Microsoft's page above, and also take back what was given to every user
+and to your own account:
+
+```powershell
+icacls C:\ /grant "*S-1-5-32-544:(OI)(CI)(F)" "*S-1-5-18:(OI)(CI)(F)"
+icacls C:\ /grant:r "*S-1-5-32-545:(OI)(CI)(RX)"
+icacls C:\ /remove:g "*S-1-5-11" "*S-1-1-0"
+icacls C:\ /grant "*S-1-5-11:(OI)(CI)(IO)(M)" "*S-1-5-11:(AD)"
+icacls C:\ /remove:g "$env:USERNAME"
+icacls C:\ /setowner "*S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+```
+
+This can take a few minutes and doesn't touch what's in your files. Then open
+Net Switch, or run the installer, again.
+
+If the message names another folder or drive, it was opened up after you
+installed Net Switch there. Uninstall Net Switch, then install it in the folder
+the installer suggests.
+
 ## Where Net Switch keeps its files
 
 An installed copy uses three places:
@@ -434,6 +483,8 @@ window's **Settings**.
   to see why. Net Switch also tries again by itself (see
   [When a line drops](#when-a-line-drops)). If it keeps failing, make a
   [problem report](#problem-reports).
+- **A message says any program can change the C: drive.** See
+  [When the C: drive was opened up](#when-the-c-drive-was-opened-up).
 - **Nothing opens when I start Net Switch.** Its background service may still
   be starting; the window opens by itself once it answers. If nothing opens
   within a minute, make a [problem report](#problem-reports) from a PowerShell
