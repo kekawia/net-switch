@@ -9,7 +9,8 @@ function Assert-Gone([string] $When) {
   foreach ($name in 'NetSwitch', 'NetSwitchEngine') {
     if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "Case 6: $name survived uninstalling $When" }
   }
-  if (Test-Path -LiteralPath $machineData) { throw "Case 6: $machineData survived uninstalling $When" }
+  # The uninstaller's process ends a moment before the last of its clean-up.
+  Wait-Until "$machineData goes when uninstalling $When" 20 { -not (Test-Path -LiteralPath $machineData) } | Out-Null
 }
 function Assert-Refused([string] $Exe, [string] $LogName, [string[]] $ExtraArgs, [string] $Says) {
   $run = Invoke-SilentInstaller -ExePath $Exe -LogName $LogName -ExtraArgs $ExtraArgs -AllowFailure
