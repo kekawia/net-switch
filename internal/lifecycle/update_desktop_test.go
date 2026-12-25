@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -210,6 +211,72 @@ func TestUpdateRestartWaitsOutTheDesktopsLongestPause(t *testing.T) {
 				// An uninstall waits 45 s for the lock the updater holds.
 				if waited := time.Since(start); waited >= 45*time.Second {
 					t.Fatalf("the updater held its lock for %v", waited)
+				}
+			})
+		})
+	}
+}
+
+// Opening Net Switch while its service doesn't start did nothing at all until
+// 1.2.4. A message that comes too early is as bad: Docker Desktop's appeared at
+// sign-in while Windows was still starting its service (docker/for-win#13641).
+func TestOpeningWhileTheServiceIsAway(t *testing.T) {
+	broken := errors.New("NetSwitch stopped during startup (exit 1066)")
+	for _, test := range []struct {
+		name     string
+		asked    bool // opened by a person, not by Windows at sign-in
+		updating bool
+		failed   error
+		try      time.Duration
+		from, to time.Duration // when the message comes, zero for never
+	}{
+		{"stops at every start", true, false, broken, 300 * time.Millisecond, brokenPatience, 20 * time.Second},
+		{"still starting on a busy PC", true, false, context.DeadlineExceeded, 40 * time.Second, slowPatience, 3 * time.Minute},
+		{"being updated", true, true, broken, 300 * time.Millisecond, slowPatience, 3 * time.Minute},
+		{"nobody opened it", false, false, broken, 300 * time.Millisecond, 0, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var told []time.Time
+				oldShow := showCannotStart
+				defer func() { showCannotStart = oldShow }()
+				showCannotStart = func(err error) {
+					if err != test.failed {
+						t.Errorf("told about %v", err)
+					}
+					told = append(told, time.Now())
+				}
+				start := time.Now()
+				opened := make(chan struct{}, 1)
+				wait := controlWait{since: start, pause: time.Second, asked: test.asked}
+				try := func() {
+					time.Sleep(test.try)
+					if !wait.tryAgain(t.Context(), test.failed, test.updating, opened) {
+						t.Fatal("stopped trying")
+					}
+				}
+				for time.Since(start) < 10*time.Minute {
+					try()
+				}
+				if test.to == 0 {
+					if len(told) != 0 {
+						t.Fatalf("told %v after sign-in", told[0].Sub(start))
+					}
+				} else if len(told) != 1 || told[0].Sub(start) < test.from || told[0].Sub(start) > test.to {
+					t.Fatalf("told %d times, %v", len(told), told)
+				}
+
+				// Whoever opens it now ends the pause, and hears it after one try.
+				told = nil
+				clicked := time.Now()
+				opened <- struct{}{}
+				try()
+				if waited := time.Since(clicked); waited != test.try {
+					t.Fatalf("the click waited %v for the next try", waited)
+				}
+				try()
+				if len(told) != 1 || told[0].Sub(clicked) != 2*test.try {
+					t.Fatalf("told %d times after the click, %v", len(told), told)
 				}
 			})
 		})

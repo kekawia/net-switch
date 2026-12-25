@@ -3,7 +3,6 @@ package usage
 import (
 	"math"
 	"time"
-	_ "time/tzdata"
 
 	"github.com/kekawia/net-switch/internal/lines"
 )
@@ -12,13 +11,6 @@ const BusyBytesPerSecond = 256 * 1024
 const PeakHalfLifeMS = 2 * 60 * 60000
 
 func PeriodStart(cap *lines.Cap, now int64, location *time.Location) int64 {
-	if location == nil {
-		var err error
-		location, err = LocalLocation()
-		if err != nil {
-			panic(err)
-		} // Call LocalLocation at startup to report a configuration error.
-	}
 	date := time.UnixMilli(now).In(location)
 	year, month, day := date.Date()
 	if cap != nil && cap.Period == "day" {
@@ -92,13 +84,6 @@ type Usage struct {
 }
 
 func New(location *time.Location) *Usage {
-	if location == nil {
-		var err error
-		location, err = LocalLocation()
-		if err != nil {
-			panic(err)
-		}
-	}
 	return &Usage{Saved: Saved{Lines: map[string]Entry{}, Peaks: map[string]float64{}}, Counters: map[string]Counter{}, PeakAt: map[string]int64{}, Location: location}
 }
 func finite(n float64) bool { return !math.IsNaN(n) && !math.IsInf(n, 0) }

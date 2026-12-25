@@ -106,6 +106,10 @@ func Activate(ctx context.Context) error {
 	}
 	return c.Close()
 }
+
+// StillStarting reports whether a failed start only ran out of time.
+func StillStarting(err error) bool { return errors.Is(err, context.DeadlineExceeded) }
+
 func Stop(ctx context.Context, name string) error { return systemctl(ctx, "stop", unit(name)) }
 func Query(name string) (Status, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

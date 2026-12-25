@@ -43,18 +43,14 @@ the update HTTP client and architecture detection remain future control work.
   Non-ordered map updates to appLines fail explicitly. `SharesFromWeights`
   returns a slice in JS property order, ready for `AssignPorts`. Both comparators
   turn appLines/shares into ordered entry lists before comparing.
-- `usage.LocalLocation()` resolves the owner's zone. On Windows it reads the
-  language-independent TimeZoneKeyName with GetDynamicTimeZoneInformation, maps
-  it using the CLDR territory-001 pairs shipped in Go 1.27.2, and loads full IANA
-  history from bundled time/tzdata. An explicit IANA `TZ` overrides that lookup.
-  Unknown zone keys return an error; the controller should report it at startup
-  and pass the resolved location to `usage.New`. Nil also resolves the zone,
-  panicking on an error rather than silently using the wrong offset. Unix uses
-  the complete system time.Local database. No Windows timezone setting changes.
-  The Windows source documents the Microsoft API, and GO-LICENSE.txt retains
-  the mapping source's license. Gap midnights use the pre-gap offset; folds
-  choose the earlier instant, as JS Date does. Zone vectors include Santiago,
-  Havana and Cairo and run under their recorded zones on every Go platform.
+- Control counts data caps in `time.Local`: the system's zone files on Unix, the
+  PC's own rules for this year on Windows. That is enough for the current day or
+  month, and it works in a zone nobody listed (1.0 to 1.2.4 mapped Windows' zone
+  names to IANA ones and refused to start on an unknown name). These vectors need
+  full history, so the runner loads the recorded IANA zone from `time/tzdata`.
+  Gap midnights use the pre-gap offset; folds choose the earlier instant, as JS
+  Date does. Zone vectors include Santiago, Havana and Cairo and run under their
+  recorded zones on every Go platform.
 - Peak decay uses the specialized V8/fdlibm pow(0.5, exponent) calculation from
   Node v24.18.0, with its notices and license retained. Explicit rounding blocks
   ARM64 FMA fusion. Four hundred ingest sequences vary step sizes, idle samples,

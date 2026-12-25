@@ -18,8 +18,8 @@ can open. On Linux it's in `/var/lib/netswitch`, which only root can open.
   Switch.
 - **Usage:** how much data was used by each line, and by every app that went
   online while routing was on. These are totals, without times or sites. An app is
-  listed by the path of its file and stays until you uninstall Net Switch. On
-  Windows, the name of the Wi-Fi network a line was last on is kept too.
+  listed by the path of its file and stays until you [delete it](#how-to-delete-it).
+  On Windows, the name of the Wi-Fi network a line was last on is kept too.
 - **Logs:** what its services did, when, and what went wrong. They can contain
   the names of your account and your PC, program paths, the names of your lines
   and networks, and IP addresses. Each log file starts over at 5 MB, and only the
@@ -81,12 +81,17 @@ your browser's own rules apply.
 
 ## How to delete it
 
-- **Windows:** uninstalling deletes `%ProgramData%\Net Switch` once the Windows
-  settings are undone. If you choose not to undo them, it asks whether to delete
-  the folder anyway. Your tray preferences, the window's own files and anything
-  from a version before 1.0 stay in `%LOCALAPPDATA%\Net Switch`. Delete that
-  folder if you don't want them. Versions up to 1.2.4 also leave
-  `%ProgramData%\Net Switch Engine Ownership`, which holds nothing about you.
+- **Windows:** uninstall Net Switch and answer **Yes** when it asks whether to
+  delete your lines, app choices and usage too. That deletes
+  `%ProgramData%\Net Switch` with everything listed above, and
+  `%ProgramData%\Net Switch Engine Ownership`, which holds nothing about you. An
+  uninstall that asks nothing, like `winget uninstall`, keeps both, so delete
+  those folders yourself. Versions up to 1.2.4 delete the first one without
+  asking and leave the second.
+
+  Your tray preferences, the window's own files and anything from a version
+  before 1.0 stay in `%LOCALAPPDATA%\Net Switch`. Delete that folder if you don't
+  want them.
 - **Linux:** removing the package keeps your data for a later install. To delete
   it, remove `/var/lib/netswitch`, `~/.config/netswitch` and
   `~/.config/autostart/netswitch.desktop`.

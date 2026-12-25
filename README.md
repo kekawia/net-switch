@@ -151,11 +151,11 @@ right away.
 ## Uninstalling
 
 Use **Settings → Apps → Installed apps → Net Switch → Uninstall**. It asks
-whether to undo the Windows settings Net Switch changed (yes is the default),
-removes its services, and removes the entry that starts Net Switch with
-Windows. Your routing settings go with it once the Windows changes are undone.
-Your tray preferences stay in `%LOCALAPPDATA%\Net Switch`; delete that folder
-if you don't plan to reinstall.
+whether to undo the Windows settings Net Switch changed (yes is the default) and
+whether to delete your lines, app choices and usage too (no is the default, so
+installing it again goes on where you left off). Then it removes its services
+and the entry that starts Net Switch with Windows. Your tray preferences stay in
+`%LOCALAPPDATA%\Net Switch`; delete that folder if you don't plan to reinstall.
 
 ## How it works
 

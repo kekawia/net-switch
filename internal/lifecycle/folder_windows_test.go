@@ -33,6 +33,40 @@ func TestInWords(t *testing.T) {
 	}
 }
 
+// Installing locks the whole folder, so one with somebody's own files in it is
+// no place for Net Switch. What it left there itself doesn't count.
+func TestWouldLockFiles(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		files []string
+		want  bool
+	}{
+		{"empty", nil, false},
+		{"saved games", []string{"save.txt"}, true},
+		{"installed", []string{"current", "notes.txt"}, false},
+		{"0.3", []string{"server.mjs", "lib"}, false},
+		{"interrupted repair", []string{"app-1.2.4", "assets", "updates", "netswitch-desktop.exe", "netswitch-desktop.exe.0a.old", "unins000.dat"}, false},
+	} {
+		dir := t.TempDir()
+		for _, name := range test.files {
+			if err := os.WriteFile(filepath.Join(dir, name), nil, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := wouldLockFiles(dir); got != test.want {
+			t.Errorf("%s: %t", test.name, got)
+		}
+	}
+	// Only administrators can change these already.
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir := filepath.Dir(system); wouldLockFiles(dir) {
+		t.Errorf("%s counts as a folder with somebody's files", dir)
+	}
+}
+
 // Installers that people already have open this address, so the heading stays.
 func TestFolderHelpExists(t *testing.T) {
 	guide, err := os.ReadFile(filepath.Join("..", "..", "docs", "user-guide.md"))

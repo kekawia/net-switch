@@ -5,9 +5,10 @@
 param(
   [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64',
   [ValidateSet('installer', 'compare', 'scoreboard')] [string] $Qualification = 'installer',
-  # Pull requests run the installer cases as three jobs side by side: the six
-  # migration, fresh-install and folder cases, the eleven signed-update outcomes,
-  # and the seven updater deaths. Every other run takes all of them in one job.
+  # Pull requests run the installer cases as three jobs side by side: the seven
+  # migration, fresh-install, folder and failed-start cases, the eleven
+  # signed-update outcomes, and the seven updater deaths. Every other run takes
+  # all of them in one job.
   [ValidateSet('all', 'migration', 'signed-updates', 'updater-deaths')] [string] $Cases = 'all'
 )
 
@@ -215,6 +216,77 @@ function Invoke-SilentInstaller([string] $ExePath, [string] $LogName, [string[]]
     throw "Installer $ExePath failed with exit $($p.ExitCode). Log tail:`n$tail"
   }
   return [pscustomobject]@{ ExitCode = $p.ExitCode; LogPath = $logPath }
+}
+
+# What people see and click, which a silent run never shows. Net Switch and its
+# uninstaller both ask in Windows' own message boxes.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+namespace NetSwitchSuite {
+  public static class Screen {
+    delegate bool Each(IntPtr window, IntPtr unused);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr unused);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Each each, IntPtr unused);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
+    static string Text(IntPtr window) { var s = new StringBuilder(4000); GetWindowText(window, s, 4000); return s.ToString(); }
+    static bool Is(IntPtr window, string name) { var s = new StringBuilder(100); GetClassName(window, s, 100); return s.ToString() == name; }
+    static IntPtr Box(string title) {
+      var found = IntPtr.Zero;
+      EnumWindows((w, _) => { if (IsWindowVisible(w) && Is(w, "#32770") && Text(w) == title) found = w; return found == IntPtr.Zero; }, IntPtr.Zero);
+      return found;
+    }
+    static List<IntPtr> Inside(IntPtr box, string kind) {
+      var all = new List<IntPtr>();
+      if (box != IntPtr.Zero) EnumChildWindows(box, (w, _) => { if (Is(w, kind)) all.Add(w); return true; }, IntPtr.Zero);
+      return all;
+    }
+    // The words in the open box with this title; none when it isn't open.
+    public static string Words(string title) { return string.Join(" ", Inside(Box(title), "Static").ConvertAll(Text)).Trim(); }
+    // The button that Enter presses.
+    public static string Preselected(string title) {
+      var buttons = Inside(Box(title), "Button");
+      int id = (int)((long)SendMessage(Box(title), 0x0400, IntPtr.Zero, IntPtr.Zero) & 0xFFFF); // DM_GETDEFID
+      var button = buttons.Count == 1 ? buttons[0] : buttons.Find(b => GetDlgCtrlID(b) == id);
+      return button == IntPtr.Zero ? "" : Text(button).Replace("&", "");
+    }
+    public static bool Press(string title, string label) {
+      var button = Inside(Box(title), "Button").Find(b => Text(b).Replace("&", "") == label);
+      return button != IntPtr.Zero && PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero); // BM_CLICK
+    }
+  }
+}
+'@
+function Answer-Message([string] $Title, [string] $Says, [string] $Answer, [string] $Preselected = $Answer, [int] $Seconds = 60) {
+  $words = Wait-Until "a message that says '$Says'" $Seconds {
+    $open = [NetSwitchSuite.Screen]::Words($Title)
+    if ($open.Contains($Says)) { return $open }
+    if ($open) { throw "this is open instead: $open" }
+  }
+  $default = [NetSwitchSuite.Screen]::Preselected($Title)
+  if ($default -ne $Preselected) { throw "Enter would answer '$default', not '$Preselected', to: $words" }
+  if (-not [NetSwitchSuite.Screen]::Press($Title, $Answer)) { throw "No '$Answer' to press at: $words" }
+  Wait-Until "that message closes after $Answer" 15 { [NetSwitchSuite.Screen]::Words($Title) -ne $words } | Out-Null
+  Write-Host "  answered $Answer to: $words"
+}
+
+# Uninstalls by hand, as from Windows' Settings, and deletes the settings too.
+function Invoke-UninstallerByHand([string] $LogName) {
+  $logPath = Join-Path $diagDir $LogName
+  Start-Process -FilePath (Join-Path $appDir 'unins000.exe') -ArgumentList "`"/LOG=$logPath`""
+  Answer-Message 'Net Switch Uninstall' 'Are you sure you want to completely remove Net Switch' 'Yes' -Preselected 'No'
+  Answer-Message 'Net Switch Uninstall' 'Undo the Windows settings Net Switch changed' 'Yes'
+  Answer-Message 'Net Switch Uninstall' 'Also delete your lines, app choices and usage?' 'Yes' -Preselected 'No'
+  Answer-Message 'Net Switch Uninstall' 'Net Switch was successfully removed from your computer.' 'OK' -Seconds 90
+  Wait-Until "$appDir goes" 25 { -not (Test-Path -LiteralPath $appDir) } | Out-Null
+  return $logPath
 }
 
 function Invoke-SilentUninstaller([string] $LogName) {
@@ -570,10 +642,26 @@ setInterval(() => {}, 60000);
   Invoke-SilentUninstaller -LogName 'case1-uninstall-1.0.0.log' | Out-Null
   if (Get-Service -Name 'NetSwitch' -ErrorAction SilentlyContinue) { throw 'Case 1: NetSwitch service survived uninstall' }
   if (Get-Service -Name 'NetSwitchEngine' -ErrorAction SilentlyContinue) { throw 'Case 1: NetSwitchEngine service survived uninstall' }
-  if (Test-Path -LiteralPath $machineData) { throw "Case 1: $machineData survived clean uninstall" }
   if (-not (Test-Path -LiteralPath (Join-Path $userData 'settings.json') -PathType Leaf)) {
     throw 'Case 1: %LOCALAPPDATA%\Net Switch\settings.json was not retained across uninstall'
   }
+  if ((Get-ItemProperty -LiteralPath $runKeyPath).PSObject.Properties['NetSwitch']) { throw 'Case 1: Windows still opens Net Switch at sign-in after uninstalling' }
+
+  # An uninstall that asks nobody keeps the lines and app choices, and
+  # installing again goes on with them.
+  Invoke-SilentInstaller -ExePath $setup100 -LogName 'case1-install-again.log' | Out-Null
+  $kept1 = Get-Content -LiteralPath (Join-Path $machineData 'settings.json') -Raw | ConvertFrom-Json
+  if (($kept1.lines | ConvertTo-Json -Compress) -ne ($migratedSettings1.lines | ConvertTo-Json -Compress) -or
+      $kept1.appLines.PSObject.Properties[$pinnedExe].Value -ne $secondLineId1) {
+    throw "Case 1: installing again lost the lines or app choices: $($kept1 | ConvertTo-Json -Depth 5 -Compress)"
+  }
+  if ((Get-ItemProperty -LiteralPath $runKeyPath -Name 'NetSwitch' -ErrorAction Stop).NetSwitch -ne $expectedRunVal) {
+    throw 'Case 1: Windows does not open Net Switch at sign-in after installing again'
+  }
+  Start-Process -FilePath (Join-Path $appDir 'netswitch-desktop.exe') -ArgumentList '--background'
+  Wait-Until 'routing on with the lines from before' 60 { (& $ctl100 status | ConvertFrom-Json).routing -eq 'on' } | Out-Null
+  # curl is the app this case put on the second line.
+  Assert-RoutedEcho 'Case 1 (installed again)' $secondaryIsp -ViaCurl
   $passedCases += 1
   Write-Host 'CASE 1 PASS'
 
@@ -775,9 +863,17 @@ setInterval(() => {}, 60000);
   # The engine makes a folder of its own when routing starts.
   if (-not (Test-Path -LiteralPath $engineData)) { throw "Case 3: routing is on without $engineData" }
 
-  $uninsLog3 = Invoke-SilentUninstaller -LogName 'case3-uninstall-1.0.1.log'
+  # Until 1.2.4 the services were gone before anybody had answered.
+  $running3 = (Get-CimInstance Win32_Service -Filter "Name = 'NetSwitch'").ProcessId
+  Start-Process -FilePath (Join-Path $appDir 'unins000.exe')
+  Answer-Message 'Net Switch Uninstall' 'Are you sure you want to completely remove Net Switch' 'No'
+  Wait-Until 'the uninstaller ends after No' 15 { -not (Get-Process -Name '_unins*') } | Out-Null
+  if ((Get-CimInstance Win32_Service -Filter "Name = 'NetSwitch'").ProcessId -ne $running3) { throw 'Case 3: No to uninstalling still stopped Net Switch' }
+  Assert-RoutedEcho 'Case 3 (after No to uninstalling)'
+
+  $uninsLog3 = Invoke-UninstallerByHand -LogName 'case3-uninstall-1.0.1.log'
   $uninsText3 = Get-Content -LiteralPath $uninsLog3 -Raw
-  if ($uninsText3 -notmatch 'Net Switch Windows restore result: 0') {
+  if ($uninsText3 -notmatch 'Net Switch restore-windows result: 0') {
     throw "Case 3: uninstall log did not record successful native restore-windows:`n$uninsText3"
   }
   foreach ($left in $machineData, $engineData, 'HKLM:\SOFTWARE\NetSwitch.ControlDirectoryCertificates.v1') {
@@ -889,7 +985,6 @@ setInterval(() => {}, 60000);
   Invoke-SilentUninstaller -LogName 'case5-uninstall-1.0.0.log' | Out-Null
   if (Get-Service -Name 'NetSwitch' -ErrorAction SilentlyContinue) { throw 'Case 5: NetSwitch service survived uninstall' }
   if (Get-Service -Name 'NetSwitchEngine' -ErrorAction SilentlyContinue) { throw 'Case 5: NetSwitchEngine service survived uninstall' }
-  if (Test-Path -LiteralPath $machineData) { throw "Case 5: $machineData survived uninstall" }
   $passedCases += 1
   Write-Host 'CASE 5 PASS'
 
@@ -901,10 +996,18 @@ setInterval(() => {}, 60000);
   $passedCases += 1
   Write-Host 'CASE 6 PASS'
 
-  if ($passedCases -ne 6) {
-    throw "Expected 6 passed installer cases, got $passedCases"
+  # =========================================================================
+  # CASE 7: A service that can't start, and a time zone nobody listed
+  # =========================================================================
+  Write-Host "=== CASE 7: what people see when Net Switch's service can't start ==="
+  . (Join-Path $PSScriptRoot 'test-installer-failed-start.ps1')
+  $passedCases += 1
+  Write-Host 'CASE 7 PASS'
+
+  if ($passedCases -ne 7) {
+    throw "Expected 7 passed installer cases, got $passedCases"
   }
-  Write-Host "INSTALLER SUITE SUMMARY ($Arch): $passedCases/6 cases passed"
+  Write-Host "INSTALLER SUITE SUMMARY ($Arch): $passedCases/7 cases passed"
   if ($Cases -eq 'all') {
     . (Join-Path $PSScriptRoot 'test-signed-updates.ps1')
   }

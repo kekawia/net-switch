@@ -232,7 +232,7 @@ test('the installer jobs of a pull request run every installer case', () => {
   assert.deepEqual(cases('push').sort(), cases('pull_request').sort(), 'a merge to main runs the same jobs');
   assert.match(jobText('ci', 'installer-cases'), /test-windows-installer\.ps1 -Arch x64 -Cases \$\{\{ matrix\.cases \}\}$/m);
   assert.match(read('scripts/test-windows-installer.ps1'), /\[ValidateSet\('all', 'migration', 'signed-updates', 'updater-deaths'\)\] \[string\] \$Cases = 'all'$/m);
-  assert.match(read('scripts/test-windows-installer.ps1'), /if \(\$passedCases -ne 6\) \{/);
+  assert.match(read('scripts/test-windows-installer.ps1'), /if \(\$passedCases -ne 7\) \{/);
   assert.match(read('scripts/test-signed-updates.ps1'), /^\$signedExpected = switch \(\$Cases\) \{ 'signed-updates' \{ 11 \} 'updater-deaths' \{ 7 \} default \{ 18 \} \}$/m);
 });
 

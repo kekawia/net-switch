@@ -432,3 +432,27 @@ func setOwnerRunKey(ownerSID, appDir string, on bool) error {
 	value := windows.ComposeCommandLine([]string{exe, "--background"})
 	return writeRawOwnerRunKey(ownerSID, value, true)
 }
+
+// signInFile names the owner for whom Windows opened Net Switch at sign-in when
+// it was uninstalled. That choice lives in an entry of Windows' that mustn't
+// outlive the program, so installing again takes it from here.
+const signInFile = "sign-in.json"
+
+func stopOpeningAtSignIn(store, ownerSID string) {
+	if _, on, err := readOwnerRunKey(ownerSID); err == nil && on {
+		_ = Save(filepath.Join(store, signInFile), ownerSID)
+	}
+	_ = setOwnerRunKey(ownerSID, "", false)
+}
+
+func openAtSignInAgain(store, ownerSID, appDir string) {
+	file := filepath.Join(store, signInFile)
+	var was string
+	if Read(file, &was) != nil {
+		return
+	}
+	if ownerSID != "" && was == ownerSID {
+		_ = setOwnerRunKey(ownerSID, appDir, true)
+	}
+	_ = os.Remove(file)
+}

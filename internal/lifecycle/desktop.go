@@ -16,9 +16,12 @@ import (
 	"github.com/kekawia/net-switch/internal/service"
 )
 
-// Offline tests replace the transport; production always authenticates the
-// real service endpoint.
-var dialIPC = localipc.Dial
+// Offline tests replace the transport and the service manager; production
+// always authenticates the real service endpoint.
+var (
+	dialIPC         = localipc.Dial
+	activateControl = service.Activate
+)
 
 func controlEndpoint(kind string) localipc.Endpoint {
 	return localipc.Endpoint{Path: localipc.DefaultPath(kind), Kind: kind, Service: service.Control}
@@ -33,7 +36,7 @@ func ConnectDesktop(ctx context.Context, status bool) (*RPC, error) {
 	}
 	conn, err := dialIPC(ctx, controlEndpoint(kind))
 	if !status && localipc.Unavailable(err) {
-		if activateErr := service.Activate(ctx); activateErr != nil {
+		if activateErr := activateControl(ctx); activateErr != nil {
 			return nil, activateErr
 		}
 		for localipc.Unavailable(err) {
@@ -126,6 +129,7 @@ type desktopRuntime struct {
 	rpc         *RPC
 	client      *desktop.Client
 	refreshCh   chan struct{}
+	updating    atomic.Bool // an update was being installed when Control last answered
 	quitting    atomic.Bool
 	restarting  atomic.Bool
 	restartShow atomic.Bool
@@ -197,9 +201,47 @@ func (r *desktopRuntime) refreshToken(ctx context.Context) (string, bool) {
 
 const notResponding = "Net Switch isn’t responding."
 
-// desktopRetryMax is the longest the desktop waits before it tries to reach
-// Control again. An update waits longer than this for the desktop.
-const desktopRetryMax = 30 * time.Second
+const (
+	// desktopRetryMax is the longest the desktop waits before it tries to
+	// reach Control again. An update waits longer than this for the desktop.
+	desktopRetryMax = 30 * time.Second
+	// Somebody who opens Net Switch while its service stops right after every
+	// start, or isn't there, is told once the first few tries have failed.
+	brokenPatience = 15 * time.Second
+	// A service that a busy PC is still starting, or that is being updated,
+	// comes back by itself.
+	slowPatience = 2 * time.Minute
+)
+
+// controlWait is the wait for a Control that can't be reached: when to try
+// again, and what somebody who opens Net Switch meanwhile is told.
+type controlWait struct {
+	since time.Time     // when Control last answered, or this program started
+	pause time.Duration // before the next try
+	asked bool          // somebody opened Net Switch and has seen nothing yet
+}
+
+// tryAgain holds the next try after one failed, until somebody opens Net
+// Switch at the latest. It is false once the program should end.
+func (w *controlWait) tryAgain(ctx context.Context, failed error, updating bool, opened <-chan struct{}) bool {
+	patience := brokenPatience
+	if updating || service.StillStarting(failed) {
+		patience = slowPatience
+	}
+	if w.asked && time.Since(w.since) >= patience {
+		w.asked = false
+		showCannotStart(failed)
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-opened:
+		w.asked = true
+	case <-time.After(w.pause):
+		w.pause = min(w.pause*2, desktopRetryMax)
+	}
+	return true
+}
 
 func (r *desktopRuntime) runAction(key string, timeout time.Duration, fn func(context.Context, *desktop.Client) error) {
 	r.mu.Lock()
@@ -329,31 +371,35 @@ func desktopRun(ctx context.Context, show, signIn bool) (result error) {
 	// Only the sign-in entry point requests automatic routing. Reopening a
 	// window must preserve an explicit Turn off or a latched recovery error.
 	first := signIn
-	wantInitialShow := show
-	backoff := time.Second
+	wait := controlWait{since: time.Now(), pause: time.Second, asked: show}
+	tryAgain := func(err error) bool {
+		if rt.quitting.Load() || runCtx.Err() != nil {
+			return false
+		}
+		fmt.Println("Net Switch is not ready; retrying:", err)
+		return wait.tryAgain(runCtx, err, rt.updating.Load(), showReq)
+	}
 	for runCtx.Err() == nil {
 		connectCtx, stop := context.WithTimeout(runCtx, 40*time.Second)
 		// The owner uses the protected endpoint first. Public status load
 		// cannot prevent a desktop from obtaining its own reserved slot.
 		status, err := ConnectDesktop(connectCtx, false)
 		if err != nil {
-			if err = service.Activate(connectCtx); err == nil {
+			if err = activateControl(connectCtx); err == nil {
 				status, err = ConnectDesktop(connectCtx, false)
 			}
 			if err != nil {
-				status, err = ConnectDesktop(connectCtx, true)
+				// Without an answer here either, the first error says why.
+				if public, publicErr := ConnectDesktop(connectCtx, true); publicErr == nil {
+					status, err = public, nil
+				}
 			}
 		}
 		if err != nil {
 			stop()
-			if rt.quitting.Load() || runCtx.Err() != nil {
+			if !tryAgain(err) {
 				return nil
 			}
-			fmt.Println("Net Switch is not ready; retrying:", err)
-			if localipc.Pause(runCtx, backoff) != nil {
-				return nil
-			}
-			backoff = min(backoff*2, desktopRetryMax)
 			continue
 		}
 		var state struct {
@@ -364,13 +410,9 @@ func desktopRun(ctx context.Context, show, signIn bool) (result error) {
 		status.Close()
 		if err != nil {
 			stop()
-			if rt.quitting.Load() || runCtx.Err() != nil {
+			if !tryAgain(err) {
 				return nil
 			}
-			if localipc.Pause(runCtx, backoff) != nil {
-				return nil
-			}
-			backoff = min(backoff*2, desktopRetryMax)
 			continue
 		}
 		if state.Owner.User == "" || state.Owner.User != CurrentUser() {
@@ -425,15 +467,12 @@ func desktopRun(ctx context.Context, show, signIn bool) (result error) {
 		rpc, err := ConnectDesktop(connectCtx, false)
 		stop()
 		if err != nil {
-			if rt.quitting.Load() || runCtx.Err() != nil {
-				return nil
-			}
-			if localipc.Pause(runCtx, backoff) != nil {
+			if !tryAgain(err) {
 				return nil
 			}
 			continue
 		}
-		backoff = time.Second
+		wait.pause = time.Second
 		registered := false
 		// Keep the sign-in intent until the server has acknowledged it.
 		if first {
@@ -450,10 +489,7 @@ func desktopRun(ctx context.Context, show, signIn bool) (result error) {
 				first = false
 			case err != nil:
 				rpc.Close()
-				if rt.quitting.Load() || runCtx.Err() != nil {
-					return nil
-				}
-				if localipc.Pause(runCtx, backoff) != nil {
+				if !tryAgain(err) {
 					return nil
 				}
 				continue
@@ -462,15 +498,11 @@ func desktopRun(ctx context.Context, show, signIn bool) (result error) {
 				registered = true
 			}
 		}
-		err = desktopSession(runCtx, rt, rpc, wantInitialShow, registered, showReq)
-		wantInitialShow = false
+		err = desktopSession(runCtx, rt, rpc, &wait, registered, showReq)
 		rpc.Close()
-		if rt.quitting.Load() || runCtx.Err() != nil {
-			return nil
-		}
-		fmt.Println("Net Switch connection lost; reconnecting:", err)
+		wait.since = time.Now()
 		first = false
-		if err := localipc.Pause(runCtx, time.Second); err != nil {
+		if !tryAgain(err) {
 			return nil
 		}
 	}
@@ -483,7 +515,11 @@ var showRejectedSignIn = func(message string) {
 	go func() { _ = ShowStatus(message) }()
 }
 
-func desktopSession(ctx context.Context, rt *desktopRuntime, rpc *RPC, show, registered bool, showReq <-chan struct{}) error {
+// showCannotStart tells somebody who opened Net Switch why no window comes. The
+// desktop keeps trying meanwhile.
+var showCannotStart = sayCannotStart
+
+func desktopSession(ctx context.Context, rt *desktopRuntime, rpc *RPC, wait *controlWait, registered bool, showReq <-chan struct{}) error {
 	var session struct {
 		Token string `json:"token"`
 		URL   string `json:"url"`
@@ -520,10 +556,10 @@ func desktopSession(ctx context.Context, rt *desktopRuntime, rpc *RPC, show, reg
 
 	if ui != nil {
 		ui.SetSession(session.URL, session.Token, session.Owner)
-		if show {
+		if wait.asked {
 			ui.ShowWindow("")
 		}
-	} else if show {
+	} else if wait.asked {
 		var code string
 		if err := rpc.Call(ctx, map[string]any{"method": "pair"}, &code); err != nil {
 			return err
@@ -532,6 +568,7 @@ func desktopSession(ctx context.Context, rt *desktopRuntime, rpc *RPC, show, reg
 			return err
 		}
 	}
+	wait.asked = false
 
 	sessCtx, cancelSess := context.WithCancel(ctx)
 	var wg sync.WaitGroup
@@ -551,6 +588,9 @@ func desktopSession(ctx context.Context, rt *desktopRuntime, rpc *RPC, show, reg
 				state, fetchErr := client.FetchState(sessCtx)
 				if rt.quitting.Load() || sessCtx.Err() != nil {
 					return
+				}
+				if fetchErr == nil && state != nil {
+					rt.updating.Store(desktop.UpdateRunning(state))
 				}
 				ui.UpdateState(state, fetchErr == nil && state != nil)
 			}
