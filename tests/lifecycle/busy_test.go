@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kekawia/net-switch/internal/engine/host"
+	"github.com/kekawia/net-switch/internal/service"
 )
 
 // keepProcessorsBusy makes the PC read as full without holding anything up:
@@ -71,6 +72,7 @@ func nativeLateAnswers(t *testing.T, ctx context.Context, fixture tunFixture, da
 	recovery := newNativeRecoveryTimer()
 	const bound = 28 * time.Second
 	wait(t, "a slow engine is ended once the PC has time", bound, gone)
+	wait(t, "supervisor finishes", bound, func() bool { s, err := service.Query(service.Engine); return err == nil && s.Stopped })
 	waitNativeCleanup(t, fixture, data, c.instance)
 	nativeFreshFlow(t, fixture, ctx, "late-answers", recovery, bound)
 	out, err := host.ReadOutcome(data, c.instance)
