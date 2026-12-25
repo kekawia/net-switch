@@ -3958,10 +3958,11 @@ function buildCapControls(line, busy, meteredHelp) {
 
 function buildRemoveConfirm(line, index, main, busy) {
   const nextDefault = line.id === main?.id ? (primaryPhysLine()?.id !== line.id ? primaryPhysLine() : allLines().find((item) => item.id !== line.id)) : main;
+  const stillShared = combining() && sharingLines().filter((item) => item.id !== line.id).length > 1;
   const goes = nextDefault
     ? line.id === main?.id
-      ? `The ${nextDefault.label} becomes the main line, and this line’s apps go to it.`
-      : `Its apps go to the ${nextDefault.label}.`
+      ? `The ${nextDefault.label} becomes the main line, and this line’s apps go to ${stillShared ? 'Shared' : 'it'}.`
+      : `Its apps go to ${stillShared ? 'Shared' : `the ${nextDefault.label}`}.`
     : '';
   return h(
     'div',
