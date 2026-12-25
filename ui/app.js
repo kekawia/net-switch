@@ -1843,7 +1843,8 @@ function renderNotices() {
           : line.blocked
             ? `Its apps are paused until the cap resets ${resetText(line)}${blocksOnDrop(line) ? '' : ', because no other line can take over'}.`
             : `It’s still in use, because no other line can take over. The cap resets ${resetText(line)}.`;
-        const used = notice('cap', `The ${line.label} has used its ${formatData(line.cap.bytes)} for ${periodWord(line.cap)}. ${where}`, [
+        const name = isVirtualLine(line) ? line.label : `The ${line.label}`;
+        const used = notice('cap', `${name} has used its ${formatData(line.cap.bytes)} for ${periodWord(line.cap)}. ${where}`, [
             h('button', {
               class: 'button',
               type: 'button',
