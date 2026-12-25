@@ -169,7 +169,7 @@ wv.postMessage(JSON.stringify({ type: 'netswitch-ready' }));
 	case report = <-reports:
 	case r := <-fallback:
 		t.Fatalf("unexpected WebView2 fallback: %s", r)
-	case <-time.After(20 * time.Second):
+	case <-time.After(browserStart):
 		t.Fatalf("timed out waiting for the page to hear about its window: %s, page asked for = %v", startStage(win), asked.Load())
 	}
 	exitWatch := watchWebViewBrowserExit(t, win)
