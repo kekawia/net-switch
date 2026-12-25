@@ -387,7 +387,7 @@ func (c *Core) State() map[string]any {
 		"measuring": routing && c.monitorFailures < 3,
 		"proxyPort": s.ProxyPort, "ipv6": ipv6, "retryAt": retryAt,
 	}
-	if s.VPNFirewall != nil {
+	if wanted && steppedAside(s) { // turned off, nothing waits for the VPN
 		routingState["vpnFirewall"] = s.VPNFirewall
 	}
 	features := map[string]any{"reconnect": true, "combine": true, "lines": true, "installedApps": true}

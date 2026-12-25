@@ -386,6 +386,7 @@ function colorOf(id) {
 function lineIcon(kind, line = null) {
   if (line?.vpn) return 'vpn';
   if (line?.proxy) return 'proxy';
+  if (kind === 'dialup') return 'wired'; // over the cable to a modem
   return ['wired', 'wifi', 'phone'].includes(kind) ? kind : 'other';
 }
 
@@ -486,14 +487,11 @@ function routingSummary() {
   if (status === 'starting') return ['Starting routing…', 'idle'];
   if (status === 'stopping') return ['Turning off routing…', 'idle'];
   if (status === 'off') return ['Routing off', 'idle'];
+  if (heldBy()) return [`Paused by ${heldBy()}’s kill switch`, 'warn'];
   if (status === 'error') return ['Routing stopped', 'down'];
   const list = allLines();
   const main = mainLine();
   if (!main || list.length === 1) return ['Routing on', 'ok'];
-  if (state.routing?.vpnFirewall?.steppedOut) {
-    const blocker = state.routing.vpnFirewall.blocker || 'VPN';
-    return [`Paused · ${blocker} kill switch`, 'warn'];
-  }
   const other = standIn(main);
   if (other) return [`Routing on · running on the ${other.label}`, 'warn'];
   const online = list.filter(lineUp).length;
@@ -507,6 +505,14 @@ function routingSummary() {
 
 function routingOn() {
   return state?.routing.status === 'on';
+}
+
+// The VPN whose kill switch keeps Net Switch from routing, or null. The engine
+// calls it "VPN firewall" when it can't tell which one it is.
+function heldBy() {
+  const firewall = state?.routing.vpnFirewall;
+  if (!firewall?.steppedOut) return null;
+  return firewall.blocker && firewall.blocker !== 'VPN firewall' ? firewall.blocker : 'your VPN';
 }
 
 // Routing is on and the engine is answering, so the speeds shown are current.
@@ -1754,7 +1760,16 @@ function renderNotices() {
   }
   if (state && !unreachable && !outdated) {
     const { routing } = state;
-    if (routing.status === 'error' && routing.error) {
+    if (heldBy()) {
+      const vpn = heldBy();
+      list.push(
+        notice(
+          'setup',
+          `${vpn[0].toUpperCase()}${vpn.slice(1)}’s kill switch blocks Net Switch, so your PC uses the VPN alone. Net Switch starts again by itself when the VPN is off. To use both at once, turn off the VPN’s kill switch.`,
+          [actionButton('Try again', 'Starting…', 'retry', () => api('/api/routing', { on: true }))],
+        ),
+      );
+    } else if (routing.status === 'error' && routing.error) {
       const [first, ...rest] = routing.error.split('\n');
       // Once Net Switch has stopped trying, Turn on in the top bar is the retry.
       const canRetry = (state.elevated || state.mode === 'proxy') && routingWanted();
@@ -1784,18 +1799,6 @@ function renderNotices() {
         ]),
       );
     }
-    // A line that used up its data cap: its apps moved, and the person may want to raise it.
-    if (routing.vpnFirewall?.steppedOut) {
-      // "VPN firewall" is the engine's word when it can't tell which VPN it is.
-      const named = routing.vpnFirewall.blocker;
-      const blocker = named && named !== 'VPN firewall' ? named : 'Your VPN';
-      list.push(
-        notice(
-          'setup',
-          `${blocker}’s kill switch blocks Net Switch. Routing paused so your VPN still works. Turn off its kill switch, or use WireGuard with Table = off.`,
-        ),
-      );
-    }
     if (routing.status === 'on') {
       for (const line of allLines()) {
         if (!isVirtualLine(line) || !line.blocked || line.exhausted) continue;
@@ -1817,6 +1820,7 @@ function renderNotices() {
           ),
         );
       }
+      // A line that used up its data cap: its apps moved, and the person may want to raise it.
       for (const line of allLines()) {
         if (!line.exhausted || !line.cap) continue;
         const other = standIn(line);
@@ -2490,18 +2494,27 @@ function renderApps() {
   renderEmpty(apps.length === 0);
 }
 
-// What the list says instead of apps: routing off, starting or stopping, or no app online.
+// What the list says instead of apps: routing off, paused by a VPN, starting or stopping, or no app online.
+let startingSince = null;
 function renderEmpty(isEmpty) {
   // Stopped for good after failing reads as off: every app uses Windows' connection.
   const status = state.routing.status === 'error' && !routingWanted() ? 'off' : state.routing.status;
+  startingSince = status === 'starting' ? (startingSince ?? Date.now()) : null;
+  const held = heldBy() !== null;
   let signature = '';
   let text = '';
-  if (status === 'off' && routingWanted() && allLines().length === 0) {
+  if (held) {
+    signature = 'held';
+    text = 'Routing is paused. Every app uses your VPN.';
+  } else if (status === 'off' && routingWanted() && allLines().length === 0) {
     signature = 'no line';
     text = 'Net Switch has no line yet. Add one above, and routing starts by itself.';
   } else if (status === 'off') {
     signature = 'off';
     text = `Routing is off. Every app uses ${normalConnection()}.`;
+  } else if (status === 'starting' && Date.now() - startingSince > 10_000) {
+    signature = 'starting slowly';
+    text = 'Still starting. This can take longer while your PC is busy. Your internet works meanwhile.';
   } else if (status === 'starting') {
     signature = 'starting';
     text = 'Starting routing…';
@@ -2515,7 +2528,7 @@ function renderEmpty(isEmpty) {
     els.listMessage.dataset.signature = signature;
   }
   // While routing is off the apps' choices still count, but the list makes way for why nothing moves.
-  els.apps.hidden = status === 'off' || isEmpty;
+  els.apps.hidden = status === 'off' || held || isEmpty;
   const showEmpty = isEmpty && status === 'on';
   els.empty.hidden = !showEmpty;
   if (showEmpty && !els.empty.hasChildNodes()) {

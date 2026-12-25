@@ -477,6 +477,7 @@ func TestStateSurfacesVPNFirewallAndUnsupportedUDPWithoutTouchingPhysicalShape(t
 	eng.mu.Unlock()
 
 	c.mu.Lock()
+	c.wanted = true
 	c.unsupportedUDP = flows.UnsupportedUDPSummary{
 		Total: 7,
 		Lines: map[string]uint64{pxID: 7},

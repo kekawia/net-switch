@@ -67,6 +67,13 @@ func TestRoutingWaitsForAKillSwitchAndComesBack(t *testing.T) {
 	if starts() != 1 || len(c.failureTimes) != 0 {
 		t.Fatalf("an hour with the VPN on: starts=%d failures=%v", starts(), c.failureTimes)
 	}
+	// Turned off, nothing waits for the VPN any more, though its kill switch is
+	// still there.
+	c.wanted = false
+	if got := c.State()["routing"].(map[string]any)["vpnFirewall"]; got != nil {
+		t.Fatalf("turned off, the window still hears about the kill switch: %v", got)
+	}
+	c.wanted = true
 	// The engine's own watch reports routing off.
 	e.refuse, e.s.Status, e.s.Error, e.s.VPNFirewall = nil, "off", nil, nil
 	superviseFor(c, clock, 1)

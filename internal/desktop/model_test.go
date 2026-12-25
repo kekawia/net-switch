@@ -560,19 +560,25 @@ func TestFlyoutVPNAndProxyLinesAndFirewall(t *testing.T) {
 		t.Fatalf("disconnected blocked VPN mismatch: line=%+v health=%q", downView.Lines[1], downView.Health)
 	}
 
-	// 4. VPN kill switch stepped out: warning footer + warning header tone.
-	fwState := testState("on", "", []map[string]any{cable, vpn}, nil, nil)
-	fwState["routing"].(map[string]any)["vpnFirewall"] = map[string]any{"steppedOut": true, "blocker": "Proton VPN"}
+	// 4. A VPN's kill switch holds routing: a warning, not a failure, and the
+	// apps' place says what they use meanwhile.
+	fwState := testState("error", "", []map[string]any{cable, vpn}, waiting, nil)
+	held := fwState["routing"].(map[string]any)
+	held["wanted"], held["error"] = true, "Proton VPN's kill switch blocks Net Switch. Routing is paused so your VPN keeps working."
+	held["vpnFirewall"] = map[string]any{"steppedOut": true, "blocker": "Proton VPN"}
 	fwView := FlyoutFromState(fwState)
+	if fwView.Body != "Routing is paused. Every app uses your VPN." || fwView.ShowApps {
+		t.Fatalf("the apps' place says %q, with apps=%t", fwView.Body, fwView.ShowApps)
+	}
 	if fwView.Notice != "Proton VPN’s kill switch blocks Net Switch, so your PC uses the VPN alone. Net Switch starts again by itself when the VPN is off." || fwView.NoticeTone != "warn" {
 		t.Fatalf("vpnFirewall notice mismatch: %q (%s)", fwView.Notice, fwView.NoticeTone)
 	}
-	fwState["routing"].(map[string]any)["vpnFirewall"] = map[string]any{"steppedOut": true, "blocker": "VPN firewall"}
+	if fwView.HealthTone != "warning" || fwView.Health != "Proton VPN’s kill switch paused routing" {
+		t.Fatalf("vpnFirewall flyout mismatch: healthTone=%q health=%q", fwView.HealthTone, fwView.Health)
+	}
+	held["vpnFirewall"] = map[string]any{"steppedOut": true, "blocker": "VPN firewall"}
 	if got := FlyoutFromState(fwState).Notice; got != "Your VPN’s kill switch blocks Net Switch, so your PC uses the VPN alone. Net Switch starts again by itself when the VPN is off." {
 		t.Fatalf("unnamed VPN notice = %q", got)
-	}
-	if fwView.HealthTone != "warning" || fwView.Health != "Proton VPN kill switch paused routing" {
-		t.Fatalf("vpnFirewall flyout mismatch: healthTone=%q health=%q", fwView.HealthTone, fwView.Health)
 	}
 	if got := TrayFromState(fwState).Status; got != "Net Switch: paused by your VPN" {
 		t.Fatalf("the icon says %q", got)

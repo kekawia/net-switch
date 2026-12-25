@@ -155,7 +155,7 @@ func TrayFromState(state map[string]any) TrayView {
 	if !ok {
 		headline = "Net Switch"
 	}
-	if flagVal(childMap(routing, "vpnFirewall"), "steppedOut") {
+	if heldBy(routing) != "" {
 		headline = "Net Switch: paused by your VPN"
 	}
 	if textVal(state, "mode") == "proxy" {
