@@ -41,6 +41,7 @@ type Line struct {
 	ID        LineID
 	Interface string
 	VPN       bool
+	LeftOut   []netip.Prefix // what a VPN's list of routes leaves out
 	Proxy     *platform.ProxyLine
 }
 

@@ -234,6 +234,74 @@ func TestVPNAndProxyMainLineBlockWhenDown(t *testing.T) {
 	}
 }
 
+// The VPN every app follows carries neither its own packets to its server nor
+// what its route list leaves out. Both go out next to it, as without Net
+// Switch, also while it is down: it could never connect again otherwise.
+func TestWhatAVPNCannotCarryGoesOutNextToIt(t *testing.T) {
+	tunnel := platform.Owner{AppID: "wireguard", Tunnel: true}
+	browser := platform.Owner{AppID: "browser"}
+	server := Destination{AddrPort: netip.MustParseAddrPort("203.0.115.1:51820")}
+	leftOut := Destination{AddrPort: netip.MustParseAddrPort("203.0.114.7:22")}
+	elsewhere := Destination{AddrPort: netip.MustParseAddrPort("9.9.9.9:443")}
+	base := Config{Lines: []platform.Line{
+		{ID: "vpn", VPN: true, LeftOut: []netip.Prefix{netip.MustParsePrefix("203.0.114.7/32")}},
+		{ID: "proxy", Proxy: &platform.ProxyLine{Protocol: "socks5", Server: "127.0.0.1:1080", Carrier: "local"}},
+		{ID: "cable"}, {ID: "wifi"},
+	}, AppLines: map[string]string{"pinned": "vpn", "game": "wifi"}}
+	decide := func(c Config, owner platform.Owner, port uint16, to Destination) string {
+		t.Helper()
+		d, _, err := compile(t, c).DecideWith(owner, port, to.AddrPort.Addr().Is6(), to, 1, nil)
+		if err != nil {
+			return err.Error()
+		}
+		return d.Line
+	}
+	down := base
+	down.Blocked = []string{"vpn"}
+	moved := down
+	moved.Lanes = map[string]string{"cable": "wifi"}
+	only := base
+	only.Lines = []platform.Line{{ID: "vpn", VPN: true}}
+	chosen := base
+	chosen.Lines = []platform.Line{{ID: "cable"}, {ID: "vpn", VPN: true, LeftOut: base.Lines[0].LeftOut}, {ID: "wifi"}}
+	carried := base
+	carried.AppLines = map[string]string{"wireguard": "wifi"}
+	server6 := Destination{AddrPort: netip.MustParseAddrPort("[2001:db8::7]:51820")}
+	for _, test := range []struct {
+		name   string
+		config Config
+		owner  platform.Owner
+		port   uint16
+		to     Destination
+		want   string
+	}{
+		{"apps follow the VPN", base, browser, 50000, elsewhere, "vpn"},
+		{"the VPN's own packets don't", base, tunnel, 51820, server, "cable"},
+		{"nor while the VPN is down", down, tunnel, 51820, server, "cable"},
+		{"they take over with the main line", moved, tunnel, 51820, server, "wifi"},
+		{"they stay on the line somebody put the VPN on", carried, tunnel, 51820, server, "wifi"},
+		{"other apps get nowhere near its server", down, browser, 50000, server, ErrBlocked.Error()},
+		{"an app reaches what the VPN leaves out", base, browser, 50000, leftOut, "cable"},
+		{"also while the VPN is down", down, browser, 50000, leftOut, "cable"},
+		{"the rest stays blocked then", down, browser, 50000, elsewhere, ErrBlocked.Error()},
+		{"an app put on the VPN stays on it", base, platform.Owner{AppID: "pinned"}, 50000, leftOut, "vpn"},
+		{"an app put on another line stays there", base, platform.Owner{AppID: "game"}, 50000, leftOut, "wifi"},
+		{"no other line to go next to", only, tunnel, 51820, server, "vpn"},
+		{"a VPN for chosen apps changes nothing", chosen, browser, 50000, leftOut, "cable"},
+		{"the VPN's own packets use IPv6 without the apps", base, tunnel, 51820, server6, "cable"},
+		{"also beside a VPN for chosen apps", chosen, tunnel, 51820, server6, "cable"},
+		{"apps don't", base, browser, 50000, server6, ErrIPv6.Error()},
+	} {
+		c := test.config
+		if len(c.Lines) == 1 {
+			c.AppLines = nil
+		}
+		if got := decide(c, test.owner, test.port, test.to); got != test.want {
+			t.Errorf("%s: %s, want %s", test.name, got, test.want)
+		}
+	}
+}
+
 func TestProxyDNSUsesNormalConnectionAndBlockedAppStaysBlocked(t *testing.T) {
 	dnsDest := Destination{AddrPort: netip.MustParseAddrPort("1.1.1.1:53")}
 	webDest := Destination{AddrPort: netip.MustParseAddrPort("1.1.1.1:443")}

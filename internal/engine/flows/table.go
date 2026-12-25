@@ -283,7 +283,7 @@ func (t *Table) Begin(protocol string, tuple platform.Tuple) (flowapi.Ticket, er
 	}
 	// The routed leg determines policy. A test-proxy client may reach us on
 	// IPv4 loopback while asking for IPv6 (or the reverse).
-	if tuple.Destination.Addr().Is6() && !t.policy.IPv6() {
+	if tuple.Destination.Addr().Is6() && !t.policy.IPv6() && !(protocol == "udp" && t.policy.HasVPN()) {
 		t.refusal(protocol).Policy++
 		return nil, policy.ErrIPv6
 	}

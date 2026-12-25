@@ -164,7 +164,7 @@ func NativeRevision(r Revision, rules apppath.Rules) (policy.Revision, error) {
 			return policy.Revision{}, fmt.Errorf("line %q has no interface alias", line.ID)
 		}
 		known[line.ID] = true
-		config.Lines = append(config.Lines, platform.Line{ID: line.ID, Interface: line.Alias, VPN: line.VPN})
+		config.Lines = append(config.Lines, platform.Line{ID: line.ID, Interface: line.Alias, VPN: line.VPN, LeftOut: p.LeftOut[line.ID]})
 	}
 	for _, pin := range p.AppLines {
 		if !known[pin.LineID] || pin.Path == "" {

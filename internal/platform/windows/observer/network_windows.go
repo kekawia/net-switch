@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/kekawia/net-switch/internal/linehealth"
+	"github.com/kekawia/net-switch/internal/prefixes"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -236,14 +237,14 @@ func ReadNetwork() (networkLine, error) {
 		}
 	}
 	var routes *windows.MibIpForwardTable2
-	if err := windows.GetIpForwardTable2(windows.AF_INET, &routes); err != nil {
+	if err := windows.GetIpForwardTable2(windows.AF_UNSPEC, &routes); err != nil {
 		return line, fmt.Errorf("read routes: %w", err)
 	}
 	defer windows.FreeMibTable(unsafe.Pointer(routes))
 	allRoutes := routes.Rows()
 	defaults := []windows.MibIpForwardRow2{}
 	for _, route := range allRoutes {
-		if route.DestinationPrefix.PrefixLength == 0 && routeIPv4(&route.DestinationPrefix.Prefix) == "0.0.0.0" {
+		if to := &route.DestinationPrefix; to.PrefixLength == 0 && to.Prefix.Family == windows.AF_INET && routeIPv4(&to.Prefix) == "0.0.0.0" {
 			defaults = append(defaults, route)
 		}
 	}
@@ -266,7 +267,7 @@ func ReadNetwork() (networkLine, error) {
 	for i := range result.Adapters {
 		result.Adapters[i].IPv6 = globalIPv6[result.Adapters[i].Index]
 	}
-	result.VPNAdapters = collectVPNAdapters(ifRows, addresses, globalIPv6, allRoutes)
+	result.VPNAdapters = collectVPNAdapters(ifRows, addresses, globalIPv6, prefixes.ByInterface(allRoutes))
 	return result, err
 }
 
@@ -443,25 +444,7 @@ func isWindowsVPNRow(row *windows.MibIfRow2, alias, desc string) bool {
 	return false
 }
 
-func collectVPNAdapters(rows []windows.MibIfRow2, addresses map[uint32][]string, globalIPv6 map[uint32]bool, allRoutes []windows.MibIpForwardRow2) []vpnAdapter {
-	hasFull := map[uint32]bool{}
-	hasLower := map[uint32]bool{}
-	hasUpper := map[uint32]bool{}
-	for _, route := range allRoutes {
-		switch route.DestinationPrefix.PrefixLength {
-		case 0:
-			if routeIPv4(&route.DestinationPrefix.Prefix) == "0.0.0.0" && route.Metric < 4096 {
-				hasFull[route.InterfaceIndex] = true
-			}
-		case 1:
-			switch routeIPv4(&route.DestinationPrefix.Prefix) {
-			case "0.0.0.0":
-				hasLower[route.InterfaceIndex] = true
-			case "128.0.0.0":
-				hasUpper[route.InterfaceIndex] = true
-			}
-		}
-	}
+func collectVPNAdapters(rows []windows.MibIfRow2, addresses map[uint32][]string, globalIPv6 map[uint32]bool, routes map[uint64][]netip.Prefix) []vpnAdapter {
 	var out []vpnAdapter
 	for i := range rows {
 		row := &rows[i]
@@ -482,6 +465,7 @@ func collectVPNAdapters(rows []windows.MibIfRow2, addresses map[uint32][]string,
 			ip := own[0]
 			primary = &ip
 		}
+		leftOut, all, ipv6 := prefixes.OfVPN(routes[row.InterfaceLuid], globalIPv6[row.InterfaceIndex])
 		out = append(out, vpnAdapter{
 			Alias:           alias,
 			GUID:            strings.ToUpper(row.InterfaceGuid.String()),
@@ -490,8 +474,10 @@ func collectVPNAdapters(rows []windows.MibIfRow2, addresses map[uint32][]string,
 			Status:          adapterStatus(row),
 			IPv4:            primary,
 			IPv4s:           own,
-			IPv6:            globalIPv6[row.InterfaceIndex],
-			HasDefaultRoute: hasFull[row.InterfaceIndex] || (hasLower[row.InterfaceIndex] && hasUpper[row.InterfaceIndex]),
+			IPv6:            ipv6,
+			HasDefaultRoute: all,
+			LeftOut:         leftOut,
+			Dialup:          row.Type == 23 && row.OperStatus == 1, // IF_TYPE_PPP
 		})
 	}
 	slices.SortFunc(out, func(a, b vpnAdapter) int { return strings.Compare(a.Alias, b.Alias) })

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/kekawia/net-switch/internal/prefixes"
 	"github.com/kekawia/net-switch/internal/wintun"
 	"golang.org/x/sys/windows"
 )
@@ -33,6 +34,7 @@ type Adapter struct {
 	Default6 bool         `json:"default6"`
 	MTU      uint32       `json:"mtu"`
 	Metric   uint32       `json:"metric"`
+	routes   []netip.Prefix
 }
 
 // IP Helper copies these structures during the call. Preserve the compiler's
@@ -106,7 +108,22 @@ func readAdapters() ([]Adapter, error) {
 	default4, default6 := markDefaultLUIDs(routes.Rows())
 	result, err := collectAdapters((*windows.IpAdapterAddresses)(unsafe.Pointer(&words[0])), default4, default6, interfaceGUID)
 	runtime.KeepAlive(words)
+	own := prefixes.ByInterface(routes.Rows())
+	for i := range result {
+		result[i].routes = own[result[i].LUID]
+	}
 	return result, err
+}
+
+var capturePrefixes = CapturePrefixes()
+
+// finerThanCapture reports whether a route of another adapter would win over
+// ours for some of what we capture. A single address is not worth a route: a
+// VPN's own, or a DNS server it adds.
+func finerThanCapture(p netip.Prefix) bool {
+	return !p.IsSingleIP() && slices.ContainsFunc(capturePrefixes, func(c netip.Prefix) bool {
+		return c.Bits() < p.Bits() && c.Contains(p.Addr())
+	})
 }
 
 func collectAdapters(first *windows.IpAdapterAddresses, default4, default6 map[uint64]bool, guidOf func(uint64) (string, error)) ([]Adapter, error) {
@@ -231,43 +248,7 @@ var localRanges = []netip.Prefix{
 // Connected host routes keep local/loopback traffic local. No physical default
 // is deleted or modified.
 func CapturePrefixes() []netip.Prefix {
-	var out []netip.Prefix
-	var visit func(netip.Prefix)
-	visit = func(p netip.Prefix) {
-		split := false
-		for _, local := range localRanges {
-			if p.Addr().Is4() != local.Addr().Is4() {
-				continue
-			}
-			if local.Bits() <= p.Bits() && local.Contains(p.Addr()) {
-				return
-			}
-			if p.Contains(local.Addr()) {
-				split = true
-			}
-		}
-		if !split {
-			out = append(out, p)
-			return
-		}
-		bits := p.Bits() + 1
-		a := p.Addr()
-		b := a.As16()
-		index := p.Bits()
-		if a.Is4() {
-			index += 96
-		}
-		b[index/8] |= 1 << (7 - index%8)
-		right := netip.AddrFrom16(b)
-		if a.Is4() {
-			right = right.Unmap()
-		}
-		visit(netip.PrefixFrom(a, bits))
-		visit(netip.PrefixFrom(right, bits))
-	}
-	visit(netip.MustParsePrefix("0.0.0.0/0"))
-	visit(netip.MustParsePrefix("::/0"))
-	return out
+	return append(prefixes.Without(prefixes.AllIPv4, localRanges), prefixes.Without(prefixes.AllIPv6, localRanges)...)
 }
 
 // markDefaultLUIDs identifies adapters with a native /0 default route or both

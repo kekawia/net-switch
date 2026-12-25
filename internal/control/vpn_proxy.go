@@ -226,6 +226,17 @@ func (c *Core) findVPNAdapterLocked(alias, guid string) map[string]any {
 	return nil
 }
 
+// leftOutLocked is what the route list of a connected VPN line leaves out.
+func (c *Core) leftOutLocked(l lines.Line) []netip.Prefix {
+	var out []netip.Prefix
+	for _, v := range array(c.findVPNAdapterLocked(l.Alias, ptrStringValue(l.GUID))["leftOut"]) {
+		if p, err := netip.ParsePrefix(js.Text(v)); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // appsUseLocked reports whether apps go out over a VPN or proxy line: all that
 // have no line of their own, those put on it, or those of a proxy that goes
 // out over it.
@@ -294,8 +305,8 @@ func (c *Core) blockedTextLocked(l lines.Line, items []lines.Line) string {
 }
 
 func (c *Core) vpnHasIPv6Locked(alias string) bool {
-	if v := c.findVPNAdapterLocked(alias, ""); v != nil && v["ipv6"] == true {
-		return true
+	if v := c.findVPNAdapterLocked(alias, ""); v != nil {
+		return v["ipv6"] == true
 	}
 	for _, a := range c.adapters {
 		if a["alias"] == alias && a["ipv6"] == true {

@@ -315,6 +315,7 @@ jobs:
           go build -trimpath -tags acceptance -o "$RUNNER_TEMP/netswitch-engine-faults" ./cmd/netswitch-engine
           node scripts/engine-notices.mjs "$RUNNER_TEMP/netswitch-engine" --check
           go test -c -o "$RUNNER_TEMP/linux-platform.test" ./internal/engine/linux
+          go test -c -o "$RUNNER_TEMP/linux-control.test" ./internal/lifecycle
       - name: Test Linux kernel interfaces and crash recovery in a private namespace
         if: ${{ matrix.part == 'all' || matrix.part == '1/4' }}
         env:
@@ -322,6 +323,8 @@ jobs:
         run: |
           sudo unshare --net -- env NETSWITCH_ISOLATED_NETNS=1 "$RUNNER_TEMP/linux-platform.test" -test.v
           sudo unshare --net -- "$RUNNER_TEMP/linux-platform.test" -test.run '^TestConcurrentColdHoldersShareDescriptorScans$' -test.count "$COLD_REPEATS" -test.v
+          # /sys shows the interfaces of the namespace it was mounted in.
+          sudo unshare --net --mount -- sh -c 'mount -t sysfs sysfs /sys && NETSWITCH_ISOLATED_NETNS=1 exec "$0" -test.run "^TestNetworkReadingOfRealVPNs$" -test.v' "$RUNNER_TEMP/linux-control.test"
       - name: Check shared TCP setup and lookup races
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.shared_tests && !cancelled() && steps.harness.outcome == 'success' }}
         env:

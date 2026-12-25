@@ -449,6 +449,7 @@ func (s *session) run() {
 		s.refuseSetup(owner.AppID, "generation")
 		return
 	}
+	owner.Tunnel = s.ofTunnel()
 	decision, err := s.resolve(ctx, owner)
 	if err != nil {
 		n.Rejected.Add(1)

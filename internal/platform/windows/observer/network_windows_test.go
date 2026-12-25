@@ -2,9 +2,12 @@ package observer
 
 import (
 	"errors"
+	"fmt"
+	"net/netip"
 	"testing"
 	"unsafe"
 
+	"github.com/kekawia/net-switch/internal/prefixes"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -144,20 +147,23 @@ func TestPolicyAcceptsNumericREGSZ(t *testing.T) {
 	}
 }
 
-func makeIPv4RouteRow(ifIndex uint32, addr [4]byte, prefixLen uint8, metric uint32) windows.MibIpForwardRow2 {
-	var r windows.MibIpForwardRow2
-	r.InterfaceIndex = ifIndex
-	r.DestinationPrefix.PrefixLength = prefixLen
-	r.Metric = metric
-	raw := (*windows.RawSockaddrInet4)(unsafe.Pointer(&r.DestinationPrefix.Prefix))
-	raw.Family = windows.AF_INET
-	raw.Addr = addr
+func makeRouteRow(ifIndex uint32, cidr string, metric uint32) windows.MibIpForwardRow2 {
+	p := netip.MustParsePrefix(cidr)
+	r := windows.MibIpForwardRow2{InterfaceIndex: ifIndex, InterfaceLuid: uint64(ifIndex), Metric: metric}
+	r.DestinationPrefix.PrefixLength = uint8(p.Bits())
+	to := unsafe.Pointer(&r.DestinationPrefix.Prefix)
+	if p.Addr().Is4() {
+		*(*windows.RawSockaddrInet4)(to) = windows.RawSockaddrInet4{Family: windows.AF_INET, Addr: p.Addr().As4()}
+	} else {
+		*(*windows.RawSockaddrInet6)(to) = windows.RawSockaddrInet6{Family: windows.AF_INET6, Addr: p.Addr().As16()}
+	}
 	return r
 }
 
 func makeIfRow(ifIndex, ifType, operStatus uint32, flags uint8, alias, desc string) windows.MibIfRow2 {
 	row := windows.MibIfRow2{
 		InterfaceIndex:              ifIndex,
+		InterfaceLuid:               uint64(ifIndex),
 		Type:                        ifType,
 		AdminStatus:                 1,
 		OperStatus:                  operStatus,
@@ -178,6 +184,11 @@ func TestCollectVPNAdaptersClassifiesDefaultRoutesAndExcludesNonVPN(t *testing.T
 		makeIfRow(15, 6, 1, 0, "vEthernet (Default Switch)", "Hyper-V Virtual Ethernet Adapter"),
 		makeIfRow(16, 23, 2, 0, "WAN Miniport (IKEv2)", "WAN Miniport (IKEv2)"),
 		makeIfRow(17, 6, 1, 1, "Ethernet", "Intel I225-V"),
+		makeIfRow(18, 53, 1, 0, "wg-list", "WireGuard Tunnel"),
+		makeIfRow(19, 53, 1, 0, "Tailscale", "Tailscale Tunnel"),
+		makeIfRow(20, 23, 1, 0, "Broadband Connection", "Broadband Connection"),
+		makeIfRow(21, 23, 1, 0, "Office", "Office"),
+		makeIfRow(22, 53, 1, 0, "wg-spare", "WireGuard Tunnel"),
 	}
 	addrs := map[uint32][]string{
 		10: {"10.64.0.2"},
@@ -185,25 +196,54 @@ func TestCollectVPNAdaptersClassifiesDefaultRoutesAndExcludesNonVPN(t *testing.T
 		12: {"10.99.0.2"},
 		13: {"198.18.0.1"},
 		17: {"192.168.1.50"},
+		18: {"10.0.0.2"},
+		19: {"100.101.102.103"},
+		20: {"100.70.1.2"},
 	}
 	routes := []windows.MibIpForwardRow2{
-		makeIPv4RouteRow(10, [4]byte{0, 0, 0, 0}, 0, 0),
-		makeIPv4RouteRow(11, [4]byte{0, 0, 0, 0}, 1, 5),
-		makeIPv4RouteRow(11, [4]byte{128, 0, 0, 0}, 1, 5),
-		makeIPv4RouteRow(12, [4]byte{10, 99, 0, 0}, 24, 5),
+		makeRouteRow(10, "0.0.0.0/0", 0),
+		makeRouteRow(10, "::/0", 0),
+		makeRouteRow(11, "0.0.0.0/1", 5),
+		makeRouteRow(11, "128.0.0.0/1", 5),
+		makeRouteRow(12, "10.99.0.0/24", 5),
+		makeRouteRow(19, "100.64.0.0/10", 5),
+		makeRouteRow(19, "100.100.100.100/32", 5),
+		makeRouteRow(20, "0.0.0.0/0", 1),
+		makeRouteRow(21, "0.0.0.0/0", 1),
+		makeRouteRow(22, "0.0.0.0/0", 4096), // ours, for a VPN without one
 	}
+	// Everything but the home network and the server, as a calculator writes it,
+	// and an own IPv6 network that leads nowhere else.
+	for _, p := range prefixes.Without(prefixes.AllIPv4, []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24"), netip.MustParsePrefix("203.0.114.7/32")}) {
+		routes = append(routes, makeRouteRow(18, p.String(), 0))
+	}
+	routes = append(routes, makeRouteRow(18, "2001:db8:5::/64", 0))
 
-	got := collectVPNAdapters(rows, addrs, map[uint32]bool{10: true}, routes)
-	if len(got) != 3 {
-		t.Fatalf("got %d VPN adapters (%+v), want 3", len(got), got)
+	got := collectVPNAdapters(rows, addrs, map[uint32]bool{10: true, 11: true, 18: true, 19: true}, prefixes.ByInterface(routes))
+	type judged struct {
+		all, ipv6, dialup bool
+		leftOut           string
 	}
-	if got[0].Alias != "Mullvad" || !got[0].HasDefaultRoute || !got[0].IPv6 {
-		t.Fatalf("unexpected Mullvad VPN adapter: %+v", got[0])
+	want := map[string]judged{
+		"Mullvad":              {all: true, ipv6: true},
+		"OpenVPN":              {all: true}, // an IPv6 address, but no way out over IPv6
+		"wg-split":             {},
+		"wg-list":              {all: true, leftOut: "[203.0.114.7/32]"},
+		"wg-spare":             {},
+		"Tailscale":            {ipv6: true},
+		"Broadband Connection": {all: true, dialup: true}, // sorted later: sortDialups
+		"Office":               {all: true, dialup: true},
 	}
-	if got[1].Alias != "OpenVPN" || !got[1].HasDefaultRoute {
-		t.Fatalf("expected OpenVPN /1+/1 default route: %+v", got[1])
+	if len(got) != len(want) {
+		t.Fatalf("got %d VPN adapters (%+v), want %d", len(got), got, len(want))
 	}
-	if got[2].Alias != "wg-split" || got[2].HasDefaultRoute {
-		t.Fatalf("expected wg-split without default route: %+v", got[2])
+	for _, v := range got {
+		leftOut := ""
+		if v.LeftOut != nil {
+			leftOut = fmt.Sprint(v.LeftOut)
+		}
+		if have := (judged{v.HasDefaultRoute, v.IPv6, v.Dialup, leftOut}); have != want[v.Alias] {
+			t.Errorf("%s: %+v, want %+v", v.Alias, have, want[v.Alias])
+		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"net/netip"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -835,6 +836,11 @@ func (c *Core) policyLocked() engine.Policy {
 			return true
 		}
 		return *ln.health.Reason != "no address" && *ln.health.Reason != "no default route"
+	}
+	if excludeVirtual && ordered[0].VPN {
+		if leftOut := c.leftOutLocked(ordered[0]); leftOut != nil {
+			p.LeftOut = map[string][]netip.Prefix{ordered[0].ID: leftOut}
+		}
 	}
 	for i, l := range ordered {
 		t := lines.LaneTarget(ordered, l.ID, up, c.exhausted)

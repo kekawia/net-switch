@@ -12,7 +12,7 @@ import { networkInterfaces } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { engineFirewall } from './firewall.mjs';
-import { hostedOnly, run, until } from './testisp/harness.mjs';
+import { hostedOnly, run, startHarness, until } from './testisp/harness.mjs';
 
 if (process.argv.includes('--worker-mode')) {
   await runWorker(process.argv.slice(process.argv.indexOf('--worker-mode') + 1));
@@ -39,7 +39,7 @@ async function runWorker([mode, targetArg, extraArg]) {
   if (mode === 'trace') {
     const body = await new Promise((resolve, reject) => {
       const req = https.get({
-        host: '1.0.0.1',
+        host: targetArg || '1.0.0.1',
         port: 443,
         path: '/cdn-cgi/trace',
         servername: 'one.one.one.one',
@@ -107,7 +107,7 @@ const wgExe = 'C:\\Program Files\\WireGuard\\wireguard.exe';
 const wgCli = 'C:\\Program Files\\WireGuard\\wg.exe';
 const pipeName = String.raw`\\.\pipe\ProtectedPrefix\Administrators\NetSwitch\engine`;
 const firewallRules = ['NetSwitch-wgpeer-loopback', 'NetSwitch-wg-engine-udp'];
-const tunnelNames = ['wgsplit', 'wgclient', 'wgkill'];
+const tunnelNames = ['wgsplit', 'wgclient', 'wgkill', 'wglist'];
 
 const appKey = (p) => p.toLowerCase().replaceAll('/', '\\').split('\\').map((s, i, a) =>
   i < a.length - 1 && /^(?:app-|v)?[0-9]+(?:\.[0-9]+)+$/i.test(s) ? s.replace(/[0-9]+(?:\.[0-9]+)+/, '*') : s).join('\\');
@@ -297,6 +297,24 @@ async function installTunnel(confDir, name, configText) {
   }, `tunnel ${name} up with address`, 20_000);
 }
 
+// What an AllowedIPs calculator answers for "everything except these".
+function everythingExcept(...excluded) {
+  const number = (ip) => ip.split('.').reduce((sum, part) => sum * 256 + Number(part), 0);
+  const holes = excluded.map((cidr) => {
+    const [ip, bits] = cidr.split('/');
+    return { from: number(ip), to: number(ip) + 2 ** (32 - bits) };
+  });
+  const visit = (from, bits) => {
+    const to = from + 2 ** (32 - bits);
+    if (!holes.some((h) => h.from < to && from < h.to)) {
+      return [`${[24, 16, 8, 0].map((shift) => Math.floor(from / 2 ** shift) % 256).join('.')}/${bits}`];
+    }
+    if (holes.some((h) => h.from <= from && to <= h.to)) return [];
+    return [...visit(from, bits + 1), ...visit((from + to) / 2, bits + 1)];
+  };
+  return visit(0, 0);
+}
+
 async function wgTransfer(name) {
   const res = await run(wgCli, ['show', name, 'transfer'], { timeout: 10_000 });
   let rx = 0, tx = 0;
@@ -360,7 +378,7 @@ let peerState = null;
 let activeEngine = null;
 let msiInstalled = false;
 let mainError = null;
-const stateDirs = [path.join(dir, 'state-order-a')];
+const stateDirs = [path.join(dir, 'state-order-a'), path.join(dir, 'state-list')];
 
 try {
   await step('verify and install official WireGuard 1.1.1 MSI', async () => {
@@ -381,7 +399,8 @@ try {
       foreach ($n in @('NetSwitch-wgpeer-loopback', 'NetSwitch-wg-engine-udp')) {
         Get-NetFirewallRule -Name $n -ErrorAction SilentlyContinue | Remove-NetFirewallRule
       }
-      New-NetFirewallRule -Name 'NetSwitch-wgpeer-loopback' -DisplayName 'NetSwitch-wgpeer-loopback' -Direction Inbound -Action Allow -Program $env:WG_PEER_EXE -Protocol UDP -LocalAddress '127.0.0.1' | Out-Null
+      $own = @((Get-NetIPAddress -AddressFamily IPv4).IPAddress)
+      New-NetFirewallRule -Name 'NetSwitch-wgpeer-loopback' -DisplayName 'NetSwitch-wgpeer-loopback' -Direction Inbound -Action Allow -Program $env:WG_PEER_EXE -Protocol UDP -RemoteAddress $own | Out-Null
       New-NetFirewallRule -Name 'NetSwitch-wg-engine-udp' -DisplayName 'NetSwitch-wg-engine-udp' -Direction Inbound -Action Allow -Program $env:WG_ENGINE_EXE -Protocol UDP -RemoteAddress @('198.51.100.10', '198.51.101.10') | Out-Null
       '{}'
     `, { WG_PEER_EXE: wgpeerExe, WG_ENGINE_EXE: engineExe });
@@ -669,6 +688,106 @@ try {
     await activeEngine.stop();
     activeEngine = null;
     return { live, startup, sameNumber };
+  });
+
+  // WireGuard can't say "everything except", so people paste a long list from a
+  // calculator. Its server is TestISP's stand-in for a public address, so the
+  // VPN's own packets cross Net Switch like those to a real server.
+  await step('vpn.list-takes-everything (Net Switch first and VPN first)', async () => {
+    const isp = await startHarness(path.join(dir, 'testisp'));
+    try {
+      const server = `198.19.128.2:${peerState.listenPort}`;
+      await isp.control('targets', { ports: [peerState.listenPort] });
+      const seen = async (destination) => (await isp.control('stats')).destinations[destination] ?? 0;
+      const ispAdapter = (await discoverAdapters()).find((a) => a.alias === isp.testisp.alias);
+      const cable = { id: ispAdapter.id, interface: ispAdapter.alias, addresses: [isp.testisp.address] };
+      const allowed = everythingExcept('192.168.0.0/16', '1.0.0.1/32');
+      const listConf = [
+        '[Interface]',
+        `PrivateKey = ${peerState.clientPrivateKeyBase64}`,
+        'Address = 10.88.0.2/24',
+        '',
+        '[Peer]',
+        `PublicKey = ${peerState.serverPublicKeyBase64}`,
+        `Endpoint = ${server}`,
+        `AllowedIPs = ${allowed.join(', ')}`,
+        'PersistentKeepalive = 1',
+        '',
+      ].join('\r\n');
+      // The runner's own programs and its name lookups stay on the cable while
+      // everything else is blocked or goes to a peer without internet.
+      const agents = await pwshJSON(`@(Get-Process -Name 'Runner.*' | ForEach-Object Path | Sort-Object -Unique) | ConvertTo-Json -Compress -AsArray`);
+      const onCable = [pinnedExe, String.raw`C:\Windows\System32\svchost.exe`, ...agents];
+      const config = (addresses, blocked) => {
+        const vpn = { id: 'vpn', interface: 'wglist', addresses, vpn: true, leftOut: ['1.0.0.1/32'] };
+        return {
+          lines: [vpn, cable],
+          appLines: Object.fromEntries(onCable.map((exe) => [appKey(exe), cable.id])),
+          lanes: { [cable.id]: cable.id, vpn: 'vpn' },
+          blocked: blocked ? ['vpn'] : [],
+          ipv6: false,
+        };
+      };
+      const ownPackets = async () => (await activeEngine.allFlows()).filter((f) => f.destination === server);
+      const everyAppOnItsLine = async () => {
+        // The list has 1.1.1.1 in a finer range than Net Switch captures by
+        // itself, and Windows follows the finest. Net Switch looks every second.
+        const captured = await until(async () => {
+          const routes = await netSwitchCaptureRoutes();
+          return routes.some((r) => r.DestinationPrefix === '1.1.0.0/16') && routes.length;
+        }, 'Net Switch stays ahead of the finer routes of the list', 5_000);
+        // An app that follows the VPN, over TCP and UDP.
+        const nonce = randomBytes(8).toString('hex');
+        const tcp = JSON.parse((await runAsApp(generalExe, 'http', `${peerState.includeHTTP}/?nonce=${nonce}`)).stdout);
+        assert.equal(tcp.nonce, nonce);
+        assert(tcp.source.startsWith('10.88.0.2:'), `Expected the VPN's address, got ${tcp.source}`);
+        const udp = JSON.parse((await runAsApp(generalExe, 'udp', peerState.includeUDP, nonce)).stdout);
+        assert.equal(udp.reply, `wgpeer-udp:${nonce}`);
+        const counted = (await activeEngine.allFlows()).filter((f) => f.destination === peerState.includeUDP);
+        assert(counted.length && counted.every((f) => f.line === 'vpn'), `The VPN's routes went past Net Switch: ${JSON.stringify(counted)}`);
+        // An app on the cable, and what the list leaves out.
+        for (const [exe, host] of [[pinnedExe, '1.1.1.1'], [generalExe, '1.0.0.1']]) {
+          const before = await seen(`${host}:443`);
+          assert.equal(JSON.parse((await runAsApp(exe, 'trace', host)).stdout).ok, true);
+          assert.equal(await seen(`${host}:443`), before + 1, `${host} didn't go over the cable`);
+        }
+        const own = await ownPackets();
+        assert(own.length && own.every((f) => f.line === cable.id), `The VPN's own packets: ${JSON.stringify(own)}`);
+        return { captured, tcp: tcp.source, own: own.map((f) => [f.app, f.source, f.line]) };
+      };
+
+      // Net Switch is on, and the VPN every app follows is off.
+      activeEngine = new EngineSession(path.join(dir, 'state-list'), engineLog);
+      await activeEngine.launch();
+      await activeEngine.applyConfig('start', config([], true));
+      const refused = await runAsApp(generalExe, 'trace', '1.1.1.1', '', { failure: true });
+      assert.notEqual(refused.code, 0, 'An app that follows the VPN went out next to it');
+      // It connects although its apps are blocked, or they'd stay so for ever.
+      const tunnel = await installTunnel(confDir, 'wglist', listConf);
+      await until(async () => (await wgTransfer('wglist')).rx > 0, 'the VPN connects through Net Switch', 15_000);
+      assert(await seen(server) > 0, 'The VPN reached its server past the cable');
+      const addresses = tunnel.addresses.filter((ip) => !ip.includes(':'));
+      await activeEngine.applyConfig('apply', config(addresses, false));
+      const switchFirst = await everyAppOnItsLine();
+
+      await activeEngine.stop();
+      activeEngine = new EngineSession(path.join(dir, 'state-list'), engineLog);
+      await activeEngine.launch();
+      await activeEngine.applyConfig('start', config(addresses, false));
+      const { rx } = await wgTransfer('wglist');
+      await until(async () => (await wgTransfer('wglist')).rx > rx, 'the VPN keeps its connection', 15_000);
+      const vpnFirst = await everyAppOnItsLine();
+
+      await uninstallTunnel('wglist');
+      await activeEngine.stop();
+      activeEngine = null;
+      return { ranges: allowed.length, switchFirst, vpnFirst };
+    } finally {
+      await uninstallTunnel('wglist');
+      await activeEngine?.stop().catch(() => {}); // after a failure, which is what counts
+      activeEngine = null;
+      await isp.close();
+    }
   });
 } catch (err) {
   mainError = err;

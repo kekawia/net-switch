@@ -22,6 +22,7 @@ import (
 
 	"github.com/kekawia/net-switch/internal/engine/platform"
 	"github.com/kekawia/net-switch/internal/engine/protocol"
+	"github.com/kekawia/net-switch/internal/prefixes"
 	"github.com/kekawia/net-switch/tests/linux/app"
 	"github.com/kekawia/net-switch/tests/linux/engine"
 	"github.com/kekawia/net-switch/tests/linux/harness"
@@ -583,11 +584,7 @@ func vpnWgQuickMatrix(e *Env) {
 	e.T.Require(os.MkdirAll(wgDir, 0o700) == nil, "create wg dir")
 	wgConf := filepath.Join(wgDir, "wg0.conf")
 
-	writeWGConf := func(tableOff bool) {
-		extra := ""
-		if tableOff {
-			extra = "Table = off\n"
-		}
+	writeWGConf := func(extra, allowed string) {
 		text := fmt.Sprintf(`[Interface]
 PrivateKey = %s
 Address = 10.77.0.2/24
@@ -595,8 +592,8 @@ Address = 10.77.0.2/24
 [Peer]
 PublicKey = %s
 Endpoint = %s:51820
-AllowedIPs = 0.0.0.0/0
-`, cliKey.priv, extra, srvKey.pub, peerIP)
+AllowedIPs = %s
+`, cliKey.priv, extra, srvKey.pub, peerIP, allowed)
 		e.T.Require(os.WriteFile(wgConf, []byte(text), 0o600) == nil, "write wg0.conf")
 	}
 
@@ -613,7 +610,7 @@ AllowedIPs = 0.0.0.0/0
 	})
 
 	// 1. Start order 1: full-tunnel wg-quick up BEFORE StartEngine (Exclude mode).
-	writeWGConf(false)
+	writeWGConf("", "0.0.0.0/0")
 	out, err := e.Net.R.In(e.Ctx(), topo.DUT, wgQuick, "up", wgConf)
 	e.T.Require(err == nil, "wg-quick up full-tunnel before engine (%s, %v)", out, err)
 	wgUp = true
@@ -655,12 +652,32 @@ AllowedIPs = 0.0.0.0/0
 	e.T.Require(e.StopEngine(), "stop engine after start order 1")
 	downWG()
 
+	// The same with a list of routes that leaves out the VPN's own server and
+	// one more address, as an AllowedIPs calculator writes it.
+	leftOut := []netip.Prefix{netip.PrefixFrom(topo.Third4, 32)}
+	var allowed []string
+	for _, p := range prefixes.Without(prefixes.AllIPv4, append(leftOut, netip.PrefixFrom(peerIP, 32))) {
+		allowed = append(allowed, p.String())
+	}
+	writeWGConf("", strings.Join(allowed, ", "))
+	out, err = e.Net.R.In(e.Ctx(), topo.DUT, wgQuick, "up", wgConf)
+	e.T.Require(err == nil, "wg-quick up with a list of routes (%s, %v)", out, err)
+	wgUp = true
+	listCfg := cfg
+	listCfg.Lines = append([]engine.Line{{ID: "wg0", Interface: "wg0", VPN: true, LeftOut: leftOut}}, topo.EngineLines()...)
+	e.StartEngine(listCfg)
+	expectSeenTCP(e, "list of routes: unpinned alpha TCP exits wg0", "alpha", peerIP, 4)
+	e.ExpectTCP("list of routes: bravo pinned to b bypasses wg0", "bravo", AsUser, "b", topo.Server4, 4)
+	e.ExpectUDP("list of routes: what it leaves out goes over line a", "alpha", AsUser, "a", topo.Third4, 4)
+	e.T.Require(e.StopEngine(), "stop engine after the list of routes")
+	downWG()
+
 	// 2. Start order 2: StartEngine on physical lines FIRST, then wg-quick up full-tunnel live!
 	physCfg := e.DefaultConfig()
 	e.StartEngine(physCfg)
 	e.ExpectTCP("before wg-quick up: alpha on a", "alpha", AsUser, "a", topo.Server4, 3)
 
-	writeWGConf(false)
+	writeWGConf("", "0.0.0.0/0")
 	out, err = e.Net.R.In(e.Ctx(), topo.DUT, wgQuick, "up", wgConf)
 	e.T.Require(err == nil, "wg-quick up while engine is already capturing (%s, %v)", out, err)
 	wgUp = true
@@ -675,7 +692,7 @@ AllowedIPs = 0.0.0.0/0
 	// 3. Switch wg0 to Table = off (Include mode): unpinned stays on a, pinned bravo exits wg0!
 	e.T.Require(v1.ApplyConfig(e.Ctx(), physCfg) == nil, "switch back to physical lines before reconfiguring wg0")
 	downWG()
-	writeWGConf(true)
+	writeWGConf("Table = off\n", "0.0.0.0/0")
 	out, err = e.Net.R.In(e.Ctx(), topo.DUT, wgQuick, "up", wgConf)
 	e.T.Require(err == nil, "wg-quick up with Table = off (%s, %v)", out, err)
 	wgUp = true
