@@ -5,6 +5,7 @@ package winengine
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -50,6 +51,11 @@ func adapterPresent(guid, alias string, luid uint64, rows []adapterRow, pnp func
 	if luid == 0 {
 		return false, nil
 	} // No prior identity and no matching row.
+	// Windows gives a removed card's LUID to the next one of its kind, so a VPN
+	// that connects while Net Switch is off can have ours. Ours is gone then.
+	if slices.ContainsFunc(rows, func(row adapterRow) bool { return row.luid == luid && !strings.EqualFold(row.guid, guid) }) {
+		return false, nil
+	}
 	for _, family := range []uint16{windows.AF_INET, windows.AF_INET6} {
 		err := ip(luid, family)
 		if err == nil {

@@ -97,6 +97,8 @@ func TestAdapterPresenceUsesPnPAndBothIPFamilies(t *testing.T) {
 		{"unrecorded-ip", 0, []adapterRow{{wintun.DefaultGUID, "NetSwitch", 7}}, false, nil, nil, windows.ERROR_NOT_FOUND, true},
 		{"unrecorded-twice", 0, []adapterRow{{wintun.DefaultGUID, "NetSwitch", 7}, {wintun.DefaultGUID, "NetSwitch", 8}}, false, nil, windows.ERROR_NOT_FOUND, windows.ERROR_NOT_FOUND, true},
 		{"unrecorded-foreign-alias", 0, []adapterRow{{"foreign", "NetSwitch", 7}}, false, nil, windows.ERROR_NOT_FOUND, windows.ERROR_NOT_FOUND, true},
+		{"luid-now-a-vpns", 7, []adapterRow{{"vpn", "wg0", 7}}, false, nil, nil, nil, false},
+		{"luid-now-a-vpns-but-our-device-is-back", 7, []adapterRow{{"vpn", "wg0", 7}}, true, nil, nil, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -117,7 +119,7 @@ func TestAdapterPresenceUsesPnPAndBothIPFamilies(t *testing.T) {
 			if tc.luid == 0 && present && err == nil {
 				t.Fatal("a working adapter nobody recorded was taken over")
 			}
-			if !present && tc.luid != 0 && calls != 2 {
+			if !present && tc.luid != 0 && tc.v4 != nil && calls != 2 {
 				t.Fatal("did not confirm both families", calls)
 			}
 		})
