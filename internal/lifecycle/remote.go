@@ -72,11 +72,16 @@ type Remote struct {
 // is not a transport failure (rpc.go), so one renewal at a time waits for its
 // answer for as long as the lease budget allows: until 20 s after the last
 // renewal that landed, which still leaves 10 s of the lease for a reattach.
+// While the PC is overloaded there is nothing to leave them for: a reattach
+// waits behind the same programs, needs more answers than one, and gave up on
+// each after 5 s until the lease was over (2026-12-25, an engine kept off the
+// processors). The renewal then has the whole lease.
 // Resending instead would not help: the RPC writer drops a request whose
 // deadline passed before it was written. A renewal slower than timeout is
 // logged with the PC's load.
 type renewalTiming struct {
-	every, timeout, giveUp time.Duration
+	every, timeout, giveUp, lease time.Duration
+	load                          func() pcLoad
 }
 
 func (t renewalTiming) withDefaults() renewalTiming {
@@ -88,6 +93,12 @@ func (t renewalTiming) withDefaults() renewalTiming {
 	}
 	if t.giveUp <= 0 {
 		t.giveUp = 20 * time.Second
+	}
+	if t.lease <= 0 {
+		t.lease = protocol.Lease
+	}
+	if t.load == nil {
+		t.load = readLoad
 	}
 	return t
 }
@@ -400,13 +411,22 @@ func (r *Remote) renew(rpc *RPC) {
 			r.disconnect(rpc, errors.New("engine connection closed"))
 			return
 		case <-tick.C:
-			budget := max(timing.timeout, timing.giveUp-time.Since(renewed))
-			started := time.Now()
+			started, load := time.Now(), timing.load()
+			left := func(budget time.Duration) time.Duration {
+				return max(timing.timeout, budget-started.Sub(renewed))
+			}
 			slow := time.AfterFunc(timing.timeout, func() {
 				r.log(fmt.Sprintf("engine lease renewal is slow (no answer within %s); waiting for it while the lease lasts (%s)", timing.timeout, systemLoad()))
 			})
-			ctx, cancel := context.WithTimeout(r.ctx, budget)
+			ctx, cancel := context.WithTimeout(r.ctx, left(timing.lease))
+			giveUp := time.AfterFunc(left(timing.giveUp), func() {
+				if !load.overloadedUntil(timing.load()) {
+					cancel()
+				}
+			})
 			err := r.call(ctx, "renew", nil, "", nil)
+			unanswered := ctx.Err() != nil
+			giveUp.Stop()
 			cancel()
 			if !slow.Stop() && err == nil {
 				r.log(fmt.Sprintf("engine lease renewed after %s", time.Since(started).Round(100*time.Millisecond)))
@@ -415,8 +435,8 @@ func (r *Remote) renew(rpc *RPC) {
 				renewed = time.Now()
 				continue
 			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				err = fmt.Errorf("no lease renewal for %s: %w", time.Since(renewed).Round(100*time.Millisecond), err)
+			if unanswered {
+				err = fmt.Errorf("no lease renewal for %s", time.Since(renewed).Round(100*time.Millisecond))
 			}
 			r.disconnect(rpc, err)
 			return
