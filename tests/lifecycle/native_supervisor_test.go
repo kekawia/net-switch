@@ -103,6 +103,7 @@ func nativeSupervisorCases(t *testing.T, ctx context.Context, fixture tunFixture
 		})
 		t.Run("idle-error-survives-live-lease-backoff", func(t *testing.T) {
 			c, _ := start(t)
+			waitNativePriority(t, c.pid, true)
 			nativeMust(t, c, "testFault", map[string]any{"fault": map[string]any{"kind": "idle-error"}}, nil)
 			fixture.clean(t)
 			for until := time.Now().Add(65 * time.Second); time.Now().Before(until); {
@@ -114,6 +115,7 @@ func nativeSupervisorCases(t *testing.T, ctx context.Context, fixture tunFixture
 				}
 				time.Sleep(time.Second)
 			}
+			assertNativePriority(t, c.pid, false)
 			rev.N++
 			nativeMust(t, c, "start", map[string]any{"revision": rev}, nil)
 			fresh, err := fixture.dial(ctx, "tcp4", fixture.target)
@@ -122,6 +124,7 @@ func nativeSupervisorCases(t *testing.T, ctx context.Context, fixture tunFixture
 			}
 			t.Cleanup(func() { fresh.Close() })
 			nativeEcho(t, fresh, "recovered-idle-error")
+			waitNativePriority(t, c.pid, true)
 			fresh.Close()
 			nativeMust(t, c, "stop", nil, nil)
 			if err := service.WaitStopped(ctx, service.Engine); err != nil {
@@ -446,7 +449,6 @@ func nativeSupervisorCases(t *testing.T, ctx context.Context, fixture tunFixture
 		})
 		t.Run("late-answers-end-it-only-while-the-pc-has-time", func(t *testing.T) {
 			c, held := start(t)
-			waitNativePriority(t, c.pid, true)
 			nativeLateAnswers(t, ctx, fixture, data, c, held)
 		})
 	}
