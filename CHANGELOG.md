@@ -4,14 +4,80 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-26
+
+Net Switch now works where it didn't before: in new time zones, on busy PCs, next
+to VPNs with a kill switch, and on Fedora.
+
+To update, use **Update now** in Net Switch, or download the installer below
+and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
+If Net Switch is open while you run the installer, its window and tray icon
+change over the next time you sign in to Windows.
+
+### Starting, and staying on
 
 - **Net Switch starts in every time zone.** Windows got new time zones for
   British Columbia, Alberta and Manitoba this autumn. On a PC set to one of
   them, Net Switch didn't start at all.
-- **Net Switch tells you when it can't start.** When its background service
-  couldn't start, clicking Net Switch did nothing. Now a message says why, and
-  how to repair it.
+- **It tells you when it can't start.** When its background service couldn't
+  start, clicking Net Switch did nothing. Now a message says why, and how to
+  repair it.
+- **It stays on when your PC is busy.** On a PC at 100%, Net Switch could end its
+  own engine because its answers came a few seconds late, and every connection
+  was cut. Now it waits for them, and the engine goes ahead of the programs that
+  hold it up, so your apps' internet stays quick too. Turning routing on is no
+  longer given up seconds before it works, and you can turn it off while it's
+  still starting.
+- **You hear about it when Net Switch gives up on routing.** After five failed
+  starts it stops trying, and your apps use Windows' normal connection, without
+  your limits and caps. You now get a notification, and the window keeps saying so.
+
+### VPNs and other connections
+
+- **Net Switch comes back by itself after your VPN's kill switch.** A kill switch
+  blocks every program that doesn't go through the VPN, Net Switch too, so it
+  steps aside while your VPN is on. It used to give up after five tries and stay
+  off. Now it waits, and starts again once the VPN is off, usually within half a
+  minute.
+- **WireGuard works with a long list of allowed IPs.** People paste one to keep
+  their home network out of the VPN. Net Switch took that for a VPN to a few
+  places, and on Windows WireGuard couldn't connect once your apps followed it.
+  Now your apps follow it like any VPN that takes all your internet. If Net
+  Switch had already added yours, turn off **Only apps I choose** on its line.
+- **You're told why your apps lost their internet.** When a VPN or proxy goes
+  off, Net Switch blocks the apps on it so nothing leaks. The notification now
+  says so, and which line you can use instead.
+- **Only a VPN that takes all your internet adds itself as a line.** Tailscale,
+  ZeroTier and a company's VPN did too, though they only lead to certain places,
+  and you got a notification each time one went off. You now find them under
+  **Add a line**. The lines you have stay.
+- **PPPoE works like any other line.** Net Switch took a connection that your PC
+  dials with a user name and password for a VPN. It can now be your main line,
+  combine with others and take over when one drops.
+- **Smaller things.** A SIM card in your PC is called **Mobile** instead of Wi-Fi,
+  and starts out metered. **Turn on** also works when your PC goes online through
+  a virtual switch, such as Hyper-V's, and when a VPN was connected before Net
+  Switch.
+
+The guide now explains [VPN and proxy lines](docs/user-guide.md#vpn-and-proxy-lines).
+
+### Linux
+
+- **Net Switch works on Fedora.** Fedora's security rules (SELinux) kept it from
+  routing at all, because our programs were in a folder Fedora keeps for
+  libraries. Update with `sudo dnf upgrade netswitch`, then open Net Switch and
+  press **Turn on** if it isn't on by itself. Your settings stay.
+- **Apps have their names on btrfs disks.** Fedora and openSUSE use btrfs by
+  default, and so do many Arch PCs. Every app there showed as "Unknown app" and
+  couldn't be put on a line.
+- **Running out of memory rarely turns routing off now.** A PC that moves memory
+  to a slow disk made the engine look stuck. It gets more time now, and if
+  routing stops anyway, it comes back by itself.
+- **The window leaves Windows out of it.** It offered to change two Windows
+  settings, which can't work on Linux, and said "Windows" where it meant your PC.
+
+### Installing and uninstalling
+
 - **Uninstalling asks before it deletes your settings.** It used to delete your
   lines, app choices and usage. Now it keeps them unless you say otherwise, so
   you can install Net Switch again and go on where you left off. Choose to
@@ -28,25 +94,35 @@ change behavior.
 - **The installer leaves other files alone.** If you installed Net Switch in a
   folder with other files, only administrators could change those from then on.
   It now offers you another folder.
-- **The window names the connection that's ready.** With a cable and Wi-Fi both
+
+### The window
+
+- **It names the connection that's ready.** With a cable and Wi-Fi both
   connected, it asked new people to plug in a Wi-Fi stick or another cable. Now it
   says "Wi-Fi (HomeNet) is ready to add".
 - **A used-up data cap says what really happens.** When your main line has used
   its cap and no other line can take over, it stays in use, or your whole internet
   would stop. The window and the notification said its apps use other lines.
 - **Changing a data cap keeps the count.** Switching a daily cap off and on, or
-  moving the day a monthly one starts over, set the count back to zero.
-- **You hear about it when Net Switch gives up on routing.** After five failed
-  starts it stops trying, and your apps use Windows' own connection, without your
-  limits and caps. You now get a notification, and the window keeps saying so.
-- **Smaller things in the window.** Two apps with the same name show their
-  folders. Messages about Windows settings can be closed and stay in **Settings**.
-  **Settings** says when it last looked for updates instead of "Up to date"
-  without knowing. **Change** in the tray panel opens that app. **Add an app** finds
-  programs you installed since Net Switch started. When routing fails you read a
-  sentence first, with the technical words under **Details**.
+  moving the day a monthly one starts over, set the count back to zero. (What you
+  used before this update still drops out if you move that day to later this
+  month.)
+- **Smaller things.** Two apps with the same name show their folders. Messages
+  about Windows settings can be closed and stay in **Settings**. **Settings** says
+  when it last looked for updates instead of "Up to date" without knowing.
+  **Change** in the tray panel opens that app. **Add an app** finds programs you
+  installed since Net Switch started. **Combine lines** shows what you chose while
+  routing is off too. When routing fails you read a sentence first, with the
+  technical words under **Details**. A change that Windows refused no longer
+  offers an **Undo**.
 - **There's a [privacy page](PRIVACY.md).** It says what Net Switch keeps on your
   PC, what it sends, and how to delete everything.
+
+The installers still aren't code-signed (see the
+[code signing policy](README.md#code-signing-policy)), so Windows SmartScreen
+may warn you: choose **More info**, then **Run anyway**. Windows 11's **Smart App
+Control** has no such choice; the [README](README.md#download) says what to do
+there.
 
 ## [1.2.4] - 2026-12-24
 
