@@ -660,7 +660,8 @@ setInterval(() => {}, 60000);
   }
   Start-Process -FilePath (Join-Path $appDir 'netswitch-desktop.exe') -ArgumentList '--background'
   Wait-Until 'routing on with the lines from before' 60 { (& $ctl100 status | ConvertFrom-Json).routing -eq 'on' } | Out-Null
-  Assert-RoutedEcho 'Case 1 (installed again)'
+  # curl is the app this case put on the second line.
+  Assert-RoutedEcho 'Case 1 (installed again)' $secondaryIsp -ViaCurl
   $passedCases += 1
   Write-Host 'CASE 1 PASS'
 
