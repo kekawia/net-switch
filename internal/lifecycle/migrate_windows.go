@@ -1763,8 +1763,10 @@ func finishMigrationCommit(journal *MigrationJournal) error {
 	return Save(filepath.Join(journal.StoreDir, "migration-journal.json"), *journal)
 }
 
+// waitForMigrationHealth waits longer than Control itself waits for a start
+// that hangs, so an install that is undone for one says why.
 func waitForMigrationHealth(ctx context.Context, storeDir, ownerSID, healthCheckID string) error {
-	waitCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, startPatience+10*time.Second)
 	defer cancel()
 	statusOK := false
 	for {
@@ -2390,7 +2392,7 @@ func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) (result
 // service (desktop.go), and it can do so as soon as InstallOrReplace has
 // created it. Control reads migration-journal.json once, when it becomes
 // ready, so one that got there before the journal never runs this install's
-// health check: the wait times out after 35 s and the install rolls back.
+// health check: the wait times out and the install rolls back.
 // Seen three times in one day of scoreboard runs on hosted runners
 // (2026-12-10): Control restarted about 1 s after the old one quit, ready
 // 2-4 s before the journal, and the timeout 35 s after the journal. The

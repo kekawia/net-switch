@@ -963,11 +963,9 @@ func (c *Core) SetPowerSuspended(suspended bool) {
 	c.mu.Unlock()
 }
 
-// Start turns routing on if it is wanted. ctx only bounds how long the caller
-// waits for it: a start that began goes on, until routing is turned off.
 func (c *Core) Start(ctx context.Context) error {
+	ctx = c.ctx
 	return c.startQueue.Do(ctx, func() error {
-		ctx := c.ctx
 		if c.op.ServiceMode {
 			c.mu.Lock()
 			blocked := c.gaveUpLocked() || c.now() < c.retryAt || c.powerSuspended
@@ -1065,11 +1063,30 @@ func (c *Core) abandonStart() {
 	}
 }
 
-// startAnswer is how long whoever turns routing on waits for the engine. After
-// that they get the state, "starting", in which routing can be turned off
-// again; the tray gives up on an answer after 35 seconds, and the window's
-// connection ends after 40. It is a variable only so a test can shorten it.
+// startAnswer is how long somebody at the switch waits for routing to be on;
+// a variable only so a test can shorten it.
 var startAnswer = 5 * time.Second
+
+// SwitchRouting is Routing for the window and the tray. Their switch waits for
+// the answer, and they give up on it after 35 to 40 seconds, while a start can
+// take a busy PC as long. So after startAnswer they get the state as it is:
+// routing is starting, and can be turned off again.
+func (c *Core) SwitchRouting(ctx context.Context, on bool) error {
+	if !on {
+		return c.Routing(ctx, false)
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer c.op.Crash.Recover("turning routing on")
+		done <- c.Routing(ctx, true)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(startAnswer):
+		return nil
+	}
+}
 
 func (c *Core) Routing(ctx context.Context, on bool) error {
 	if on && c.updateApplying() {
@@ -1094,12 +1111,7 @@ func (c *Core) Routing(ctx context.Context, on bool) error {
 		c.checkpoint("control-after-stop-intent")
 	}
 	if on {
-		answer, cancel := context.WithTimeout(ctx, startAnswer)
-		defer cancel()
-		if err := c.Start(answer); answer.Err() == nil || ctx.Err() != nil {
-			return err
-		}
-		return nil
+		return c.Start(ctx)
 	}
 	c.abandonStart()
 	return c.startQueue.Do(ctx, func() error {

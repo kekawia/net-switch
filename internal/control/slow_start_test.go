@@ -105,26 +105,34 @@ func TestTurningOffDoesNotWaitBehindASlowStart(t *testing.T) {
 	}
 }
 
-// The window waits for the answer with its button disabled, and gives up after
-// 35 seconds. It gets the state while the engine is still starting, so routing
-// can be turned off again.
-func TestTurningOnAnswersWhileASlowStartGoesOn(t *testing.T) {
+// The window waits for the answer with its button disabled. It gets the state
+// while the engine is still starting, so routing can be turned off again. The
+// check after an update asks Routing instead, which waits for the outcome.
+func TestTheSwitchAnswersWhileASlowStartGoesOn(t *testing.T) {
 	defer func(d time.Duration) { startAnswer = d }(startAnswer)
 	startAnswer = 20 * time.Millisecond
 	c, e := slowCore(t)
-	answered := make(chan error, 1)
-	go func() { answered <- c.Routing(context.Background(), true) }()
+	answered, checked := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := c.Action(context.Background(), "POST", "/api/routing", map[string]any{"on": true})
+		answered <- err
+	}()
+	soon(t, "the start", e.entered)
 	if err := soon(t, "the answer", answered); err != nil {
 		t.Fatal(err)
 	}
-	soon(t, "the start", e.entered)
 	if s := shownRouting(c); s["status"] != "starting" || s["wanted"] != true {
 		t.Fatal(s)
 	}
+	e.entered = make(chan struct{}) // it asks for a start of its own
+	go func() { checked <- c.Routing(context.Background(), true) }()
+	select {
+	case err := <-checked:
+		t.Fatal("the check after an update did not wait for the outcome", err)
+	case <-time.After(200 * time.Millisecond):
+	}
 	close(e.release)
-	for deadline := time.Now().Add(5 * time.Second); shownRouting(c)["status"] != "on"; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the start did not go on after the answer", shownRouting(c))
-		}
+	if err := soon(t, "the outcome", checked); err != nil || e.Snapshot().Status != "on" {
+		t.Fatal(err, e.Snapshot().Status)
 	}
 }
