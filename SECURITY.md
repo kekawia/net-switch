@@ -162,3 +162,9 @@ it can still contain program paths and network names, so read it before
 attaching it to an issue. Proxy logins aren't in the logs or the report.
 They're kept in `%ProgramData%\Net Switch\proxy-secrets.json`, encrypted with
 Windows' DPAPI for the service account. Net Switch never sees a VPN's password.
+
+On Windows, WireGuard's own packets can come to Net Switch while it routes. To
+let them out next to the VPN they carry, the engine asks WireGuard's driver for
+the addresses of its servers. The driver's answer also holds the tunnel's keys:
+the engine reads only the addresses and clears the rest from memory. The keys
+are never written to a file or a log.

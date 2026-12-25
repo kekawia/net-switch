@@ -6,7 +6,9 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,6 +89,78 @@ func (p *placesNAT) Snapshot(_ context.Context, keys []netip.AddrPort) (map[neti
 		owners[k] = p.owner(k)
 	}
 	return owners, nil
+}
+
+// tunnelNAT is a NAT on a system that knows where VPN tunnels lead.
+type tunnelNAT struct {
+	*placesNAT
+	servers []netip.AddrPort
+	asked   atomic.Int32
+}
+
+func (p *tunnelNAT) TunnelServer(to netip.AddrPort) bool {
+	p.asked.Add(1)
+	return slices.Contains(p.servers, to)
+}
+
+// A VPN that every app follows is off. Its own packets still go out, or it
+// could never connect again, and nothing else does, whatever it looks like.
+func TestAVPNsOwnPacketsGoOutNextToIt(t *testing.T) {
+	server := netip.MustParseAddrPort("203.0.113.7:51820")
+	server6 := netip.MustParseAddrPort("[2001:db8::7]:51820")
+	other := netip.MustParseAddrPort("198.51.100.9:27015")
+	p := &tunnelNAT{placesNAT: newPlacesNAT(t), servers: []netip.AddrPort{server, server6}}
+	p.NAT.owners = p
+	cfg := policy.Config{Lines: []platform.Line{{ID: "vpn", VPN: true}, {ID: "A"}}, Blocked: []string{"vpn"}}
+	if _, err := p.table.Apply(policy.Revision{N: 2, Hash: policy.Hash(cfg), Config: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	message := func(kind byte, size int) []byte { b := make([]byte, size); b[0] = kind; b[4] = 0xab; return b }
+	from := func(address string, port uint16) netip.AddrPort {
+		return netip.AddrPortFrom(netip.MustParseAddr(address), port)
+	}
+	handshake, data := message(1, 148), message(4, 96)
+	for i, test := range []struct {
+		name string
+		to   netip.AddrPort
+		b    []byte
+		out  bool
+	}{
+		{"its first message", server, handshake, true},
+		{"a message of a running tunnel", server, data, true},
+		{"over IPv6, which apps may not use now", server6, handshake, true},
+		{"a game whose message starts the same way", other, data, false},
+		{"another app's message to the same address", server, []byte("GET /"), false},
+		{"a first message of another size", server, message(1, 147), false},
+		{"three bytes", server, []byte{4, 0, 0}, false},
+	} {
+		source := from("198.18.0.1", uint16(50000+i))
+		if test.to.Addr().Is6() {
+			source = from("fdfe:dcba:9876::1", uint16(50000+i))
+		}
+		rejected := p.Rejected.Load()
+		p.send(source, test.to, test.b)
+		if !test.out {
+			for deadline := time.Now().Add(2 * time.Second); p.Rejected.Load() == rejected; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("%s wasn't refused", test.name)
+				}
+			}
+			continue
+		}
+		if line := await(t, p.lines); line != "A" {
+			t.Errorf("%s went over %s", test.name, line)
+		}
+		if w := await(t, await(t, p.socks).out); w.addr != test.to || string(w.b) != string(test.b) {
+			t.Errorf("%s: sent %d bytes to %s", test.name, len(w.b), w.addr)
+		}
+	}
+	if len(p.lines) != 0 {
+		t.Fatalf("something else went out over %s", <-p.lines)
+	}
+	if got := p.asked.Load(); got != 4 {
+		t.Errorf("asked the system %d times, want 4: only for messages that look like a tunnel's", got)
+	}
 }
 
 func newPlacesNAT(t *testing.T) *placesNAT {

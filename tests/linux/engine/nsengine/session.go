@@ -353,7 +353,7 @@ func (d *Driver) revision(ctx context.Context, n uint64, cfg engine.Config) (pol
 		if err != nil {
 			return policy.Revision{}, fmt.Errorf("line %s's addresses: %w", l.ID, err)
 		}
-		lines = append(lines, platform.Line{ID: string(l.ID), Interface: l.Interface, VPN: l.VPN, Addresses: addrs})
+		lines = append(lines, platform.Line{ID: string(l.ID), Interface: l.Interface, VPN: l.VPN, LeftOut: l.LeftOut, Addresses: addrs})
 	}
 	c := wireConfig(cfg, lines)
 	return policy.Revision{N: n, Hash: policy.Hash(c), Config: c}, nil

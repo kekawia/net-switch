@@ -33,6 +33,9 @@ type Policy struct {
 	Blocked     []string          `json:"blocked"`
 	Lanes       map[string]string `json:"lanes"`
 	IPv6        bool              `json:"ipv6"`
+	// LeftOut is, by line, what the route list of a VPN that takes all traffic
+	// leaves out. Left out itself when nothing is.
+	LeftOut map[string][]netip.Prefix `json:"leftOut,omitempty"`
 }
 
 // AppPlaces are one app's places on other lines, the app named by the same

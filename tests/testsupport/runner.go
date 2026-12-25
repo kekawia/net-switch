@@ -336,7 +336,7 @@ func (r *Runner) Call(c Call) (any, any) {
 	case "newLine":
 		result = lines.NewLine(arg(a, 0, map[string]any{}), items(a, 1), r.id)
 	case "pickFirstAdapter":
-		result = lines.PickFirstAdapter(arg(a, 0, []map[string]any{}))
+		result = lines.PickFirstAdapter(arg(a, 0, []map[string]any{}), false)
 	case "migrateSettings":
 		m := lines.MigrateSettings(arg(a, 0, map[string]any{}), r.id)
 		if m != nil {

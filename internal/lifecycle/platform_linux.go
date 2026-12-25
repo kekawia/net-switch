@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,9 +18,11 @@ import (
 	"time"
 
 	"github.com/kekawia/net-switch/internal/desktop/xdg"
+	"github.com/kekawia/net-switch/internal/lines"
 	"github.com/kekawia/net-switch/internal/platform"
 	linuxplatform "github.com/kekawia/net-switch/internal/platform/linux"
 	"github.com/kekawia/net-switch/internal/platform/worker"
+	"github.com/kekawia/net-switch/internal/prefixes"
 	"golang.org/x/sys/unix"
 )
 
@@ -106,7 +109,8 @@ func linuxCall(op string, args map[string]any) (any, error) {
 				}
 			}
 		}
-		vpnDefaultIfs := linuxVPNDefaultRouteIfs()
+		routesOf := linuxRoutes()
+		pppoe := linuxPPPoE(interfaces)
 		for _, nic := range interfaces {
 			if nic.Flags&net.FlagLoopback != 0 || isOwnCaptureInterface(nic.Name) {
 				continue
@@ -142,26 +146,31 @@ func linuxCall(op string, args map[string]any) (any, error) {
 			if nic.Flags&net.FlagUp != 0 {
 				status = "Up"
 			}
-			isVPN := isLinuxVPNInterface(nic)
 			media := "Ethernet"
 			if _, err := os.Stat(filepath.Join("/sys/class/net", nic.Name, "wireless")); err == nil {
 				media = "Wireless"
+			} else if linuxDeviceType(nic.Name) == "wwan" {
+				media = lines.MobileMedia
 			}
 			entry := map[string]any{"alias": nic.Name, "name": nic.Name, "index": nic.Index, "ipv4s": ips, "ipv6": ipv6, "status": status, "mediaType": media, "gateway": defaults[nic.Name]}
-			if isVPN {
+			if pppoe && linuxDeviceType(nic.Name) == "ppp" {
+				entry["dialled"] = true
+			} else if isLinuxVPNInterface(nic) {
 				entry["virtual"] = true
 				var primary any
 				if len(ips) > 0 {
 					primary = ips[0]
 				}
+				leftOut, all, usesIPv6 := prefixes.OfVPN(routesOf[nic.Index], ipv6)
 				vpnAdapters = append(vpnAdapters, map[string]any{
 					"alias":           nic.Name,
 					"index":           nic.Index,
 					"status":          status,
 					"ipv4":            primary,
 					"ipv4s":           ips,
-					"ipv6":            ipv6,
-					"hasDefaultRoute": vpnDefaultIfs[nic.Index] || defaults[nic.Name] != "",
+					"ipv6":            usesIPv6,
+					"hasDefaultRoute": all,
+					"leftOut":         leftOut,
 				})
 			}
 			adapters = append(adapters, entry)
@@ -278,6 +287,39 @@ var linuxKernelFallbackDevices = map[string]bool{
 	"erspan0": true, "ip6tnl0": true, "ip6gre0": true, "ip_vti0": true, "ip6_vti0": true,
 }
 
+// linuxDeviceType is what the driver calls the device: "wireguard", "ppp",
+// "wwan" for a SIM card's, or nothing.
+func linuxDeviceType(name string) string {
+	uevent, err := os.ReadFile(filepath.Join("/sys/class/net", name, "uevent"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(uevent), "\n") {
+		if kind, found := strings.CutPrefix(line, "DEVTYPE="); found {
+			return kind
+		}
+	}
+	return ""
+}
+
+// linuxPPPoE reports whether the PC's ppp interfaces are internet connections
+// it dials itself, and not VPNs such as PPTP. The kernel lists its PPPoE
+// sessions, a heading and a line for each, but not which interface has which.
+// With a VPN next to them they all count as VPNs, as before.
+func linuxPPPoE(interfaces []net.Interface) bool {
+	sessions, err := os.ReadFile("/proc/net/pppoe")
+	if err != nil {
+		return false // the kernel has none
+	}
+	links := 0
+	for _, nic := range interfaces {
+		if linuxDeviceType(nic.Name) == "ppp" {
+			links++
+		}
+	}
+	return links > 0 && strings.Count(string(sessions), "\n") > links
+}
+
 func isLinuxVPNInterface(nic net.Interface) bool {
 	lower := strings.ToLower(nic.Name)
 	if isOwnCaptureInterface(lower) || linuxKernelFallbackDevices[lower] {
@@ -292,12 +334,11 @@ func isLinuxVPNInterface(nic net.Interface) bool {
 	if _, err := os.Stat(filepath.Join(sysDir, "master")); err == nil {
 		return false
 	}
-	if uevent, err := os.ReadFile(filepath.Join(sysDir, "uevent")); err == nil {
-		for _, line := range strings.Split(string(uevent), "\n") {
-			if line == "DEVTYPE=wireguard" || line == "DEVTYPE=ppp" {
-				return true
-			}
-		}
+	switch linuxDeviceType(nic.Name) {
+	case "wireguard", "ppp":
+		return true
+	case "wwan": // a SIM card's, often without an Ethernet header, like a tunnel
+		return false
 	}
 	if _, err := os.Stat(filepath.Join(sysDir, "tun_flags")); err == nil {
 		return true
@@ -311,80 +352,69 @@ func isLinuxVPNInterface(nic net.Interface) bool {
 	return nic.Flags&net.FlagPointToPoint != 0
 }
 
-func linuxVPNDefaultRouteIfs() map[int]bool {
-	out := map[int]bool{}
-	rib, err := syscall.NetlinkRIB(syscall.RTM_GETROUTE, syscall.AF_INET)
-	if err != nil {
-		return out
-	}
-	msgs, err := syscall.ParseNetlinkMessage(rib)
-	if err != nil {
-		return out
-	}
-	const rtaTable = 15
-	hasFull := map[int]bool{}
-	hasLower := map[int]bool{}
-	hasUpper := map[int]bool{}
-	for _, msg := range msgs {
-		if msg.Header.Type != syscall.RTM_NEWROUTE || len(msg.Data) < syscall.SizeofRtMsg {
-			continue
-		}
-		dstLen := msg.Data[1]
-		table := uint32(msg.Data[4])
-		rtmProto := msg.Data[6]
-		rtmType := msg.Data[7]
-		if rtmType != syscall.RTN_UNICAST || dstLen > 1 || rtmProto == 186 {
-			continue
-		}
-		attrs, err := syscall.ParseNetlinkRouteAttr(&msg)
+// linuxRoutes lists where the routes of each interface lead, by its index. A
+// VPN may keep its routes in a table of its own. Ours are left out, and
+// defaults in reserve, which take no traffic while there is another.
+func linuxRoutes() map[int][]netip.Prefix {
+	out := map[int][]netip.Prefix{}
+	for _, family := range []int{syscall.AF_INET, syscall.AF_INET6} {
+		rib, err := syscall.NetlinkRIB(syscall.RTM_GETROUTE, family)
 		if err != nil {
 			continue
 		}
-		var oif int
-		var dstFirstByte byte
-		var priority uint32
-		for _, attr := range attrs {
-			switch attr.Attr.Type {
-			case rtaTable:
-				if len(attr.Value) >= 4 {
-					table = binary.NativeEndian.Uint32(attr.Value[:4])
-				}
-			case syscall.RTA_OIF:
-				if len(attr.Value) >= 4 {
-					oif = int(binary.NativeEndian.Uint32(attr.Value[:4]))
-				}
-			case syscall.RTA_DST:
-				if len(attr.Value) >= 1 {
-					dstFirstByte = attr.Value[0]
-				}
-			case syscall.RTA_PRIORITY:
-				if len(attr.Value) >= 4 {
-					priority = binary.NativeEndian.Uint32(attr.Value[:4])
-				}
-			}
-		}
-		if oif <= 0 || table == syscall.RT_TABLE_LOCAL || (table >= 20100 && table <= 20355) || (table >= 21000 && table <= 21255) {
+		msgs, err := syscall.ParseNetlinkMessage(rib)
+		if err != nil {
 			continue
 		}
-		if dstLen == 0 {
-			if table != syscall.RT_TABLE_MAIN || priority < 4096 {
-				hasFull[oif] = true
+		for _, msg := range msgs {
+			if oif, to, ok := linuxRoute(&msg); ok {
+				out[oif] = append(out[oif], to)
 			}
-		} else if dstLen == 1 {
-			if dstFirstByte == 0 {
-				hasLower[oif] = true
-			} else if dstFirstByte == 128 {
-				hasUpper[oif] = true
-			}
-		}
-	}
-	for idx := range hasFull {
-		out[idx] = true
-	}
-	for idx := range hasLower {
-		if hasUpper[idx] {
-			out[idx] = true
 		}
 	}
 	return out
+}
+
+func linuxRoute(msg *syscall.NetlinkMessage) (oif int, to netip.Prefix, ok bool) {
+	if msg.Header.Type != syscall.RTM_NEWROUTE || len(msg.Data) < syscall.SizeofRtMsg {
+		return 0, to, false
+	}
+	const rtaTable = 15
+	bits := int(msg.Data[1])
+	table := uint32(msg.Data[4])
+	if msg.Data[7] != syscall.RTN_UNICAST || msg.Data[6] == 186 {
+		return 0, to, false
+	}
+	attrs, err := syscall.ParseNetlinkRouteAttr(msg)
+	if err != nil {
+		return 0, to, false
+	}
+	addr := netip.IPv4Unspecified()
+	if msg.Data[0] == syscall.AF_INET6 {
+		addr = netip.IPv6Unspecified()
+	}
+	var priority uint32
+	for _, attr := range attrs {
+		if attr.Attr.Type == syscall.RTA_DST {
+			addr, _ = netip.AddrFromSlice(attr.Value)
+		}
+		if len(attr.Value) < 4 {
+			continue
+		}
+		switch value := binary.NativeEndian.Uint32(attr.Value[:4]); attr.Attr.Type {
+		case rtaTable:
+			table = value
+		case syscall.RTA_OIF:
+			oif = int(value)
+		case syscall.RTA_PRIORITY:
+			priority = value
+		}
+	}
+	own := table >= 20100 && table <= 20355 || table >= 21000 && table <= 21255
+	reserve := bits == 0 && table == syscall.RT_TABLE_MAIN && priority >= 4096
+	if oif <= 0 || table == syscall.RT_TABLE_LOCAL || own || reserve {
+		return 0, to, false
+	}
+	to = netip.PrefixFrom(addr, bits)
+	return oif, to, to.IsValid()
 }

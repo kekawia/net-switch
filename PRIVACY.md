@@ -28,7 +28,9 @@ can open. On Linux it's in `/var/lib/netswitch`, which only root can open.
   Windows a service's errors also go to Windows' event log.
 - **Proxy logins:** the user name and password of proxies you added. On Windows
   they're encrypted. On Linux they aren't, but only root can read the file. Net
-  Switch never sees a VPN's password.
+  Switch never sees a VPN's password. On Windows, when WireGuard tells it the
+  address of a VPN's server, that VPN's keys come along. Net Switch clears them
+  from memory right away, and never saves or sends them.
 - **Undo and update records**, on Windows: how Windows was set before Net Switch
   changed it, what the last update did, and a copy of your settings, usage and
   proxy logins from before that update.

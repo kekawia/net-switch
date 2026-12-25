@@ -97,6 +97,6 @@ var CaseSeconds = map[string]float64{
 	"udp.port-reuse-under-traffic":                 7.3,
 	"udp.stun-same-mapping":                        1.2,
 	"udp.unsolicited-reply":                        1.2,
-	"vpn.killswitch-step-aside":                    2.2,
-	"vpn.wg-quick-start-orders-modes-and-split":    4,
+	"vpn.killswitch-step-aside":                    14,
+	"vpn.wg-quick-start-orders-modes-and-split":    5.2,
 }

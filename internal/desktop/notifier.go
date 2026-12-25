@@ -128,7 +128,7 @@ func (n *EventNotifier) Next(now time.Time) *Notice {
 			LineID:  item.LineID,
 			Title:   noticeTitle(item.Kind),
 			Text:    item.Text,
-			Warning: item.Kind == "down" || item.Kind == "exhausted" || item.Kind == "stopped",
+			Warning: item.Kind == "down" || item.Kind == "blocked" || item.Kind == "exhausted" || item.Kind == "stopped",
 		}
 	}
 	return nil
@@ -138,6 +138,8 @@ func noticeTitle(kind string) string {
 	switch kind {
 	case "down":
 		return "Line down"
+	case "blocked":
+		return "Apps blocked"
 	case "up":
 		return "Line back"
 	case "exhausted":

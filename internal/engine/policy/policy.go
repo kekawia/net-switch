@@ -11,6 +11,7 @@ import (
 	"math"
 	"math/bits"
 	"net/netip"
+	"slices"
 
 	"github.com/kekawia/net-switch/internal/engine/flowapi"
 	"github.com/kekawia/net-switch/internal/engine/platform"
@@ -74,6 +75,8 @@ type Policy struct {
 	revision    uint64
 	blocked     map[string]bool
 	blockedApps map[string]bool
+	vpn         bool   // some line is a VPN
+	beside      string // the first ordinary line, when every app follows a VPN
 	proxyDNS    map[string]string
 	slices      []slice
 	turns       []string // see turnOrder
@@ -120,12 +123,16 @@ func Compile(r Revision) (*Policy, error) {
 			continue
 		}
 		nonProxy[l.ID] = true
+		p.vpn = p.vpn || l.VPN
 		if fallbackDNS == "" {
 			fallbackDNS = l.ID
 		}
 		if !l.VPN && defaultDNS == "" {
 			defaultDNS = l.ID
 		}
+	}
+	if c.Lines[0].VPN {
+		p.beside = defaultDNS
 	}
 	if defaultDNS == "" {
 		defaultDNS = fallbackDNS
@@ -322,6 +329,14 @@ func (p *Policy) proxyDNSLane(id string) (string, bool) {
 	return "", false
 }
 
+// leftOut reports whether to is a part of the internet that the route list of
+// the VPN every app follows leaves out on purpose. The VPN drops what goes
+// there; without Net Switch it goes out next to the VPN.
+func (p *Policy) leftOut(to Destination) bool {
+	addr := to.AddrPort.Addr().Unmap()
+	return slices.ContainsFunc(p.config.Lines[0].LeftOut, func(r netip.Prefix) bool { return r.Contains(addr) })
+}
+
 // DecideWith evaluates the policy identically to Decide, letting pick choose
 // an unpinned flow's line when non-nil (it returns false to leave the choice
 // to k) and returning whether the flow was admitted through combining (as
@@ -333,7 +348,7 @@ func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, 
 	if owner.AppID != "" && p.blockedApps[owner.AppID] {
 		return flowapi.Decision{}, false, ErrAppBlocked
 	}
-	if ipv6 && !p.config.IPv6 {
+	if ipv6 && !p.config.IPv6 && !owner.Tunnel {
 		return flowapi.Decision{}, false, ErrIPv6
 	}
 	isDNS := to.AddrPort.IsValid() && to.AddrPort.Port() == 53
@@ -358,6 +373,10 @@ func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, 
 	combined := false
 	if lane == "" {
 		lane = p.config.Lines[0].ID
+		// A VPN's own packets would go round if they went into it.
+		if p.beside != "" && (owner.Tunnel || p.leftOut(to)) {
+			lane = p.beside
+		}
 		if p.config.Combine && !owner.Ambiguous && sourcePort >= 1024 && p.total != 0 {
 			if pick != nil {
 				if chosen, ok := pick(k); ok {
@@ -423,6 +442,10 @@ func (p *Policy) Predict(app string) Prediction {
 	return Prediction{Line: line, Blocked: p.blocked[main] || p.blocked[line]}
 }
 func (p *Policy) IPv6() bool { return p.config.IPv6 }
+
+// HasVPN reports whether a line is a VPN, whose own packets may need IPv6 to
+// reach their server while apps go without it.
+func (p *Policy) HasVPN() bool { return p.vpn }
 
 // Named reports whether any app has a place matched by site name. Without
 // one, no connection waits for its first message.

@@ -3,6 +3,7 @@ package observer
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"time"
 )
@@ -43,6 +44,14 @@ type vpnAdapter struct {
 	IPv4s           []string `json:"ipv4s"`
 	IPv6            bool     `json:"ipv6"`
 	HasDefaultRoute bool     `json:"hasDefaultRoute"`
+
+	// A VPN also takes all traffic, as with a default route, when a list of
+	// routes covers the internet. LeftOut is what such a list leaves out.
+	LeftOut []netip.Prefix `json:"leftOut,omitempty"`
+
+	// Dialup is an open dial-up connection: one of Windows' own VPNs, or an
+	// internet connection the PC dials itself. See winplatform's sortDialups.
+	Dialup bool `json:"dialup,omitempty"`
 }
 
 type networkLine struct {

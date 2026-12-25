@@ -270,9 +270,16 @@ func TestHostedDynamicWFPKillSwitchStepAside(t *testing.T) {
 		t.Fatalf("after removeWFP: inspectWFP = (found=%v, err=%v), want (false, nil)", stillThere, err)
 	}
 
-	// 4. Closing the dynamic WFP session removes all dynamic filters and restores normal probing.
+	// 4. Closing the dynamic WFP session removes all dynamic filters and restores
+	// normal probing. Both step-asides notice, by the one filter they remember.
+	if r.VPNFirewallChanged() || liveRoutes.VPNFirewallChanged() {
+		t.Fatal("the kill switch counts as changed while its filter is still there")
+	}
 	closeDynamic()
-	if blocker, found, err := inspectForeignVPNKillSwitch(); err != nil || found {
+	if !r.VPNFirewallChanged() || !liveRoutes.VPNFirewallChanged() {
+		t.Fatal("the kill switch is gone but doesn't count as changed")
+	}
+	if blocker, _, found, err := inspectForeignVPNKillSwitch(); err != nil || found {
 		t.Fatalf("after dynamic session close: inspectForeignVPNKillSwitch = (%q, %v, %v), want (\"\", false, nil)", blocker, found, err)
 	}
 	if after, err := r.CheckVPNFirewall(ctx, probeIndex, 9, key[:]); err != nil || after != nil {

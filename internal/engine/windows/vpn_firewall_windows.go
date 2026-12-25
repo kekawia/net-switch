@@ -181,17 +181,18 @@ func formatVPNFirewallReason(blocker string) string {
 }
 
 // inspectForeignVPNKillSwitch performs a read-only WFP enumeration for foreign
-// catch-all hard-block filters on outbound ALE/transport/packet layers.
-func inspectForeignVPNKillSwitch() (blocker string, found bool, err error) {
+// catch-all hard-block filters on outbound ALE/transport/packet layers. It
+// returns the strongest one's key and the VPN's name.
+func inspectForeignVPNKillSwitch() (blocker string, filter windows.GUID, found bool, err error) {
 	h, err := openWFP()
 	if err != nil {
-		return "", false, err
+		return "", filter, false, err
 	}
 	defer wfpCall("FwpmEngineClose0", uintptr(h))
 
 	var enumHandle windows.Handle
 	if err := wfpCall("FwpmFilterCreateEnumHandle0", uintptr(h), 0, uintptr(unsafe.Pointer(&enumHandle))); err != nil {
-		return "", false, err
+		return "", filter, false, err
 	}
 	defer wfpCall("FwpmFilterDestroyEnumHandle0", uintptr(h), uintptr(enumHandle))
 
@@ -215,13 +216,12 @@ func inspectForeignVPNKillSwitch() (blocker string, found bool, err error) {
 		return info
 	}
 
-	bestBlocker := ""
 	bestWeight := int(-1)
 	for {
 		var entries **wfpFilter
 		var count uint32
 		if err := wfpCall("FwpmFilterEnum0", uintptr(h), uintptr(enumHandle), 256, uintptr(unsafe.Pointer(&entries)), uintptr(unsafe.Pointer(&count))); err != nil {
-			return "", false, err
+			return "", filter, false, err
 		}
 		if count == 0 || entries == nil {
 			if entries != nil {
@@ -261,14 +261,13 @@ func inspectForeignVPNKillSwitch() (blocker string, found bool, err error) {
 					}
 					if w > bestWeight {
 						bestWeight = w
-						bestBlocker = name
-						found = true
+						blocker, filter, found = name, row.Key, true
 					}
 				}
 			}
 		}()
 	}
-	return bestBlocker, found, nil
+	return blocker, filter, found, nil
 }
 
 func isWindowsFirewallBlockErr(err error) bool {
@@ -338,7 +337,7 @@ func (r *Routes) CheckVPNFirewall(ctx context.Context, tunIndex int, tunPort uin
 	r.fwStepped = false
 	r.fwMu.Unlock()
 
-	blocker, found, err := inspectForeignVPNKillSwitch()
+	blocker, filter, found, err := inspectForeignVPNKillSwitch()
 	if err != nil || !found {
 		return nil, nil
 	}
@@ -352,15 +351,35 @@ func (r *Routes) CheckVPNFirewall(ctx context.Context, tunIndex int, tunPort uin
 	if !blocked {
 		return nil, nil
 	}
-	if blocker == "" {
-		blocker = "VPN firewall"
-	}
+	r.fwMu.Lock()
+	r.fwFilter = filter
+	r.fwMu.Unlock()
 	return &platform.VPNFirewall{
 		Blocked:    true,
 		SteppedOut: true,
 		Blocker:    blocker,
 		Reason:     formatVPNFirewallReason(blocker),
 	}, nil
+}
+
+// VPNFirewallChanged reports whether the filter that made the engine step aside
+// is gone: the VPN is off, its kill switch is, or the VPN put up a new firewall.
+// One filter asked by its key costs next to nothing, unlike reading them all.
+func (r *Routes) VPNFirewallChanged() bool {
+	r.fwMu.Lock()
+	filter := r.fwFilter
+	r.fwMu.Unlock()
+	h, err := openWFP()
+	if err != nil {
+		return false
+	}
+	defer wfpCall("FwpmEngineClose0", uintptr(h))
+	var row *wfpFilter
+	if err := wfpCall("FwpmFilterGetByKey0", uintptr(h), uintptr(unsafe.Pointer(&filter)), uintptr(unsafe.Pointer(&row))); err != nil {
+		return wfpMissing(err)
+	}
+	wfpDLL.NewProc("FwpmFreeMemory0").Call(uintptr(unsafe.Pointer(&row)))
+	return false
 }
 
 func (r *Routes) checkLiveVPNFirewall(ctx context.Context) *platform.VPNFirewall {
@@ -380,19 +399,16 @@ func (r *Routes) checkLiveVPNFirewall(ctx context.Context) *platform.VPNFirewall
 	if err != nil || !blocked {
 		return nil
 	}
-	blocker, found, err := inspectForeignVPNKillSwitch()
+	blocker, filter, found, err := inspectForeignVPNKillSwitch()
 	if err != nil || !found {
 		return nil
-	}
-	if blocker == "" {
-		blocker = "VPN firewall"
 	}
 	r.fwMu.Lock()
 	if r.fwStepped {
 		r.fwMu.Unlock()
 		return nil
 	}
-	r.fwStepped = true
+	r.fwStepped, r.fwFilter = true, filter
 	r.fwMu.Unlock()
 	return &platform.VPNFirewall{
 		Blocked:    true,

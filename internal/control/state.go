@@ -245,10 +245,7 @@ func (c *Core) State() map[string]any {
 		}
 		ll = append(ll, entry)
 	}
-	for _, a := range c.adapters {
-		if c.findVPNAdapterLocked(js.Text(a["alias"]), js.Text(a["guid"])) != nil {
-			continue
-		}
+	for _, a := range c.ordinaryAdaptersLocked() {
 		if a["kind"] == "wifi" {
 			wifi = true
 		}
@@ -356,13 +353,13 @@ func (c *Core) State() map[string]any {
 		// The engine may still be there and answer with a status of its own.
 		status, wanted = "error", false
 		problem = ptr(strings.TrimSpace(gaveUpText + "\n" + c.lastFailure))
-	} else if problem != nil && !forPeople(*problem) {
+	} else if problem != nil && !steppedAside(s) && !forPeople(*problem) {
 		problem = ptr("Routing stopped because something went wrong.\n" + *problem)
 	}
 	if c.op.ServiceMode && status == "starting" && !wanted {
 		status = "stopping" // turned off during a start, which is being undone
 	}
-	if wanted && status == "error" && (c.op.Mode != "tun" || c.elevated) {
+	if wanted && status == "error" && !steppedAside(s) && (c.op.Mode != "tun" || c.elevated) {
 		retryAt = c.retryAt
 	}
 	if c.offer != nil && c.values["skippedUpdate"] != c.offer.Version {

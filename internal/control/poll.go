@@ -27,6 +27,7 @@ func (c *Core) Poll(ctx context.Context) error {
 	now := c.now()
 	items := c.itemsLocked()
 	c.sampleLinesLocked(s)
+	c.tellBlockedLocked(s)
 	// Data caps count the whole adapter (c.meters); top speeds for Auto shares
 	// and download spreading come from sustained routed internet traffic below,
 	// so local LAN file copies cannot inflate them.
@@ -256,10 +257,15 @@ func (c *Core) sampleSelectedLinesLocked(s engine.Snapshot, only string) {
 			l.routeSequence = c.routesSequence
 		}
 		if before != nil && up != nil && *before != *up {
+			// A VPN or proxy line that would block its apps speaks up when it does:
+			// tellBlockedLocked.
+			tell := !item.IsVirtual() || item.AllowsFallback() && c.appsUseLocked(item, items)
 			if *up {
 				l.closedForOutage = false
 				c.log("%s is up again", item.Label)
-				c.noteLocked("up", item.ID, item.Label+" is back.")
+				if tell {
+					c.noteLocked("up", item.ID, item.Label+" is back.")
+				}
 				c.spreads.lineBack(item.ID, now)
 				l.failbackAt = ptr(now + pinFailbackSettleMS)
 			} else {
@@ -278,7 +284,9 @@ func (c *Core) sampleSelectedLinesLocked(s engine.Snapshot, only string) {
 						reason = "it doesn’t reach the internet"
 					}
 				}
-				c.noteLocked("down", item.ID, item.Label+" is down: "+reason+".")
+				if tell {
+					c.noteLocked("down", item.ID, item.Label+" is down: "+reason+".")
+				}
 			}
 		}
 	}

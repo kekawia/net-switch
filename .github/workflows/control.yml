@@ -125,6 +125,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go build -o "$directory/testisp.exe" ./tests/windows/testisp
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -o "$directory/wgpeer.exe" ./tests/windows/wgpeer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./tests/windows/testisp/fetch-wintun.ps1 -Directory $directory
           icacls $directory /setowner '*S-1-5-32-544' /T /Q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -170,9 +172,29 @@ jobs:
             node (Join-Path $env:GITHUB_WORKSPACE 'scripts/run-native-proof.mjs') installed-traffic (Join-Path $env:NETSWITCH_LIFECYCLE_DIR 'lifecycle.test.exe') run-hosted
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally { Pop-Location }
+      # The night's: pull requests run the same VPNs against the engine alone.
+      - name: Installed app next to real WireGuard VPNs
+        id: vpn
+        if: matrix.control == 'go' && github.event_name != 'pull_request' && github.event_name != 'push'
+        continue-on-error: true
+        env:
+          NETSWITCH_LIFECYCLE_CI: '1'
+          NETSWITCH_NATIVE_CI: '1'
+          NETSWITCH_NATIVE_FAULTS: '1'
+          NETSWITCH_LIFECYCLE_FILTER: '^TestInstalledVPN$'
+        run: |
+          $msi = ./tests/windows/fetch-wireguard.ps1 -Directory $env:RUNNER_TEMP
+          $install = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", 'DO_NOT_LAUNCH=1', '/qn', '/norestart' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "WireGuard's installer ended with $($install.ExitCode)" }
+          $env:NETSWITCH_LIFECYCLE_DIR = Join-Path $env:ProgramFiles 'NetSwitch-Installed-Harness-CI'
+          Push-Location tests/lifecycle
+          try {
+            node (Join-Path $env:GITHUB_WORKSPACE 'scripts/run-native-proof.mjs') installed-vpn (Join-Path $env:NETSWITCH_LIFECYCLE_DIR 'lifecycle.test.exe') run-hosted
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
       - name: Require all native results to pass
-        if: always() && matrix.control == 'go' && (steps.parity.outcome != 'success' || steps.startup.outcome != 'success' || steps.traffic.outcome != 'success')
-        run: throw 'Native parity/startup/traffic failed or did not run; complete case results are above.'
+        if: always() && matrix.control == 'go' && (steps.parity.outcome != 'success' || steps.startup.outcome != 'success' || steps.traffic.outcome != 'success' || steps.vpn.outcome == 'failure')
+        run: throw 'Native parity/startup/traffic/VPN failed or did not run; complete case results are above.'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

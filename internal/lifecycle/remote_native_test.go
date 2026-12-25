@@ -46,7 +46,16 @@ type nativeRuntime struct {
 	refusing chan struct{}
 	gate     chan struct{}
 	// slow, when set, is what a start does first, and can end it.
-	slow func(context.Context) error
+	slow     func(context.Context) error
+	firewall atomic.Pointer[platform.VPNFirewall]
+}
+
+// VPNFirewall is known once a start ran into it, as in the engine.
+func (r *nativeRuntime) VPNFirewall() *platform.VPNFirewall {
+	if r.starts.Load() == 0 {
+		return nil
+	}
+	return r.firewall.Load()
 }
 
 func (r *nativeRuntime) Start(ctx context.Context, v policy.Revision) (policy.Applied, error) {
@@ -834,6 +843,23 @@ func TestRefusedStartIsReturnedToControlNotPublishedAsAFailure(t *testing.T) {
 	}
 	if s := f.remote.Snapshot(); s.Status != "on" || s.FailureID != "" {
 		t.Fatalf("accepted start left a failure behind: %+v", s)
+	}
+}
+
+// Control tells a kill switch's refusal from a failure by the engine's status,
+// as soon as Start returns: the next status read is up to five seconds away.
+func TestRefusedStartBringsTheKillSwitchWithIt(t *testing.T) {
+	f := newNativeFixture(t, nativeProber{})
+	f.runtime.refuseStart.Store(refusal{errors.New("WireGuard's kill switch blocks Net Switch")})
+	f.runtime.firewall.Store(&platform.VPNFirewall{Blocked: true, SteppedOut: true, Blocker: "WireGuard"})
+	rev := testRevision(1)
+	f.remote.Restore(&rev)
+	var refused *ce.StartRefused
+	if err := f.remote.Start(context.Background(), rev.Policy); !errors.As(err, &refused) {
+		t.Fatal("start was not refused", err)
+	}
+	if s := f.remote.Snapshot(); s.Status != "error" || s.FailureID != "" || s.VPNFirewall == nil || s.VPNFirewall.Blocker != "WireGuard" {
+		t.Fatalf("the refusal doesn't name the kill switch: %+v", s)
 	}
 }
 

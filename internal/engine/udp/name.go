@@ -2,6 +2,7 @@ package udp
 
 import (
 	"context"
+	"encoding/binary"
 	"net/netip"
 	"time"
 
@@ -27,6 +28,30 @@ func (s *session) resolve(ctx context.Context, owner platform.Owner) (flowapi.De
 	default:
 	}
 	return named.ResolveNamed(owner, name)
+}
+
+// ofTunnel reports whether the session is a WireGuard tunnel's own, to its
+// server. The system is only asked about what WireGuard could have sent: a type
+// from 1 to 4, three zero bytes, and the size that goes with the type.
+// https://github.com/WireGuard/wireguard-go/blob/master/device/noise-protocol.go
+func (s *session) ofTunnel() bool {
+	tunnels, ok := s.n.owners.(platform.TunnelLookup)
+	if !ok {
+		return false
+	}
+	s.mu.Lock()
+	var first datagram
+	if len(s.queue) > 0 {
+		first = s.queue[0]
+	}
+	s.mu.Unlock()
+	size := len(first.payload)
+	if size < 32 {
+		return false
+	}
+	kind := binary.LittleEndian.Uint32(first.payload)
+	fits := kind == 1 && size == 148 || kind == 2 && size == 92 || kind == 3 && size == 64 || kind == 4
+	return fits && tunnels.TunnelServer(first.destination)
 }
 
 // quicName reads the queued datagrams to the session's first destination as

@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -10,13 +11,77 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/kekawia/net-switch/internal/apps"
 	"github.com/kekawia/net-switch/internal/control/engine"
 	"github.com/kekawia/net-switch/internal/engine/platform"
+	"github.com/kekawia/net-switch/internal/engine/policy"
 	"github.com/kekawia/net-switch/internal/engine/probe"
 	"github.com/kekawia/net-switch/internal/engine/proxy"
 	js "github.com/kekawia/net-switch/internal/jsvalue"
 	"github.com/kekawia/net-switch/internal/lines"
 )
+
+const (
+	// heldRetryMS spaces out starts that a VPN's kill switch refuses. Each one
+	// creates the card, and a firewall can change many times in a row.
+	heldRetryMS = 30000
+	// networkSettleMS: a VPN takes its card, its routes and its firewall down
+	// one after another. A change counts once nothing more has changed for this.
+	networkSettleMS = 5000
+	// vpnTrialMS is how long a VPN that adds itself has to work with Net Switch
+	// before its line stays whatever the VPN does.
+	vpnTrialMS = 30000
+)
+
+// steppedAside reports whether a VPN's kill switch keeps the engine from
+// routing. That is no failure: normal internet works, over the VPN.
+func steppedAside(s engine.Snapshot) bool { return s.VPNFirewall != nil && s.VPNFirewall.SteppedOut }
+
+// waitsForVPNLocked reports whether routing waits for a VPN's kill switch to
+// let it work again. The engine watches that firewall itself and reports
+// routing off once it changed. A VPN can leave a part of it behind that blocks
+// nothing, so a change in the PC's VPNs or internet lines is worth a try too.
+func (c *Core) waitsForVPNLocked(s engine.Snapshot) bool {
+	if !steppedAside(s) {
+		c.heldAt = 0
+		return false
+	}
+	now := c.now()
+	if c.heldAt == 0 {
+		c.heldAt = now
+	}
+	return c.networkAt <= c.heldAt || now-c.networkAt < networkSettleMS
+}
+
+// dropHeldVPNsLocked takes back VPN lines that added themselves just before
+// Net Switch stepped aside: the VPN is seen a moment before its kill switch. No
+// app can go over such a VPN while Net Switch routes, and its line would leave
+// the PC without internet once the person turns the VPN off.
+func (c *Core) dropHeldVPNsLocked(items []lines.Line) ([]lines.Line, bool) {
+	left := slices.DeleteFunc(slices.Clone(items), func(l lines.Line) bool {
+		at, added := c.vpnAddedAt[l.ID]
+		return added && c.now()-at < vpnTrialMS
+	})
+	return left, len(left) != len(items)
+}
+
+// noteNetworkLocked keeps when the PC's connected VPNs or its internet lines
+// last changed.
+func (c *Core) noteNetworkLocked() {
+	var parts []string
+	for _, v := range c.vpnAdapters {
+		if v["connected"] == true {
+			parts = append(parts, fmt.Sprintf("vpn %v %v", v["alias"], v["hasDefaultRoute"]))
+		}
+	}
+	for _, r := range c.routes {
+		parts = append(parts, fmt.Sprintf("line %v", r["interfaceAddress"]))
+	}
+	slices.Sort(parts)
+	if network := strings.Join(parts, "\n"); network != c.network {
+		c.network, c.networkAt = network, c.now()
+	}
+}
 
 func isCaptureAlias(alias string) bool {
 	lower := strings.ToLower(strings.TrimSpace(alias))
@@ -161,9 +226,124 @@ func (c *Core) findVPNAdapterLocked(alias, guid string) map[string]any {
 	return nil
 }
 
-func (c *Core) vpnHasIPv6Locked(alias string) bool {
-	if v := c.findVPNAdapterLocked(alias, ""); v != nil && v["ipv6"] == true {
+// ordinaryAdaptersLocked are the adapters without the VPNs, which the platform
+// lists with the others and once more by themselves.
+func (c *Core) ordinaryAdaptersLocked() []map[string]any {
+	out := make([]map[string]any, 0, len(c.adapters))
+	for _, a := range c.adapters {
+		if c.findVPNAdapterLocked(js.Text(a["alias"]), js.Text(a["guid"])) == nil {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// isDialledLocked reports whether a line's adapter is an internet connection
+// the PC dials itself, such as PPPoE.
+func (c *Core) isDialledLocked(l lines.Line) bool {
+	return slices.ContainsFunc(c.adapters, func(a map[string]any) bool {
+		return a["dialled"] == true && (a["alias"] == l.Alias || l.GUID != nil && a["guid"] == *l.GUID)
+	})
+}
+
+// asOrdinaryLine turns a line that an earlier version took for a VPN into an
+// ordinary one, which can combine and fail over. It keeps its name, its apps
+// and its part: the line every app followed becomes the main line, one for
+// chosen apps stays that.
+func asOrdinaryLine(items []lines.Line, i int) []lines.Line {
+	l := items[i]
+	kind := "dialup"
+	l.Kind, l.VPN, l.Strict, l.OnlyChosen, l.Fallback = &kind, false, l.IsOnlyChosen(), nil, nil
+	rest := slices.Delete(slices.Clone(items), i, i+1)
+	if !l.Strict {
+		i = 0
+	}
+	items = slices.Insert(rest, i, l)
+	clearPrimaryPhysicalStrict(items)
+	return items
+}
+
+// leftOutLocked is what the route list of a connected VPN line leaves out.
+func (c *Core) leftOutLocked(l lines.Line) []netip.Prefix {
+	var out []netip.Prefix
+	for _, v := range array(c.findVPNAdapterLocked(l.Alias, ptrStringValue(l.GUID))["leftOut"]) {
+		if p, err := netip.ParsePrefix(js.Text(v)); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// appsUseLocked reports whether apps go out over a VPN or proxy line: all that
+// have no line of their own, those put on it, or those of a proxy that goes
+// out over it.
+func (c *Core) appsUseLocked(l lines.Line, items []lines.Line) bool {
+	if !l.IsOnlyChosen() || slices.ContainsFunc(c.pinsLocked(), func(p apps.Pin) bool { return p.LineID == l.ID }) {
 		return true
+	}
+	for _, app := range c.placesLocked() {
+		if slices.ContainsFunc(app.Places, func(p policy.Place) bool { return p.Line == l.ID }) {
+			return true
+		}
+	}
+	return l.VPN && slices.ContainsFunc(items, func(other lines.Line) bool {
+		return other.Proxy != nil && other.Proxy.Carrier == l.ID && c.appsUseLocked(other, items)
+	})
+}
+
+// blocksAppsLocked reports whether a VPN or proxy line keeps its apps from the
+// internet right now, so nothing goes out next to it. A used-up data cap has
+// words of its own.
+func (c *Core) blocksAppsLocked(l lines.Line, s engine.Snapshot) bool {
+	return l.IsVirtual() && s.Status == "on" && !c.exhausted[l.ID] && slices.Contains(s.Policy.Blocked, l.ID)
+}
+
+// tellBlockedLocked tells when such a line starts to block its apps, and when
+// it is back. That is what a person notices. That the VPN itself went off they
+// often did on purpose, and while routing is off it blocks nothing.
+func (c *Core) tellBlockedLocked(s engine.Snapshot) {
+	if c.wanted && s.Status != "on" {
+		return // a restart: what was blocked is blocked again in a moment
+	}
+	items := c.itemsLocked()
+	for _, l := range items {
+		ln := c.lanes[l.ID]
+		blocks := c.blocksAppsLocked(l, s)
+		if ln == nil || blocks == ln.blocks {
+			continue
+		}
+		ln.blocks = blocks
+		if blocks {
+			c.noteLocked("blocked", l.ID, c.blockedTextLocked(l, items))
+		} else if s.Status == "on" && ln.health.Up != nil && *ln.health.Up {
+			c.noteLocked("up", l.ID, l.Label+" is back.")
+		}
+	}
+}
+
+func (c *Core) blockedTextLocked(l lines.Line, items []lines.Line) string {
+	what := l.Label + " is off."
+	if l.Proxy != nil {
+		what = l.Label + " isn’t working."
+	} else if reason := c.lanes[l.ID].health.Reason; reason != nil && *reason == "no internet" {
+		what = l.Label + " doesn’t reach the internet."
+	}
+	who := "your apps"
+	if l.IsOnlyChosen() {
+		who = "the apps on it"
+	}
+	text := what + " Net Switch is blocking " + who + " so nothing leaks."
+	for _, other := range items { // the line the window's button moves them to
+		if ln := c.lanes[other.ID]; lines.IsOpenLine(other, c.exhausted) && ln != nil && ln.health.Up != nil && *ln.health.Up {
+			return text + " Open Net Switch to use " + other.Label + "."
+		}
+	}
+	return text
+}
+
+func (c *Core) vpnHasIPv6Locked(alias string) bool {
+	if v := c.findVPNAdapterLocked(alias, ""); v != nil {
+		return v["ipv6"] == true
 	}
 	for _, a := range c.adapters {
 		if a["alias"] == alias && a["ipv6"] == true {

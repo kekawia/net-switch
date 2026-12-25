@@ -397,22 +397,7 @@ jobs:
         if: ${{ !cancelled() && steps.native-build.outcome == 'success' && steps.native-dll.outcome == 'success' && (matrix.part == 'all' || matrix.part == 'native') }}
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $ProgressPreference = 'SilentlyContinue'
-          . ./scripts/build-common.ps1
-          [IO.Directory]::CreateDirectory("$PWD/dist/cache") | Out-Null
-          $pin = if ('${{ matrix.arch }}' -eq 'ARM64') {
-            [pscustomobject]@{
-              url = 'https://download.wireguard.com/windows-client/wireguard-arm64-1.1.1.msi'
-              sha256 = '8336335c738d4aff040fa9d11b752da65a80b6f41d3262d6ba5e82f97ebd1bd4'
-            }
-          } else {
-            [pscustomobject]@{
-              url = 'https://download.wireguard.com/windows-client/wireguard-amd64-1.1.1.msi'
-              sha256 = '7bfed60ad61b785c914b38b61555a975488e1d3ec472dbfb2fcdf498fca75242'
-            }
-          }
-          Get-Artifact $pin "$PWD/dist/cache" | Out-Null
+          ./tests/windows/fetch-wireguard.ps1 -Directory dist/cache | Out-Null
           node tests/windows/wireguard.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Keep report, executable identities and traffic evidence

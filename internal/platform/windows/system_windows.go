@@ -25,6 +25,8 @@ func Execute(operation string, a map[string]any) (any, error) {
 		return checkLine(uint32(js.Number(a["index"])), js.Text(a["target"]), a["quick"] == true, a["custom"] == true), nil
 	case "network":
 		return observer.ReadNetwork()
+	case "dialup-kinds":
+		return dialupKinds()
 	case "tcp-port-configuration":
 		return readTCPPortSettings()
 	case "architecture":
@@ -113,7 +115,6 @@ func ControlElevated() (bool, error) {
 func ProgramFiles() (string, error) {
 	return windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
 }
-func arrayValue(v any) []any { a, _ := v.([]any); return a }
 func Architecture() (string, error) {
 	var process, native uint16
 	if err := windows.IsWow64Process2(windows.CurrentProcess(), &process, &native); err != nil {

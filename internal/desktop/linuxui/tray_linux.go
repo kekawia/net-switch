@@ -290,7 +290,8 @@ func (s *Shell) Update(view desktop.TrayView, flyout desktop.FlyoutView) {
 	}
 }
 
-// Notify delivers a desktop notification when not running headless.
+// Notify delivers a desktop notification when not running headless. A click on
+// it opens the window.
 func (s *Shell) Notify(ctx context.Context, title, body string) {
 	if s == nil {
 		return
@@ -301,7 +302,7 @@ func (s *Shell) Notify(ctx context.Context, title, body string) {
 	if headless {
 		return
 	}
-	_ = SendNotification(ctx, title, body, 8000)
+	_ = SendNotification(ctx, title, body, 8000, s.cb.OnOpenWindow)
 }
 
 // Close tears down the tray icon and D-Bus loop cleanly.

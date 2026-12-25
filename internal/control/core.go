@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"net/netip"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -117,6 +118,8 @@ type lane struct {
 	peakNext   int
 	peakCount  int
 
+	blocks bool // its apps were told they are blocked: see tellBlockedLocked
+
 	missingAt    *int64
 	missingReads int
 	logged       map[string]int64
@@ -223,6 +226,12 @@ type Core struct {
 	// generation written durably. Unequal means unacknowledged accounting is
 	// not yet on disk, whatever the next engine read says.
 	routedGeneration, routedSaved uint64
+	// When a VPN's kill switch was first seen holding routing off, and when the
+	// PC's VPNs or internet lines last changed: see waitsForVPNLocked.
+	heldAt, networkAt int64
+	network           string
+	// vpnAddedAt is when a VPN line added itself: see dropHeldVPNsLocked.
+	vpnAddedAt map[string]int64
 }
 
 // adapterLossesFree is how many clean adapter losses in ten minutes restart
@@ -268,7 +277,7 @@ func New(ctx context.Context, o Options) (*Core, error) {
 	if o.PathRules != nil && o.PathRules.Separator != "" {
 		rules = *o.PathRules
 	}
-	c := &Core{op: o, ctx: ctx, cancel: cancel, values: o.Settings.Values(), lanes: map[string]*lane{}, secrets: o.Secrets, adapters: []map[string]any{}, vpnAdapters: []map[string]any{}, routes: []map[string]any{}, meters: map[string]meter{}, tracker: apps.NewTrackerWithRules(rules), outside: apps.NewOutsideTrackerWithRules(rules), usage: usage.New(o.Location), exhausted: map[string]bool{}, closePending: map[string]bool{}, connections: map[string]int{}, info: map[string]map[string]any{}, events: []map[string]any{}, wanted: true, lastStatus: "off"}
+	c := &Core{op: o, ctx: ctx, cancel: cancel, values: o.Settings.Values(), lanes: map[string]*lane{}, secrets: o.Secrets, adapters: []map[string]any{}, vpnAdapters: []map[string]any{}, routes: []map[string]any{}, meters: map[string]meter{}, tracker: apps.NewTrackerWithRules(rules), outside: apps.NewOutsideTrackerWithRules(rules), usage: usage.New(o.Location), exhausted: map[string]bool{}, closePending: map[string]bool{}, connections: map[string]int{}, info: map[string]map[string]any{}, events: []map[string]any{}, vpnAddedAt: map[string]int64{}, wanted: true, lastStatus: "off"}
 	if c.secrets == nil && o.UserDir != "" {
 		c.secrets = secrets.New(o.UserDir, secrets.Options{
 			Files:      o.IO.Files,
@@ -828,6 +837,11 @@ func (c *Core) policyLocked() engine.Policy {
 		}
 		return *ln.health.Reason != "no address" && *ln.health.Reason != "no default route"
 	}
+	if excludeVirtual && ordered[0].VPN {
+		if leftOut := c.leftOutLocked(ordered[0]); leftOut != nil {
+			p.LeftOut = map[string][]netip.Prefix{ordered[0].ID: leftOut}
+		}
+	}
 	for i, l := range ordered {
 		t := lines.LaneTarget(ordered, l.ID, up, c.exhausted)
 		if t != nil && *t == l.ID && !up[l.ID] && !c.exhausted[l.ID] && l.AllowsFallback() && !reachable(l.ID) {
@@ -843,7 +857,9 @@ func (c *Core) policyLocked() engine.Policy {
 			p.Lanes[l.ID] = *t
 			if *t == l.ID {
 				if l.IsVirtual() && !l.AllowsFallback() && (!up[l.ID] || c.exhausted[l.ID]) {
-					p.Blocked = append(p.Blocked, l.ID)
+					if c.appsUseLocked(l, items) {
+						p.Blocked = append(p.Blocked, l.ID)
+					}
 				} else if i > 0 && c.exhausted[l.ID] {
 					p.Blocked = append(p.Blocked, l.ID)
 				}
@@ -875,6 +891,9 @@ func (c *Core) ipv6Locked() bool {
 		return false
 	}
 	for _, l := range items {
+		if l.IsVirtual() && !c.appsUseLocked(l, items) {
+			continue // no app could miss IPv6 on it
+		}
 		if l.Proxy != nil {
 			if !l.Proxy.IPv6 {
 				return false
@@ -1003,6 +1022,7 @@ func (c *Core) Start(ctx context.Context) error {
 		starting, giveUp := context.WithCancel(ctx)
 		defer giveUp()
 		c.giveUpStart = giveUp
+		c.heldAt = 0
 		c.mu.Unlock()
 		if err := c.op.Engine.Start(starting, p); err != nil {
 			c.mu.Lock()
@@ -1015,8 +1035,13 @@ func (c *Core) Start(ctx context.Context) error {
 			// again, and a retry that succeeds leaves no failure behind.
 			var refused *engine.StartRefused
 			if c.op.ServiceMode && errors.As(err, &refused) && c.wanted && !c.quitting {
-				c.log("routing start refused by the engine (attempt %d): %v", refused.Attempt, refused.Err)
-				c.recordFailureLocked()
+				if steppedAside(c.op.Engine.Snapshot()) {
+					c.log("routing waits for a VPN: %v", refused.Err)
+					c.retryAt = c.now() + heldRetryMS
+				} else {
+					c.log("routing start refused by the engine (attempt %d): %v", refused.Attempt, refused.Err)
+					c.recordFailureLocked()
+				}
 			}
 			c.statusLocked(c.op.Engine.Snapshot())
 			c.mu.Unlock()
@@ -1295,7 +1320,11 @@ func (c *Core) logPolicyRulesLocked(before, after engine.Policy, auto bool) {
 	}
 	if !reflect.DeepEqual(before.Blocked, after.Blocked) {
 		for _, id := range after.Blocked {
-			c.log("%s is out of data and no other line can take its apps: their new connections are refused until the cap resets", c.labelLocked(id))
+			if c.exhausted[id] {
+				c.log("%s is out of data and no other line can take its apps: their new connections are refused until the cap resets", c.labelLocked(id))
+			} else {
+				c.log("%s doesn't work: its apps are blocked until it is back", c.labelLocked(id))
+			}
 		}
 	}
 }
@@ -1465,7 +1494,8 @@ func (c *Core) Supervise(ctx context.Context) error {
 		}
 		return nil
 	}
-	ready := (s.Status == "off" || s.Status == "error") && now >= c.retryAt && !c.gaveUpLocked()
+	waits := c.waitsForVPNLocked(s) // every time: it notes when the wait began
+	ready := (s.Status == "off" || s.Status == "error") && now >= c.retryAt && !waits && !c.gaveUpLocked()
 	c.mu.Unlock()
 	if ready {
 		// A failure or adapter loss observed this tick is durable before the
@@ -1578,6 +1608,23 @@ func (c *Core) Announce(port int) {
 var wifiKind = regexp.MustCompile(`(?i)802\.11|wireless|wi-?fi|wlan`)
 var phoneKind = regexp.MustCompile(`(?i)remote ndis|rndis|apple mobile device ethernet|internet sharing`)
 
+// adapterKind is the kind of connection an adapter makes. A SIM card's costs
+// data like a phone's, and Windows calls it wireless too.
+func adapterKind(a map[string]any) string {
+	txt := js.Text(a["mediaType"]) + " " + js.Text(a["description"])
+	switch {
+	case a["dialled"] == true:
+		return "dialup"
+	case a["mediaType"] == lines.MobileMedia:
+		return "phone"
+	case wifiKind.MatchString(txt):
+		return "wifi"
+	case phoneKind.MatchString(txt):
+		return "phone"
+	}
+	return "wired"
+}
+
 func prepareAdapters(v any) ([]map[string]any, error) {
 	list, ok := v.([]any)
 	if !ok || len(list) == 0 {
@@ -1589,14 +1636,7 @@ func prepareAdapters(v any) ([]map[string]any, error) {
 		if a == nil || isCaptureAlias(js.Text(a["alias"])) {
 			continue
 		}
-		txt := js.Text(a["mediaType"]) + " " + js.Text(a["description"])
-		kind := "wired"
-		if wifiKind.MatchString(txt) {
-			kind = "wifi"
-		} else if phoneKind.MatchString(txt) {
-			kind = "phone"
-		}
-		a["kind"] = kind
+		a["kind"] = adapterKind(a)
 		a["connected"] = a["status"] == "Up" && js.Truth(a["gateway"])
 		if a["status"] != "Up" {
 			// Windows still lists the address of an adapter that has just
@@ -1654,6 +1694,7 @@ func (c *Core) ApplyNetwork(ctx context.Context, v map[string]any, gen, sequence
 		c.routesAt = readAt
 		c.routesSequence = sequence
 	}
+	c.noteNetworkLocked()
 	c.mu.Unlock()
 	return c.laneQueue.Do(ctx, func() error { return c.followAdapters() })
 }
@@ -1667,11 +1708,29 @@ func (c *Core) followAdapters() error {
 	peakReset := false
 	notes := []string{}
 	renamed := [][2]string{}
+	held := steppedAside(c.op.Engine.Snapshot())
+	if held {
+		items, changed = c.dropHeldVPNsLocked(items)
+	}
 	if len(items) == 0 {
-		if a := lines.PickFirstAdapter(adapters); a != nil {
+		ordinary := c.ordinaryAdaptersLocked()
+		a := lines.PickFirstAdapter(ordinary, false)
+		if a == nil {
+			// With a Hyper-V external switch, for example, the PC itself goes
+			// online through a virtual card, and has no other way.
+			a = lines.PickFirstAdapter(ordinary, true)
+		}
+		if a != nil {
 			items = append(items, lines.NewLine(a, nil, c.op.LineID))
 			changed = true
 			notes = append(notes, js.Text(a["alias"])+" is the main line")
+		}
+	}
+	for i := range items {
+		if items[i].VPN && c.isDialledLocked(items[i]) {
+			notes = append(notes, items[i].Label+" is an internet connection this PC dials itself, not a VPN")
+			items = asOrdinaryLine(items, i)
+			changed = true
 		}
 	}
 	normalize := func(s string) string { return strings.ToLower(strings.NewReplacer("{", "", "}", "").Replace(s)) }
@@ -1777,7 +1836,7 @@ func (c *Core) followAdapters() error {
 				candidates = append(candidates, a)
 			}
 		}
-		if a := lines.PickFirstAdapter(candidates); a != nil {
+		if a := lines.PickFirstAdapter(candidates, false); a != nil {
 			notes = append(notes, fmt.Sprintf("%s's adapter %s is gone; using %s instead", l.Label, l.Alias, js.Text(a["alias"])))
 			items[i].Alias = js.Text(a["alias"])
 			g := js.Text(a["guid"])
@@ -1788,7 +1847,12 @@ func (c *Core) followAdapters() error {
 	removedVPNs := c.removedVPNsLocked()
 	var addedVPNIDs []string
 	for _, vpn := range c.vpnAdapters {
-		if vpn["connected"] != true || len(items) >= 8 {
+		if held {
+			break // see dropHeldVPNsLocked
+		}
+		// A VPN that only reaches an office or a person's own devices is offered
+		// under Add a line. Nobody asked for it to carry apps to the internet.
+		if vpn["connected"] != true || !js.Truth(vpn["hasDefaultRoute"]) || len(items) >= 8 {
 			continue
 		}
 		alias := js.Text(vpn["alias"])
@@ -1806,8 +1870,7 @@ func (c *Core) followAdapters() error {
 			continue
 		}
 		id := nextUniqueLineID(items, c.op.LineID)
-		onlyChosen := !js.Truth(vpn["hasDefaultRoute"])
-		fallback := false
+		onlyChosen, fallback := false, false
 		var guidPtr *string
 		if g := js.Text(vpn["guid"]); g != "" {
 			guidPtr = &g
@@ -1823,6 +1886,7 @@ func (c *Core) followAdapters() error {
 			Weight:     1,
 		}
 		items = append(items, vpnLine)
+		c.vpnAddedAt[id] = now
 		addedVPNIDs = append(addedVPNIDs, id)
 		changed = true
 		notes = append(notes, fmt.Sprintf("detected VPN %s (%s)", vpnLine.Label, alias))

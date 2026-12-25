@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/kekawia/net-switch/internal/engine/flows"
 	"github.com/kekawia/net-switch/internal/engine/platform"
 	"github.com/kekawia/net-switch/internal/journal"
+	"github.com/kekawia/net-switch/internal/prefixes"
 	"github.com/kekawia/net-switch/internal/wintun"
 	"golang.org/x/sys/windows"
 )
@@ -75,6 +77,7 @@ type Routes struct {
 	fwPort          uint16
 	fwKey           [32]byte
 	fwStepped       bool
+	fwFilter        windows.GUID // the VPN's filter that blocked our card
 	// Used while routing starts, then only by the monitor Capture starts.
 	deliveryOpen  bool   // the engine answers the delivery check, and data goes over whole
 	deliveryDrops uint64 // the TUN's dropped packets at recheckDelivery's last answer
@@ -245,18 +248,46 @@ func (r *Routes) openTun(ctx context.Context) (platform.TunDevice, error) {
 	r.statsTun.Store(s)
 	r.deliveryOpen, r.deliveryDrops = false, 0
 	r.capture = nil
-	for _, prefix := range CapturePrefixes() {
-		fp := maps.Clone(base)
-		fp["prefix"], fp["metric"], fp["protocol"] = prefix.String(), "0", "3"
-		fp["nextHop"] = "0.0.0.0"
-		if prefix.Addr().Is6() {
-			fp["nextHop"] = "::"
-		}
-		r.capture = append(r.capture, fp)
+	for _, prefix := range capturePrefixes {
+		r.capture = append(r.capture, captureRoute(base, prefix))
 	}
 	// Session.Close leaves adapter ownership with the journal. Cleanup first
 	// removes capture, then addresses/settings, then the adapter itself.
 	return &measuredTun{Session: s, timings: r.timings, trace: r.trace}, nil
+}
+
+// captureRoute takes prefix to our card, whose identity base holds.
+func captureRoute(base journal.Fingerprint, prefix netip.Prefix) journal.Fingerprint {
+	fp := maps.Clone(base)
+	fp["prefix"], fp["metric"], fp["protocol"] = prefix.String(), "0", "3"
+	fp["nextHop"] = "0.0.0.0"
+	if prefix.Addr().Is6() {
+		fp["nextHop"] = "::"
+	}
+	return fp
+}
+
+// captureFiner adds the routes our card needs to stay ahead of a VPN line that
+// takes all traffic with a list of routes. Windows follows the finest route
+// whatever its metric, so the finer ones of such a list would carry apps into
+// the VPN past the lines they are on. The list of WireGuard's own apps has
+// four, 1.0.0.0/8 to 4.0.0.0/6. They stay until routing stops: without that
+// VPN they change nothing, for our card has all of them in wider routes too.
+func (r *Routes) captureFiner(a Adapter) {
+	for _, ipv6 := range []bool{false, true} {
+		if _, all := prefixes.LeftOut(a.routes, ipv6); !all {
+			continue
+		}
+		for _, p := range a.routes {
+			if p.Addr().Is6() != ipv6 || !finerThanCapture(p) {
+				continue
+			}
+			fp := captureRoute(r.capture[0], p)
+			if !slices.ContainsFunc(r.capture, func(have journal.Fingerprint) bool { return have["prefix"] == fp["prefix"] }) {
+				r.capture = append(r.capture, fp)
+			}
+		}
+	}
 }
 
 func (r *Routes) Bindings() map[string]Adapter {
@@ -396,6 +427,7 @@ func (r *Routes) syncVPNRoutes(ctx context.Context, lines []platform.Line, confi
 		if !ok || !a.Up {
 			continue
 		}
+		r.captureFiner(a)
 		if !a.Default4 && a.Index4 != 0 && hasWinAddrFamily(a.Addresses, false) {
 			fp := journal.Fingerprint{
 				"guid": a.ID, "luid": number(a.LUID), "index": number(uint64(a.Index4)),
@@ -503,19 +535,20 @@ func (r *Routes) monitor(ctx context.Context, done chan struct{}) {
 		if err == nil && up {
 			var captured func(journal.Fingerprint) (journal.Fingerprint, bool)
 			captured, err = r.captureRoutes()
+			var absent []journal.Creation
 			for _, fp := range r.capture {
 				if err != nil {
 					break
 				}
 				live, found := captured(fp)
 				if !found {
-					if err = r.session.Create(ctx, "route", fp); err != nil {
-						break
-					}
+					absent = append(absent, journal.Creation{Kind: "route", Fingerprint: fp})
 				} else if !maps.Equal(live, fp) {
 					err = fmt.Errorf("owned capture route changed: found=%t expected=%v observed=%v", found, fp, live)
-					break
 				}
+			}
+			if err == nil && len(absent) > 0 {
+				err = r.session.CreateBatch(ctx, absent)
 			}
 		}
 		fatal := r.Fatal

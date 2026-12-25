@@ -530,7 +530,7 @@ func elevatedGroupText(text string) bool {
 func adminWorker(args []string) bool {
 	mode := workerMode(args)
 	switch mode {
-	case "outside", "policy-set", "metrics-set", "metrics-restore", "protect-directory",
+	case "outside", "dialup-kinds", "policy-set", "metrics-set", "metrics-restore", "protect-directory",
 		"stop-process", "close-tcp", "autostart-set", "autostart-upgrade":
 		return true
 	}

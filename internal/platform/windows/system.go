@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 
+	js "github.com/kekawia/net-switch/internal/jsvalue"
 	"github.com/kekawia/net-switch/internal/platform/windows/observer"
 	"github.com/kekawia/net-switch/internal/platform/worker"
 )
@@ -31,6 +32,8 @@ type System struct {
 	Workers                               worker.Supervisor
 	StreamExecutable                      string
 	EnginePath, Root, UserDir, MachineDir string
+
+	dialups dialups
 }
 
 func (s *System) Call(ctx context.Context, operation string, args map[string]any) (any, error) {
@@ -48,12 +51,19 @@ func (s *System) Call(ctx context.Context, operation string, args map[string]any
 		copy["machineDir"] = s.MachineDir
 		args = copy
 	}
-	return s.Workers.Once(ctx, operation, args)
+	value, err := s.Workers.Once(ctx, operation, args)
+	if operation == "network" && err == nil {
+		s.sortDialups(ctx, js.Object(value))
+	}
+	return value, err
 }
 func (s *System) Stream(ctx context.Context, mode string, emit func([]byte), report func(error)) {
 	args := []string{}
 	if mode == "outside" {
 		args = append(args, "--engine", s.EnginePath)
+	}
+	if mode == "network" {
+		emit = s.sortedNetwork(ctx, emit)
 	}
 	supervisor := s.Workers
 	switch mode {
@@ -64,6 +74,7 @@ func (s *System) Stream(ctx context.Context, mode string, emit func([]byte), rep
 	}
 	supervisor.Stream(ctx, mode, args, emit, report)
 }
+func arrayValue(v any) []any { a, _ := v.([]any); return a }
 func query(args []string, supervised bool) int {
 	if len(args) != 1 && len(args) != 2 {
 		fmt.Fprintln(os.Stderr, "worker query needs an operation and encoded arguments")

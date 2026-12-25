@@ -372,19 +372,8 @@ func (e *Engine) Start(ctx context.Context, r policy.Revision) (policy.Applied, 
 			return rollback(err)
 		}
 		if fw != nil && fw.Blocked {
-			fw.SteppedOut = true
-			msg := fw.Reason
-			if msg == "" {
-				msg = "VPN firewall blocks Net Switch TUN egress; routing stepped aside"
-			}
-			stepErr := errors.New(msg)
-			e.lastError = stepErr
-			cleanup := e.stopLocked(context.WithoutCancel(ctx))
-			cp := *fw
-			e.vpnFirewall.Store(&cp)
-			e.live.Store(&liveState{status: "error", lastError: Clip(msg, 4096)})
-			e.Table.Emit(flowapi.Event{Type: "vpn-firewall", Message: Clip(msg, 4096)})
-			return policy.Applied{}, errors.Join(stepErr, cleanup)
+			cleanup := e.stepAsideLocked(ctx, *fw)
+			return policy.Applied{}, errors.Join(errors.New(fw.Reason), cleanup)
 		}
 	}
 	if checker, ok := e.deps.Routes.(DeliveryChecker); ok && e.health != nil {

@@ -215,6 +215,38 @@ func TestTrayIconReturnsAfterExplorerRestarts(t *testing.T) {
 	}
 }
 
+// Explorer reports a click on a notification through the icon's own message.
+func TestClickingANotificationOpensTheWindow(t *testing.T) {
+	installFakeExplorer(t)
+	loop, err := StartLoop("Net Switch test notification click")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(loop.Close)
+	opened := make(chan string, 2)
+	tray, err := NewTrayIcon(loop, TrayCallbacks{
+		OnOpenWindow:   func(app string) { opened <- app },
+		OnToggleFlyout: func(int32, int32) { t.Error("the click opened the small panel") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tray.Close)
+	text := "Proton VPN is off. Net Switch is blocking your apps so nothing leaks. Open Net Switch to use Cable."
+	if err := tray.Balloon("Apps blocked", text, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := loop.Do(func() error {
+		loop.onTrayMsg(0, uintptr(trayIconID)<<16|ninBalloonClick)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(opened) != 1 || <-opened != "" {
+		t.Fatal("a click on the notification didn't open the window")
+	}
+}
+
 // When TaskbarCreated arrives while the taskbar is too busy to answer, this
 // process can't tell whether Explorer kept the icon. Line pop-ups and the
 // icon's removal at quit must still reach the icon Explorer kept.

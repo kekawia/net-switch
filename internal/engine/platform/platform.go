@@ -134,6 +134,8 @@ type Owner struct {
 	// Ambiguous marks a conflicting multi-app socket so policy routes it to the
 	// main line's lane even while combining, rather than taking a share pick.
 	Ambiguous bool `json:"-"`
+	// Tunnel marks a VPN's own encrypted packets, on their way to its server.
+	Tunnel bool `json:"tunnel,omitempty"`
 }
 
 type OwnerLookup interface {
@@ -145,6 +147,12 @@ type OwnerLookup interface {
 // sock_diag query. Source-only lookup remains available for other adapters.
 type DatagramOwnerLookup interface {
 	UDPFor(context.Context, Tuple) (Owner, error)
+}
+
+// TunnelLookup is for a system where a VPN driver's own packets come to us.
+// It tells whether an address is the server of such a VPN.
+type TunnelLookup interface {
+	TunnelServer(netip.AddrPort) bool
 }
 
 // A complete snapshot includes every requested endpoint, including absence.
@@ -341,6 +349,9 @@ type Line struct {
 	Addresses []netip.Addr `json:"addresses"`
 	VPN       bool         `json:"vpn,omitempty"`
 	Proxy     *ProxyLine   `json:"proxy,omitempty"`
+	// LeftOut is what the route list of a VPN that takes all traffic leaves
+	// out, such as its server's address.
+	LeftOut []netip.Prefix `json:"leftOut,omitempty"`
 }
 
 // UDPNotifications is optional. Cancellation must stop the listener before

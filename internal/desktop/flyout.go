@@ -320,7 +320,7 @@ func flyoutNotice(state map[string]any, status string, wanted bool) (string, str
 		if blocker == "" || blocker == "VPN firewall" {
 			blocker = "Your VPN"
 		}
-		return blocker + "’s kill switch blocks Net Switch. Routing paused so your VPN still works.", "warn"
+		return blocker + "’s kill switch blocks Net Switch, so your PC uses the VPN alone. Net Switch starts again by itself when the VPN is off.", "warn"
 	}
 	if status == "error" {
 		first, _, _ := strings.Cut(textVal(routing, "error"), "\n")
@@ -465,6 +465,8 @@ func flyoutLineIcon(line map[string]any) string {
 	switch kind := textVal(line, "kind"); kind {
 	case "wired", "wifi", "phone":
 		return kind
+	case "dialup": // over the cable to a modem
+		return "wired"
 	}
 	return "other"
 }

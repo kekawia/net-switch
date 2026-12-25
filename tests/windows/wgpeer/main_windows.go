@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -68,8 +69,33 @@ func parseListenPort(ipc string) (int, error) {
 	return 0, errors.New("listen_port missing from WireGuard IpcGet")
 }
 
+// passOn connects each connection that comes through the VPN to the real site.
+func passOn(ln net.Listener, target string) {
+	for {
+		inside, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer inside.Close()
+			outside, err := net.DialTimeout("tcp4", target, 5*time.Second)
+			if err != nil {
+				log.Printf("pass on to %s: %v", target, err)
+				return
+			}
+			defer outside.Close()
+			go func() {
+				_, _ = io.Copy(outside, inside)
+				_ = outside.(*net.TCPConn).CloseWrite()
+			}()
+			_, _ = io.Copy(inside, outside)
+		}()
+	}
+}
+
 func main() {
 	statePath := flag.String("state", "", "JSON state output path")
+	internet := flag.Bool("internet", false, "also pass on HTTPS to the sites Net Switch tests its lines with")
 	flag.Parse()
 
 	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
@@ -98,7 +124,11 @@ func main() {
 		netip.MustParseAddr("198.51.100.10"),
 		netip.MustParseAddr("198.51.101.10"),
 	}
-	tunDev, tnet, err := netstack.CreateNetTUN(localAddrs, nil, 1420)
+	var sites []netip.Addr
+	if *internet {
+		sites = []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("9.9.9.9")}
+	}
+	tunDev, tnet, err := netstack.CreateNetTUN(append(localAddrs, sites...), nil, 1420)
 	if err != nil {
 		log.Fatalf("CreateNetTUN: %v", err)
 	}
@@ -178,6 +208,15 @@ func main() {
 			_, _ = udpConn.WriteTo(reply, peer)
 		}
 	}()
+
+	for _, site := range sites {
+		target := netip.AddrPortFrom(site, 443)
+		ln, err := tnet.ListenTCPAddrPort(target)
+		if err != nil {
+			log.Fatalf("ListenTCPAddrPort(%s): %v", target, err)
+		}
+		go passOn(ln, target.String())
+	}
 
 	ctrlLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
