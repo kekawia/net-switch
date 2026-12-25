@@ -107,6 +107,30 @@ func TestIdentityValidationAndContextBracket(t *testing.T) {
 	}
 }
 
+// stat gives a btrfs subvolume a device number of its own, and the kernel's
+// evidence carries the file system's. Comparing the two left every app on
+// Fedora, which uses btrfs, without a name.
+func TestIdentityOfAProgramOnABtrfsSubvolume(t *testing.T) {
+	mounts, root, err := ParseMountInfo(`62 1 0:34 /root / rw,relatime shared:1 - btrfs /dev/vda3 rw,seclabel,subvol=/root
+75 62 0:34 /home /home rw,relatime shared:35 - btrfs /dev/vda3 rw,seclabel,subvol=/home`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, ev, mat := validProcessFixture()
+	ev.Device = EncodeKernelDev(0, 34)
+	statDev := EncodeKernelDev(0, 41)
+	mat.Mounts = mounts
+	mat.Before.ExeDev = superblockDev(mounts, uint64(root), statDev)
+	mat.After.ExeDev = mat.Before.ExeDev
+	if val, reason := ValidateProcessIdentity(key, ev, mat); reason != ReasonValidated || val.AppID != "/usr/bin/DirectSender" {
+		t.Fatalf("program on a btrfs subvolume: %+v %s", val, reason)
+	}
+	// Without the program's mount, stat's answer is all there is.
+	if got := superblockDev(mounts, 0, statDev); got != statDev {
+		t.Fatalf("unlisted mount changed the device to %#x", got)
+	}
+}
+
 func TestIdentityRegisteredAppImageAndSandboxProofs(t *testing.T) {
 	// 1. Registered AppImage with matching FUSE mount in mountinfo succeeds.
 	fuseDev := EncodeKernelDev(0, 48)

@@ -71,7 +71,8 @@ type ExecutionContext struct {
 	StartBoottime  uint64
 	StartTicks     uint64
 	ExecID         uint64
-	ExeDev         uint64
+	ExeDev         uint64 // of the superblock, as in the kernel's evidence
+	ExeStatDev     uint64 // of the same file, as stat reports it
 	ExeIno         uint64
 	MntNSInum      uint64
 	NetNSInum      uint64
@@ -253,6 +254,19 @@ func ParseMountInfo(text string) ([]MountEntry, int, error) {
 		return nil, 0, errors.New("mountinfo missing root mount entry")
 	}
 	return mounts, rootMntID, nil
+}
+
+// superblockDev is the device of the file system behind a mount. stat mostly
+// reports the same one, but each btrfs subvolume has a number of its own there,
+// and btrfs is what Fedora and openSUSE use by default. A mount that isn't
+// listed leaves stat's answer.
+func superblockDev(mounts []MountEntry, mountID, statDev uint64) uint64 {
+	for _, m := range mounts {
+		if uint64(m.MountID) == mountID {
+			return EncodeKernelDev(m.Major, m.Minor)
+		}
+	}
+	return statDev
 }
 
 func ParseFlatpakInfo(text string) (string, error) {
