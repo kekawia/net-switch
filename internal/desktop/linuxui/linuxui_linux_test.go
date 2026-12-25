@@ -131,13 +131,28 @@ func TestPrivateDBusWatcherAndNotifications(t *testing.T) {
 		t.Fatalf("claim Notifications: reply=%v err=%v", reply, err)
 	}
 
-	if err := SendNotification(ctx, "Line down", "Wi-Fi lost connection", 8000); err != nil {
+	clicks := make(chan struct{}, 2)
+	if err := SendNotification(ctx, "Line down", "Wi-Fi lost connection", 8000, func() { clicks <- struct{}{} }); err != nil {
 		t.Fatalf("SendNotification: %v", err)
 	}
 	select {
 	case <-mock.notify:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for mock notification")
+	}
+	// A click on another program's notification is not ours.
+	for _, id := range []uint32{7, 1} {
+		if err := serverBus.Emit("/org/freedesktop/Notifications", "org.freedesktop.Notifications.ActionInvoked", id, "default"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-clicks:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a click on the notification went unnoticed")
+	}
+	if len(clicks) != 0 {
+		t.Fatal("somebody else's notification opened Net Switch")
 	}
 
 	mock.mu.Lock()

@@ -11,8 +11,10 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/kekawia/net-switch/internal/apps"
 	"github.com/kekawia/net-switch/internal/control/engine"
 	"github.com/kekawia/net-switch/internal/engine/platform"
+	"github.com/kekawia/net-switch/internal/engine/policy"
 	"github.com/kekawia/net-switch/internal/engine/probe"
 	"github.com/kekawia/net-switch/internal/engine/proxy"
 	js "github.com/kekawia/net-switch/internal/jsvalue"
@@ -222,6 +224,73 @@ func (c *Core) findVPNAdapterLocked(alias, guid string) map[string]any {
 		}
 	}
 	return nil
+}
+
+// appsUseLocked reports whether apps go out over a VPN or proxy line: all that
+// have no line of their own, those put on it, or those of a proxy that goes
+// out over it.
+func (c *Core) appsUseLocked(l lines.Line, items []lines.Line) bool {
+	if !l.IsOnlyChosen() || slices.ContainsFunc(c.pinsLocked(), func(p apps.Pin) bool { return p.LineID == l.ID }) {
+		return true
+	}
+	for _, app := range c.placesLocked() {
+		if slices.ContainsFunc(app.Places, func(p policy.Place) bool { return p.Line == l.ID }) {
+			return true
+		}
+	}
+	return l.VPN && slices.ContainsFunc(items, func(other lines.Line) bool {
+		return other.Proxy != nil && other.Proxy.Carrier == l.ID && c.appsUseLocked(other, items)
+	})
+}
+
+// blocksAppsLocked reports whether a VPN or proxy line keeps its apps from the
+// internet right now, so nothing goes out next to it. A used-up data cap has
+// words of its own.
+func (c *Core) blocksAppsLocked(l lines.Line, s engine.Snapshot) bool {
+	return l.IsVirtual() && s.Status == "on" && !c.exhausted[l.ID] && slices.Contains(s.Policy.Blocked, l.ID)
+}
+
+// tellBlockedLocked tells when such a line starts to block its apps, and when
+// it is back. That is what a person notices. That the VPN itself went off they
+// often did on purpose, and while routing is off it blocks nothing.
+func (c *Core) tellBlockedLocked(s engine.Snapshot) {
+	if c.wanted && s.Status != "on" {
+		return // a restart: what was blocked is blocked again in a moment
+	}
+	items := c.itemsLocked()
+	for _, l := range items {
+		ln := c.lanes[l.ID]
+		blocks := c.blocksAppsLocked(l, s)
+		if ln == nil || blocks == ln.blocks {
+			continue
+		}
+		ln.blocks = blocks
+		if blocks {
+			c.noteLocked("blocked", l.ID, c.blockedTextLocked(l, items))
+		} else if s.Status == "on" && ln.health.Up != nil && *ln.health.Up {
+			c.noteLocked("up", l.ID, l.Label+" is back.")
+		}
+	}
+}
+
+func (c *Core) blockedTextLocked(l lines.Line, items []lines.Line) string {
+	what := l.Label + " is off."
+	if l.Proxy != nil {
+		what = l.Label + " isn’t working."
+	} else if reason := c.lanes[l.ID].health.Reason; reason != nil && *reason == "no internet" {
+		what = l.Label + " doesn’t reach the internet."
+	}
+	who := "your apps"
+	if l.IsOnlyChosen() {
+		who = "the apps on it"
+	}
+	text := what + " Net Switch is blocking " + who + " so nothing leaks."
+	for _, other := range items { // the line the window's button moves them to
+		if ln := c.lanes[other.ID]; lines.IsOpenLine(other, c.exhausted) && ln != nil && ln.health.Up != nil && *ln.health.Up {
+			return text + " Open Net Switch to use " + other.Label + "."
+		}
+	}
+	return text
 }
 
 func (c *Core) vpnHasIPv6Locked(alias string) bool {

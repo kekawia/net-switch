@@ -33,7 +33,7 @@ func OpenAppWindow(ctx context.Context, pairURL, code, owner string) error {
 		if owner != "" {
 			msg = fmt.Sprintf("Net Switch is set up for %s. Enter %s in Net Switch. This code expires in two minutes.", owner, code)
 		}
-		_ = SendNotification(ctx, "Connect to Net Switch", msg, 120000)
+		_ = SendNotification(ctx, "Connect to Net Switch", msg, 120000, nil)
 	}
 
 	target := u.String()

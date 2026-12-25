@@ -687,6 +687,17 @@ func TestUpdateOfferAndSettingsAndNotifier(t *testing.T) {
 	}
 }
 
+func TestNoticeThatALineBlocksItsApps(t *testing.T) {
+	var notifier EventNotifier
+	notifier.Read(nil, true, true)
+	text := "Proton VPN is off. Net Switch is blocking your apps so nothing leaks. Open Net Switch to use Cable."
+	notifier.Read([]LineEvent{{ID: "e1", Kind: "blocked", LineID: "v1", Text: text}}, true, true)
+	n := notifier.Next(time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC))
+	if n == nil || n.Title != "Apps blocked" || n.Text != text || !n.Warning {
+		t.Fatalf("notice %+v", n)
+	}
+}
+
 func TestClientRefreshesTokenOn401AndRejectsNonLoopback(t *testing.T) {
 	if _, err := NewClient("http://example.com:47821", "tok"); err == nil {
 		t.Fatal("accepted non-loopback control URL")

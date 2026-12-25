@@ -117,6 +117,8 @@ type lane struct {
 	peakNext   int
 	peakCount  int
 
+	blocks bool // its apps were told they are blocked: see tellBlockedLocked
+
 	missingAt    *int64
 	missingReads int
 	logged       map[string]int64
@@ -849,7 +851,9 @@ func (c *Core) policyLocked() engine.Policy {
 			p.Lanes[l.ID] = *t
 			if *t == l.ID {
 				if l.IsVirtual() && !l.AllowsFallback() && (!up[l.ID] || c.exhausted[l.ID]) {
-					p.Blocked = append(p.Blocked, l.ID)
+					if c.appsUseLocked(l, items) {
+						p.Blocked = append(p.Blocked, l.ID)
+					}
 				} else if i > 0 && c.exhausted[l.ID] {
 					p.Blocked = append(p.Blocked, l.ID)
 				}
@@ -881,6 +885,9 @@ func (c *Core) ipv6Locked() bool {
 		return false
 	}
 	for _, l := range items {
+		if l.IsVirtual() && !c.appsUseLocked(l, items) {
+			continue // no app could miss IPv6 on it
+		}
 		if l.Proxy != nil {
 			if !l.Proxy.IPv6 {
 				return false
@@ -1307,7 +1314,11 @@ func (c *Core) logPolicyRulesLocked(before, after engine.Policy, auto bool) {
 	}
 	if !reflect.DeepEqual(before.Blocked, after.Blocked) {
 		for _, id := range after.Blocked {
-			c.log("%s is out of data and no other line can take its apps: their new connections are refused until the cap resets", c.labelLocked(id))
+			if c.exhausted[id] {
+				c.log("%s is out of data and no other line can take its apps: their new connections are refused until the cap resets", c.labelLocked(id))
+			} else {
+				c.log("%s doesn't work: its apps are blocked until it is back", c.labelLocked(id))
+			}
 		}
 	}
 }
@@ -1809,7 +1820,9 @@ func (c *Core) followAdapters() error {
 		if held {
 			break // see dropHeldVPNsLocked
 		}
-		if vpn["connected"] != true || len(items) >= 8 {
+		// A VPN that only reaches an office or a person's own devices is offered
+		// under Add a line. Nobody asked for it to carry apps to the internet.
+		if vpn["connected"] != true || !js.Truth(vpn["hasDefaultRoute"]) || len(items) >= 8 {
 			continue
 		}
 		alias := js.Text(vpn["alias"])
@@ -1827,8 +1840,7 @@ func (c *Core) followAdapters() error {
 			continue
 		}
 		id := nextUniqueLineID(items, c.op.LineID)
-		onlyChosen := !js.Truth(vpn["hasDefaultRoute"])
-		fallback := false
+		onlyChosen, fallback := false, false
 		var guidPtr *string
 		if g := js.Text(vpn["guid"]); g != "" {
 			guidPtr = &g
