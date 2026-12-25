@@ -63,8 +63,41 @@ func gatedFixture(t *testing.T) (*nativeFixture, *renewalGate) {
 	}
 	// The real timing scaled down 250 times: every 5 s, slow after 4 s, give
 	// up 20 s after the last renewal that landed.
-	f.remote.renewal = renewalTiming{every: 20 * time.Millisecond, timeout: 16 * time.Millisecond, giveUp: 80 * time.Millisecond}
+	f.remote.renewal = renewalTiming{every: 20 * time.Millisecond, timeout: 16 * time.Millisecond, giveUp: 80 * time.Millisecond, load: func() pcLoad { return pcLoad{} }}
 	return f, gate
+}
+
+// fullPC has no idle processor between any two readings.
+func fullPC() func() pcLoad {
+	var used atomic.Uint64
+	return func() pcLoad { return pcLoad{total: used.Add(1)} }
+}
+
+// 2026-12-25: programs above the engine kept it off the processors, and one
+// renewal took more than 20 s. Control closed the working connection, no
+// reattach got its answers within 5 s, and the lease ran out: the engine
+// stopped routing, though it had answered everything.
+func TestSlowLeaseRenewalOnAFullPCHasTheWholeLease(t *testing.T) {
+	f, gate := gatedFixture(t)
+	f.remote.renewal.lease, f.remote.renewal.load = 2*time.Second, fullPC()
+	if err := f.remote.Attach(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	gate.set(200*time.Millisecond, nil) // longer than the 80 ms a PC with time gives
+	waitFor(t, "three very slow renewals", func() bool { return gate.renewed.Load() >= 3 })
+	if gate.dials.Load() != 1 || f.hasLog("engine transport interrupted") {
+		t.Fatalf("a slow renewal on a full PC ended the connection: dials=%d", gate.dials.Load())
+	}
+	// The lease is the end of it: an engine that is gone is found on a full PC
+	// too, and says for how long it had not renewed.
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) })
+	gate.set(0, hold)
+	started := time.Now()
+	waitFor(t, "the disconnect", func() bool { return f.hasLog("no lease renewal for") })
+	if took := time.Since(started); took < 1500*time.Millisecond {
+		t.Fatalf("gave up after %s of a 2 s lease", took)
+	}
 }
 
 // 2026-11-23: renewals took longer than their 4 s request deadline while a
@@ -73,6 +106,7 @@ func gatedFixture(t *testing.T) (*nativeFixture, *renewalGate) {
 // engine stopped routing ten times in 45 minutes.
 func TestSlowLeaseRenewalsKeepTheConnection(t *testing.T) {
 	f, gate := gatedFixture(t)
+	f.remote.renewal.giveUp = 2 * time.Second // a busy PC stretches the 40 ms below, once past 400
 	if err := f.remote.Attach(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}

@@ -10,5 +10,5 @@ func leftoverTimeCommand(exe string, args ...string) *exec.Cmd {
 	return exec.Command("nice", append([]string{"-n", "19", exe}, args...)...)
 }
 
-// The unit's Nice covers the forwarding child, with traffic or without.
-func assertNativePriority(*testing.T, uint32, bool) {}
+// The unit's Nice covers the forwarding child all the time.
+func waitNativePriority(*testing.T, uint32, bool) {}

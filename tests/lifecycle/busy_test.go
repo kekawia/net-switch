@@ -68,6 +68,7 @@ func nativeLateAnswers(t *testing.T, ctx context.Context, fixture tunFixture, da
 	if longest < 5*time.Second {
 		t.Fatal("the answers were not late", longest)
 	}
+	waitNativePriority(t, c.pid, true) // the PC holds it up, though it carries traffic
 	stopBusy()
 	recovery := newNativeRecoveryTimer()
 	const bound = 28 * time.Second
@@ -90,11 +91,4 @@ func nativeLateAnswers(t *testing.T, ctx context.Context, fixture tunFixture, da
 		t.Fatal("the log does not say that the answers came late", said, err)
 	}
 	t.Logf("NATIVE_LATE_ANSWERS survived=30s longest_round_trip=%s ended_and_direct_after=%s log=%q", longest, recovery.elapsed(), said)
-}
-
-// waitNativePriority gives the host its next question to notice the change.
-func waitNativePriority(t *testing.T, pid uint32, traffic bool) {
-	t.Helper()
-	time.Sleep(2500 * time.Millisecond)
-	assertNativePriority(t, pid, traffic)
 }

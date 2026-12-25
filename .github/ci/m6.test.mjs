@@ -76,6 +76,15 @@ test('M6 compares measured rates in the right direction and requires matched cov
     assert.throws(()=>compare(old,broken));
   }
 });
+test('one window without memory readings does not sink the comparison, two do',()=>{
+  const unread=(...passes)=>{
+    const r=report(false);
+    for(const s of r.traffic.samples.filter(s=>s.streams===8 && passes.includes(s.pass))) r.memory=r.memory.filter(m=>m.utc<s.startUtc || m.utc>s.endUtc);
+    return r;
+  };
+  assert.deepEqual(compare(report(true),unread(1)).failures,[]);
+  assert.throws(()=>compare(report(true),unread(0,1)),/insufficient product memory observations/);
+});
 test('each product is judged by its median round, so one disturbed round cannot decide it',()=>{
   const rounds=baseline=>[0,1,2].map(()=>report(baseline));
   const old=rounds(true);

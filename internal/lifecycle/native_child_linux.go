@@ -122,7 +122,7 @@ func startNativeChild(data, nonce string) (*nativeProcess, error) {
 		return closeErr
 	}
 	p.registrar = func(supervisor.Message) error { return errors.New("Linux child cannot register a Windows process") }
-	p.prioritize = func(bool) error { return nil } // the unit's Nice covers it, traffic or not
+	p.raise = func(bool) error { return nil } // the unit's Nice covers it all the time
 	if fd < 0 {
 		cmd.Process.Kill()
 		p.close()

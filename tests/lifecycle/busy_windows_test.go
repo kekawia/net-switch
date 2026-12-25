@@ -4,6 +4,7 @@ import (
 	"os/exec"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -15,22 +16,27 @@ func leftoverTimeCommand(exe string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// assertNativePriority: turning routing on or off runs the forwarding child
-// above normal, so a busy PC does not hold it up. Carrying traffic it is at
-// normal like the apps; raised, it once cost a quarter of their speed.
-func assertNativePriority(t *testing.T, pid uint32, traffic bool) {
+// waitNativePriority: turning routing on or off runs the forwarding child above
+// normal, so a busy PC does not hold it up. Carrying traffic it is at normal
+// like the apps, unless the PC keeps it from its work; raised for good, it once
+// cost a quarter of their speed. The host sees a change at its next question,
+// and that a busy PC has time again ten seconds after that.
+func waitNativePriority(t *testing.T, pid uint32, raised bool) {
 	t.Helper()
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer windows.CloseHandle(h)
-	want := uint32(windows.ABOVE_NORMAL_PRIORITY_CLASS)
-	if traffic {
-		want = windows.NORMAL_PRIORITY_CLASS
+	want := uint32(windows.NORMAL_PRIORITY_CLASS)
+	if raised {
+		want = windows.ABOVE_NORMAL_PRIORITY_CLASS
 	}
-	class, err := windows.GetPriorityClass(h)
-	if err != nil || class != want {
-		t.Fatalf("the forwarding child has priority class %#x while traffic=%t, want %#x (%v)", class, traffic, want, err)
-	}
+	wait(t, "the forwarding child's priority", 25*time.Second, func() bool {
+		class, err := windows.GetPriorityClass(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return class == want
+	})
 }

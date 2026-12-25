@@ -26,6 +26,7 @@ type nativeForwardingHealth struct {
 	clock            awakeTime
 	serial           uint64 // of the newest test, whichever half
 	question, card   selfTest
+	starved          starvation
 	lastLook         bool
 	aimErr, sendErr  error // why the newest packet did not leave, for the log
 	passes, failures uint64
@@ -92,6 +93,15 @@ func (h *nativeForwardingHealth) restart() {
 	h.question.restart(at)
 	h.card.restart(at)
 	h.state = ""
+}
+
+// raised reports whether the child should run above normal priority now: while
+// it carries no traffic, so while routing is turned on or off, and while an
+// overloaded PC keeps it from its work.
+func (h *nativeForwardingHealth) raised() bool {
+	at := h.at()
+	card, question := h.card.starving(at, h.load), h.question.starving(at, h.load)
+	return h.starved.look(card || question, at, h.load) || !h.loaded
 }
 
 // round is run once a second. It reaches a verdict on a child that owes an

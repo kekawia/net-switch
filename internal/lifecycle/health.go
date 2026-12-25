@@ -19,6 +19,8 @@ import (
 const (
 	answerInTime = 3 * time.Second
 	answerLimit  = 18 * time.Second
+	heldUpAfter  = 100 * time.Millisecond // see starvation
+	calmFor      = 10 * time.Second
 )
 
 // question is one test on its way. asked is the watch's own time (awakeTime).
@@ -28,9 +30,16 @@ type question struct {
 	load   pcLoad
 }
 
+// heldUp reports whether the PC was overloaded while this test took longer than
+// it takes on a PC with time.
+func (q question) heldUp(at time.Duration, load func() pcLoad) bool {
+	return at-q.asked >= heldUpAfter && q.load.overloadedUntil(load())
+}
+
 type selfTest struct {
 	open []question // not answered yet, oldest first
 	owed question   // the oldest one asked since the last answer that counted; number 0 if none
+	held bool       // an answer was held up since the last look: see starving
 
 	// For the log: the misses since the last answer that counted, and the
 	// slowest answer since the last health line.
@@ -62,7 +71,9 @@ func (t *selfTest) answer(number uint64, at time.Duration, load func() pcLoad) (
 	t.answered, t.newest = true, q.asked
 	took := at - q.asked
 	t.slowest = max(t.slowest, took)
-	if took > answerInTime && !q.load.overloadedUntil(load()) {
+	heldUp := q.heldUp(at, load)
+	t.held = t.held || heldUp
+	if took > answerInTime && !heldUp {
 		t.lost += i
 		t.late++
 		return false, i + 1
@@ -72,6 +83,14 @@ func (t *selfTest) answer(number uint64, at time.Duration, load func() pcLoad) (
 		t.owed = t.open[0]
 	}
 	return true, i
+}
+
+// starving reports whether the PC holds this half up: an answer since the last
+// look, or the one it still owes.
+func (t *selfTest) starving(at time.Duration, load func() pcLoad) bool {
+	held := t.held || len(t.open) != 0 && t.open[0].heldUp(at, load)
+	t.held = false
+	return held
 }
 
 // overdue reports an engine that has owed an answer for answerLimit.
@@ -97,6 +116,28 @@ func (t *selfTest) describe(at time.Duration) string {
 		newest = fmt.Sprintf("newest answered one sent %.1fs ago", (at - t.newest).Seconds())
 	}
 	return fmt.Sprintf("%s, %d answered too late, %d not answered, slowest answer %.1fs", newest, t.late, t.lost+len(t.open), t.slowest.Seconds())
+}
+
+// starvation says when the forwarding process has to go before other programs
+// although it carries traffic. Among equals it gets its turn soon enough, and
+// raised for good it takes processor time from the very apps it serves (#163).
+// But programs that rank above it can keep it waiting: Windows helps a thread
+// only after about four seconds. Apps' packets then wait as long as its answers
+// do, and after answerLimit it is ended. So it is raised from the first test
+// that an overloaded PC holds up, until the PC had time to spare for calmFor.
+type starvation struct {
+	on    bool
+	since time.Duration
+	load  pcLoad
+}
+
+func (s *starvation) look(starving bool, at time.Duration, load func() pcLoad) bool {
+	if !s.on && starving || s.on && at-s.since >= calmFor {
+		now := load()
+		s.on = starving || s.load.overloadedUntil(now)
+		s.since, s.load = at, now
+	}
+	return s.on
 }
 
 // awakeTime counts the PC's awake time from look to look, at most answerInTime
