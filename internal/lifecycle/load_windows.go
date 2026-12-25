@@ -4,7 +4,6 @@ package lifecycle
 
 import (
 	"fmt"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -32,32 +31,19 @@ func filetime64(f windows.Filetime) uint64 {
 	return uint64(f.HighDateTime)<<32 | uint64(f.LowDateTime)
 }
 
-func systemTimes() (idle, total uint64, err error) {
-	var i, k, u windows.Filetime
-	r, _, callErr := procGetSystemTimes.Call(uintptr(unsafe.Pointer(&i)), uintptr(unsafe.Pointer(&k)), uintptr(unsafe.Pointer(&u)))
-	if r == 0 {
-		return 0, 0, callErr
+func readProcessorTime() processorTime {
+	var idle, kernel, user windows.Filetime
+	if ok, _, _ := procGetSystemTimes.Call(uintptr(unsafe.Pointer(&idle)), uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user))); ok == 0 {
+		return processorTime{}
 	}
 	// Kernel time includes idle time.
-	return filetime64(i), filetime64(k) + filetime64(u), nil
+	return processorTime{idle: filetime64(idle), total: filetime64(kernel) + filetime64(user)}
 }
 
-// systemLoad describes how busy the PC is right now, for logs written when a
-// deadline is missed: CPU use over a quarter second and free memory. Microsoft
-// added the same readings to SQL Server's lease-timeout logs, since a starved
-// PC and a dead peer look alike from inside a timeout.
-func systemLoad() string {
-	cpu := "cpu unknown"
-	if idle1, total1, err := systemTimes(); err == nil {
-		time.Sleep(250 * time.Millisecond)
-		if idle2, total2, err := systemTimes(); err == nil && total2 > total1 {
-			busy := 100 * (1 - float64(idle2-idle1)/float64(total2-total1))
-			cpu = fmt.Sprintf("cpu %.0f%%", max(0, min(100, busy)))
-		}
-	}
+func memoryLoad() string {
 	m := memoryStatusEx{length: uint32(unsafe.Sizeof(memoryStatusEx{}))}
 	if r, _, _ := procGlobalMemoryStat.Call(uintptr(unsafe.Pointer(&m))); r == 0 {
-		return cpu + ", memory unknown"
+		return "memory unknown"
 	}
-	return fmt.Sprintf("%s, %.1f GB of %.1f GB memory free", cpu, float64(m.availPhys)/(1<<30), float64(m.totalPhys)/(1<<30))
+	return fmt.Sprintf("%.1f GB of %.1f GB memory free", float64(m.availPhys)/(1<<30), float64(m.totalPhys)/(1<<30))
 }

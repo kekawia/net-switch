@@ -9,10 +9,35 @@ import (
 	"strings"
 )
 
-// systemLoad describes how busy the PC is right now, for logs written when a
-// deadline is missed: the load average and available memory where /proc has
-// them.
-func systemLoad() string {
+// readProcessorTime adds up the first line of /proc/stat: user, nice, system,
+// idle, iowait, irq, softirq and steal. A processor waiting for a disk is idle.
+// The fields after steal are already part of user and nice.
+func readProcessorTime() (t processorTime) {
+	f, err := os.Open("/proc/stat")
+	if err != nil {
+		return t
+	}
+	defer f.Close()
+	line, _ := bufio.NewReader(f).ReadString('\n')
+	fields := strings.Fields(line)
+	if len(fields) < 9 || fields[0] != "cpu" {
+		return t
+	}
+	for i, field := range fields[1:9] {
+		n, err := strconv.ParseUint(field, 10, 64)
+		if err != nil {
+			return processorTime{}
+		}
+		t.total += n
+		if i == 3 || i == 4 {
+			t.idle += n
+		}
+	}
+	return t
+}
+
+// memoryLoad is the load average and available memory where /proc has them.
+func memoryLoad() string {
 	parts := []string{}
 	if b, err := os.ReadFile("/proc/loadavg"); err == nil {
 		if fields := strings.Fields(string(b)); len(fields) >= 3 {
@@ -33,7 +58,7 @@ func systemLoad() string {
 		}
 	}
 	if len(parts) == 0 {
-		return "load unknown"
+		return "memory unknown"
 	}
 	return strings.Join(parts, ", ")
 }

@@ -3,6 +3,9 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,15 +25,13 @@ func TestNativeHealthLifecycleDeadlines(t *testing.T) {
 			if err := h.lifecycle(state, now.Add(bound-time.Nanosecond)); err != nil {
 				t.Fatal("legitimate lifecycle operation killed", err)
 			}
-			var w healthWatch
-			probe := healthFunc(func(context.Context) error { return h.lifecycle(state, now.Add(bound)) })
+			// Neither a full forwarding window nor an overloaded PC is a
+			// reason to wait for a transition that overran its own bound.
+			pc := newWatchedPC(t)
+			pc.busy, pc.h.state, pc.h.since = 1, state, pc.now.Add(-bound)
 			var timeout *nativeTransitionTimeout
-			if err := w.check(context.Background(), probe, func() time.Time { return now.Add(bound) }, 0); !errors.As(err, &timeout) {
+			if err := pc.h.stateAnswered(supervisor.Message{State: state}); !errors.As(err, &timeout) {
 				t.Fatal("lifecycle hang was given another forwarding window", err)
-			}
-			// A starved PC does not excuse a transition that overran its bound.
-			if err := w.check(context.Background(), probe, func() time.Time { return now.Add(bound) }, time.Minute); !errors.As(err, &timeout) {
-				t.Fatal("lifecycle hang excused as PC starvation", err)
 			}
 			if err := h.lifecycle("on", now.Add(bound)); err != nil {
 				t.Fatal(err)
@@ -82,59 +83,315 @@ func TestNativeHealthRefreshesEveryForwardingGeneration(t *testing.T) {
 	}
 }
 
-func TestNativeHealthEighteenSecondWindow(t *testing.T) {
-	now := time.Unix(100, 0)
-	w := healthWatch{limit: 18 * time.Second}
-	fail := healthFunc(func(context.Context) error { now = now.Add(3 * time.Second); return context.DeadlineExceeded })
-	for range 5 {
-		if err := w.check(context.Background(), fail, func() time.Time { return now }, 0); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if w.check(context.Background(), fail, func() time.Time { return now }, 0) == nil {
-		t.Fatal("six bounded failures did not trip")
-	}
+// watchedPC runs the self-test against an imaginary engine on an imaginary PC,
+// in imaginary time. Its engine answers each test after a delay, or never.
+type watchedPC struct {
+	h    *nativeForwardingHealth
+	now  time.Time
+	busy float64 // share of the processors in use
+
+	card, question time.Duration            // how long each answer takes; negative: none comes
+	loses          func(number uint64) bool // packets that never come back
+	coming         []comingAnswer
+	seen           uint64 // the newest test an answer was planned for
+	mostOpen       int
+	used           processorTime
 }
 
-// 2026-11-23: a native build starved the PC; the watch's one-second ticks ran
-// seconds late and the watchdog killed a forwarding child that was only slow.
-func TestHealthWatchDoesNotCountMissesWhileThePCIsStarved(t *testing.T) {
-	now := time.Unix(100, 0)
-	w := healthWatch{limit: 18 * time.Second}
-	fail := healthFunc(func(context.Context) error { now = now.Add(3 * time.Second); return context.DeadlineExceeded })
-	for range 60 { // three minutes of starved ticks
-		if err := w.check(context.Background(), fail, func() time.Time { return now }, 4*time.Second); err != nil {
-			t.Fatal("slow child killed while the PC was starved:", err)
-		}
-	}
-	if w.failedFor != 0 || w.starved != 60 {
-		t.Fatalf("starved misses counted: failedFor=%s starved=%d", w.failedFor, w.starved)
-	}
-	// Just under the threshold is an on-time tick and counts.
-	if err := w.check(context.Background(), fail, func() time.Time { return now }, starvedTickLateness-time.Millisecond); err != nil || w.failedFor == 0 {
-		t.Fatal("a nearly on-time miss was not counted", err, w.failedFor)
-	}
+type comingAnswer struct {
+	due    time.Time
+	number uint64
+	card   bool
 }
 
-func TestHealthWatchStillKillsAStuckChildOnceThePCCatchesUp(t *testing.T) {
-	now := time.Unix(100, 0)
-	w := healthWatch{limit: 18 * time.Second}
-	fail := healthFunc(func(context.Context) error { now = now.Add(3 * time.Second); return context.DeadlineExceeded })
-	tripped := false
-	for i := range 20 {
-		late := time.Duration(0)
-		if i%2 == 0 {
-			late = 5 * time.Second // starved ticks between on-time ones
-		}
-		if err := w.check(context.Background(), fail, func() time.Time { return now }, late); err != nil {
-			if !strings.Contains(err.Error(), "failed continuously for 18s (") {
-				t.Fatal("kill message lacks the PC's load:", err)
+type nothingWritten struct{}
+
+func (nothingWritten) Write(b []byte) (int, error) { return len(b), nil }
+func (nothingWritten) Close() error                { return nil }
+
+func newWatchedPC(t *testing.T) *watchedPC {
+	silent, held := io.Pipe()
+	t.Cleanup(func() { held.Close() })
+	channel := &nativeHostChannel{Channel: supervisor.NewChannel(silent, nothingWritten{})}
+	t.Cleanup(channel.Close)
+	// The packets go to a socket of this test. On a PC that runs Net Switch
+	// the card's own address would reach the real one.
+	sink, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sink.Close() })
+	socket, err := net.DialUDP("udp4", nil, sink.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { socket.Close() })
+	pc := &watchedPC{now: time.Unix(1000, 0)}
+	pc.h = &nativeForwardingHealth{channel: channel, socket: socket, aim: func(int, uint16) error { return nil },
+		now: func() time.Time { return pc.now }, load: func() processorTime { return pc.used }, loaded: true, index: 1, port: 1}
+	return pc
+}
+
+const step = 50 * time.Millisecond
+
+func (pc *watchedPC) pass(d time.Duration) {
+	pc.now = pc.now.Add(d)
+	pc.used.total += uint64(d)
+	pc.used.idle += uint64(float64(d) * (1 - pc.busy))
+}
+
+// run lets time pass until the engine is ended or the time is over, and
+// returns how long it lived and why it was ended.
+func (pc *watchedPC) run(length time.Duration) (lived time.Duration, verdict error) {
+	began, round := pc.now, pc.now
+	for pc.now.Sub(began) < length {
+		for len(pc.coming) != 0 && !pc.coming[0].due.After(pc.now) {
+			answer := pc.coming[0]
+			pc.coming = pc.coming[1:]
+			if answer.card {
+				pc.h.cardAnswered(answer.number)
+			} else if err := pc.h.stateAnswered(supervisor.Message{Seq: answer.number, State: "on", Index: 1, Port: 1}); err != nil {
+				return pc.now.Sub(began), err
 			}
-			tripped = true
-			break
+		}
+		if !round.After(pc.now) {
+			next, verdict := pc.h.round(context.Background())
+			if verdict != nil {
+				return pc.now.Sub(began), verdict
+			}
+			round = pc.now.Add(next)
+			pc.plan(pc.h.question.open, pc.question, false)
+			pc.plan(pc.h.card.open, pc.card, true)
+			pc.seen = pc.h.serial
+			pc.mostOpen = max(pc.mostOpen, len(pc.h.question.open))
+		}
+		pc.pass(step)
+	}
+	return length, nil
+}
+
+func (pc *watchedPC) plan(open []question, delay time.Duration, card bool) {
+	for _, q := range open {
+		lost := card && pc.loses != nil && pc.loses(q.number)
+		if q.number > pc.seen && delay >= 0 && !lost {
+			pc.coming = append(pc.coming, comingAnswer{pc.now.Add(delay), q.number, card})
 		}
 	}
-	if !tripped {
-		t.Fatal("a child stuck through on-time ticks was never killed")
+	slices.SortStableFunc(pc.coming, func(a, b comingAnswer) int { return a.due.Compare(b.due) })
+}
+
+const (
+	never = -time.Second
+	// The window, the last look, and the second until the next test is due.
+	endedBy = answerLimit + 250*time.Millisecond + time.Second + step
+)
+
+// 2026-11-23, 12-09 and 12-24: the PC was at 100% and the engine answered
+// every test, only seconds late. It was ended all three times.
+func TestSelfTestTellsASlowPCFromABrokenEngine(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		card, question time.Duration
+		busy           float64
+		ended          string // what the log says about it; empty: it lives
+	}{
+		{"answers at once", 0, 0, 0, ""},
+		{"answers at once on a full PC", 0, 0, 1, ""},
+		{"just in time on a PC with time", 2900 * time.Millisecond, 2900 * time.Millisecond, 0, ""},
+		{"5 s late on a full PC", 5 * time.Second, 5 * time.Second, 1, ""},
+		{"17 s late on a full PC", 17 * time.Second, 17 * time.Second, 1, ""},
+		{"5 s late on a PC with time", 5 * time.Second, 5 * time.Second, 0.5, "either half"},
+		{"5 s late just below overloaded", 5 * time.Second, 5 * time.Second, overloaded - 0.01, "either half"},
+		{"packets late on a PC with time", 5 * time.Second, 0, 0.5, "through the card"},
+		{"process slow on a PC with time", 0, 5 * time.Second, 0.5, "private question"},
+		{"too late even for a full PC", 25 * time.Second, 25 * time.Second, 1, "either half"},
+		{"silent on a full PC", never, never, 1, "either half"},
+		{"silent on a PC with time", never, never, 0, "either half"},
+		{"packets stuck on a full PC", never, 0, 1, "through the card"},
+		{"packets stuck on a PC with time", never, 0, 0, "through the card"},
+		{"process stuck on a full PC", 0, never, 1, "private question"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pc := newWatchedPC(t)
+			pc.card, pc.question, pc.busy = test.card, test.question, test.busy
+			lived, verdict := pc.run(2 * time.Minute)
+			if pc.mostOpen > 1 {
+				t.Fatalf("%d private questions waited at once; the child ends its channel at eight", pc.mostOpen)
+			}
+			if test.ended == "" {
+				if verdict != nil {
+					t.Fatalf("ended after %s: %v", lived, verdict)
+				}
+				return
+			}
+			if verdict == nil || !strings.HasPrefix(verdict.Error(), "routing engine health check failed continuously for 18s (cpu ") || !strings.Contains(verdict.Error(), test.ended) {
+				t.Fatalf("lived %s, ended with %v; want it ended for %q", lived, verdict, test.ended)
+			}
+			if lived < answerLimit || lived > endedBy {
+				t.Fatalf("ended after %s, not between %s and %s", lived, answerLimit, endedBy)
+			}
+		})
+	}
+}
+
+// The same slowness that is forgiven while the PC is overloaded ends the
+// engine once the PC has time again.
+func TestSelfTestEndsASlowEngineOnceThePCHasTime(t *testing.T) {
+	pc := newWatchedPC(t)
+	pc.card, pc.question, pc.busy = 6*time.Second, 6*time.Second, 1
+	if lived, verdict := pc.run(time.Minute); verdict != nil {
+		t.Fatalf("ended after %s of overload: %v", lived, verdict)
+	}
+	pc.busy = 0.3
+	lived, verdict := pc.run(time.Minute)
+	if verdict == nil || lived > endedBy+pc.card {
+		t.Fatalf("still alive %s after the overload ended: %v", lived, verdict)
+	}
+}
+
+func TestSelfTestEndsAnEngineThatHangsUnderLoadInTime(t *testing.T) {
+	for _, late := range []time.Duration{0, 2 * time.Second} {
+		pc := newWatchedPC(t)
+		pc.card, pc.question, pc.busy = late, late, 1
+		if lived, verdict := pc.run(time.Minute); verdict != nil {
+			t.Fatalf("ended after %s: %v", lived, verdict)
+		}
+		pc.card, pc.question = never, never
+		pc.coming = nil
+		if lived, verdict := pc.run(time.Minute); verdict == nil || lived > endedBy {
+			t.Fatalf("hung after answers %s late: ended after %s with %v", late, lived, verdict)
+		}
+	}
+}
+
+// Every test is one packet without a repeat, so losing some is ordinary.
+func TestSelfTestForgivesLostPackets(t *testing.T) {
+	pc := newWatchedPC(t)
+	pc.loses = func(number uint64) bool { return number%20 != 0 }
+	lived, verdict := pc.run(2 * time.Minute)
+	if verdict != nil || pc.h.passes < 10 || pc.h.failures < 90 {
+		t.Fatalf("after %s: %v, passes=%d failures=%d", lived, verdict, pc.h.passes, pc.h.failures)
+	}
+}
+
+// What was asked before routing restarted, or before it was given another
+// port, must not vouch for what runs now.
+func TestSelfTestIgnoresAnswersFromEarlierForwarding(t *testing.T) {
+	aimed := func(int, uint16) error { return nil }
+	for name, change := range map[string]func(*supervisor.Message){
+		"restarted in the same process": func(m *supervisor.Message) { m.Started++ },
+		"another port":                  func(m *supervisor.Message) { m.Port++ },
+		"another card":                  func(m *supervisor.Message) { m.Index++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			pc := newWatchedPC(t)
+			state := supervisor.Message{State: "on", Index: 1, Port: 1, Started: 1, Epoch: 1}
+			if err := pc.h.target(state, aimed); err != nil {
+				t.Fatal(err)
+			}
+			pc.h.ask(context.Background(), pc.h.at())
+			old := pc.h.serial
+			change(&state)
+			if err := pc.h.target(state, aimed); err != nil {
+				t.Fatal(err)
+			}
+			if pc.h.cardAnswered(old) || pc.h.passes != 0 {
+				t.Fatal("an answer to the old forwarding vouched for the new one")
+			}
+			pc.h.ask(context.Background(), pc.h.at())
+			if !pc.h.cardAnswered(pc.h.serial) || pc.h.cardAnswered(pc.h.serial) {
+				t.Fatal("the new forwarding's own answer must count, once")
+			}
+		})
+	}
+	// Control attaching again changes the epoch, not the forwarding.
+	pc := newWatchedPC(t)
+	state := supervisor.Message{State: "on", Index: 1, Port: 1, Started: 1, Epoch: 1}
+	if err := pc.h.target(state, aimed); err != nil {
+		t.Fatal(err)
+	}
+	pc.h.ask(context.Background(), pc.h.at())
+	state.Epoch++
+	if err := pc.h.target(state, aimed); err != nil {
+		t.Fatal(err)
+	}
+	if pc.h.card.owed.number == 0 || !pc.h.cardAnswered(pc.h.serial) {
+		t.Fatal("Control attaching again restarted the engine's window")
+	}
+}
+
+// A PC that slept between two rounds did not give the engine that time, and
+// the notice of it may come later than the next round.
+func TestSelfTestDoesNotCountStandby(t *testing.T) {
+	pc := newWatchedPC(t)
+	pc.card, pc.question = never, never
+	if lived, verdict := pc.run(10 * time.Second); verdict != nil {
+		t.Fatalf("ended after %s: %v", lived, verdict)
+	}
+	pc.now = pc.now.Add(8 * time.Hour)
+	if _, verdict := pc.run(2 * step); verdict != nil {
+		t.Fatal("eight hours asleep were held against the engine:", verdict)
+	}
+	pc.h.restart() // the notice
+	lived, verdict := pc.run(time.Minute)
+	if verdict == nil || lived < answerLimit || lived > endedBy {
+		t.Fatalf("after waking, a silent engine was ended after %s with %v", lived, verdict)
+	}
+}
+
+// An answer that arrived while this process was itself stopped is taken
+// before a verdict is reached.
+func TestSelfTestLooksOnceMoreBeforeTheVerdict(t *testing.T) {
+	pc := newWatchedPC(t)
+	pc.card, pc.question = never, never
+	var number uint64
+	for pc.now.Sub(time.Unix(1000, 0)) < answerLimit {
+		if _, verdict := pc.h.round(context.Background()); verdict != nil {
+			t.Fatal(verdict)
+		}
+		number = pc.h.serial
+		pc.pass(time.Second)
+	}
+	next, verdict := pc.h.round(context.Background())
+	if verdict != nil || next != 250*time.Millisecond {
+		t.Fatalf("no last look: next=%s verdict=%v", next, verdict)
+	}
+	pc.pass(next)
+	if !pc.h.cardAnswered(number) {
+		t.Fatal("the waiting answer did not count")
+	}
+	pc.h.question.owed = question{}
+	if next, verdict = pc.h.round(context.Background()); verdict != nil || next != time.Second {
+		t.Fatalf("ended in spite of the answer: next=%s verdict=%v", next, verdict)
+	}
+}
+
+// Until this line existed, no log could tell whether an ended engine had
+// answered late or not at all.
+func TestSelfTestSaysWhetherAnswersWereLateOrLost(t *testing.T) {
+	pc := newWatchedPC(t)
+	pc.card, pc.busy = 5*time.Second, 0.4
+	if lived, verdict := pc.run(time.Minute); verdict == nil {
+		t.Fatal("alive after", lived)
+	}
+	said := pc.h.describe()
+	for _, want := range []string{"tests through the card: newest answered one sent 5.", "answered too late", "slowest answer 5.0s", "private questions: newest answered one sent 1."} {
+		if !strings.Contains(said, want) {
+			t.Fatalf("%q is missing from %q", want, said)
+		}
+	}
+	if pc.h.card.late < 10 || pc.h.card.lost != 0 {
+		t.Fatalf("late=%d lost=%d", pc.h.card.late, pc.h.card.lost)
+	}
+	pc = newWatchedPC(t)
+	pc.card = never
+	if lived, verdict := pc.run(time.Minute); verdict == nil {
+		t.Fatal("alive after", lived)
+	}
+	if said := pc.h.describe(); !strings.Contains(said, "tests through the card: none answered yet, 0 answered too late, 18 not answered") {
+		t.Fatal(said)
+	}
+	if pc.h.failures < 18 {
+		t.Fatal("the outcome leaves out the tests nobody answered:", pc.h.failures)
 	}
 }
