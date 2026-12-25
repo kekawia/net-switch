@@ -21,7 +21,7 @@ type nativeForwardingHealth struct {
 	channel *nativeHostChannel
 	key     [32]byte
 	now     func() time.Time
-	load    func() processorTime
+	load    func() pcLoad
 
 	clock            awakeTime
 	serial           uint64 // of the newest test, whichever half

@@ -176,7 +176,7 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 	run, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var clients sync.WaitGroup
-	probe := &nativeForwardingHealth{channel: h, key: key, socket: healthSocket, aim: aimHealthSocket(healthSocket), now: nativeAwake, load: readProcessorTime}
+	probe := &nativeForwardingHealth{channel: h, key: key, socket: healthSocket, aim: aimHealthSocket(healthSocket), now: nativeAwake, load: readLoad}
 	acceptErr := make(chan error, 1)
 	if result == nil {
 		alive, err := p.alive()

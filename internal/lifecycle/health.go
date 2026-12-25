@@ -19,14 +19,13 @@ import (
 const (
 	answerInTime = 3 * time.Second
 	answerLimit  = 18 * time.Second
-	overloaded   = 0.9 // of all processor time in use
 )
 
 // question is one test on its way. asked is the watch's own time (awakeTime).
 type question struct {
 	number uint64
 	asked  time.Duration
-	load   processorTime
+	load   pcLoad
 }
 
 type selfTest struct {
@@ -53,7 +52,7 @@ func (t *selfTest) ask(q question) {
 // order, so older questions still open were lost, and one lost packet costs
 // nothing. An answer to a question that is not open proves nothing: it is from
 // before routing restarted.
-func (t *selfTest) answer(number uint64, at time.Duration, load func() processorTime) (counts bool, missed int) {
+func (t *selfTest) answer(number uint64, at time.Duration, load func() pcLoad) (counts bool, missed int) {
 	i := slices.IndexFunc(t.open, func(q question) bool { return q.number == number })
 	if i < 0 {
 		return false, 0
@@ -63,7 +62,7 @@ func (t *selfTest) answer(number uint64, at time.Duration, load func() processor
 	t.answered, t.newest = true, q.asked
 	took := at - q.asked
 	t.slowest = max(t.slowest, took)
-	if took > answerInTime && q.load.busyUntil(load()) < overloaded {
+	if took > answerInTime && !q.load.overloadedUntil(load()) {
 		t.lost += i
 		t.late++
 		return false, i + 1

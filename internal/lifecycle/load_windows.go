@@ -4,6 +4,7 @@ package lifecycle
 
 import (
 	"fmt"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -31,13 +32,13 @@ func filetime64(f windows.Filetime) uint64 {
 	return uint64(f.HighDateTime)<<32 | uint64(f.LowDateTime)
 }
 
-func readProcessorTime() processorTime {
+func readLoad() pcLoad {
 	var idle, kernel, user windows.Filetime
 	if ok, _, _ := procGetSystemTimes.Call(uintptr(unsafe.Pointer(&idle)), uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user))); ok == 0 {
-		return processorTime{}
+		return pcLoad{}
 	}
 	// Kernel time includes idle time.
-	return processorTime{idle: filetime64(idle), total: filetime64(kernel) + filetime64(user)}
+	return pcLoad{at: time.Now(), idle: filetime64(idle), total: filetime64(kernel) + filetime64(user)}
 }
 
 func memoryLoad() string {

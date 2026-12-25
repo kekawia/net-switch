@@ -86,16 +86,17 @@ func TestNativeHealthRefreshesEveryForwardingGeneration(t *testing.T) {
 // watchedPC runs the self-test against an imaginary engine on an imaginary PC,
 // in imaginary time. Its engine answers each test after a delay, or never.
 type watchedPC struct {
-	h    *nativeForwardingHealth
-	now  time.Time
-	busy float64 // share of the processors in use
+	h       *nativeForwardingHealth
+	now     time.Time
+	busy    float64 // share of the processors in use
+	waiting float64 // share of the time something waits for memory
 
 	card, question time.Duration            // how long each answer takes; negative: none comes
 	loses          func(number uint64) bool // packets that never come back
 	coming         []comingAnswer
 	seen           uint64 // the newest test an answer was planned for
 	mostOpen       int
-	used           processorTime
+	load           pcLoad
 }
 
 type comingAnswer struct {
@@ -126,9 +127,10 @@ func newWatchedPC(t *testing.T) *watchedPC {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { socket.Close() })
-	pc := &watchedPC{now: time.Unix(1000, 0)}
+	began := time.Unix(1000, 0)
+	pc := &watchedPC{now: began, load: pcLoad{at: began}}
 	pc.h = &nativeForwardingHealth{channel: channel, socket: socket, aim: func(int, uint16) error { return nil },
-		now: func() time.Time { return pc.now }, load: func() processorTime { return pc.used }, loaded: true, index: 1, port: 1}
+		now: func() time.Time { return pc.now }, load: func() pcLoad { return pc.load }, loaded: true, index: 1, port: 1}
 	return pc
 }
 
@@ -136,8 +138,10 @@ const step = 50 * time.Millisecond
 
 func (pc *watchedPC) pass(d time.Duration) {
 	pc.now = pc.now.Add(d)
-	pc.used.total += uint64(d)
-	pc.used.idle += uint64(float64(d) * (1 - pc.busy))
+	pc.load.at = pc.now
+	pc.load.total += uint64(d)
+	pc.load.idle += uint64(float64(d) * (1 - pc.busy))
+	pc.load.waiting += time.Duration(float64(d) * pc.waiting)
 }
 
 // run lets time pass until the engine is ended or the time is over, and
@@ -201,7 +205,7 @@ func TestSelfTestTellsASlowPCFromABrokenEngine(t *testing.T) {
 		{"5 s late on a full PC", 5 * time.Second, 5 * time.Second, 1, ""},
 		{"17 s late on a full PC", 17 * time.Second, 17 * time.Second, 1, ""},
 		{"5 s late on a PC with time", 5 * time.Second, 5 * time.Second, 0.5, "either half"},
-		{"5 s late just below overloaded", 5 * time.Second, 5 * time.Second, overloaded - 0.01, "either half"},
+		{"5 s late just below overloaded", 5 * time.Second, 5 * time.Second, 0.89, "either half"},
 		{"packets late on a PC with time", 5 * time.Second, 0, 0.5, "through the card"},
 		{"process slow on a PC with time", 0, 5 * time.Second, 0.5, "private question"},
 		{"too late even for a full PC", 25 * time.Second, 25 * time.Second, 1, "either half"},
@@ -231,6 +235,21 @@ func TestSelfTestTellsASlowPCFromABrokenEngine(t *testing.T) {
 				t.Fatalf("ended after %s, not between %s and %s", lived, answerLimit, endedBy)
 			}
 		})
+	}
+}
+
+// 2026-12-25, a Linux machine out of memory with a slow disk: the processors
+// were 11% busy, and healthy answers came up to 13.5 s late, because the
+// engine's own memory had to come back from the disk first.
+func TestSelfTestForgivesAPCThatWaitsForMemory(t *testing.T) {
+	pc := newWatchedPC(t)
+	pc.card, pc.question, pc.busy, pc.waiting = 13*time.Second, 13*time.Second, 0.11, 0.56
+	if lived, verdict := pc.run(2 * time.Minute); verdict != nil {
+		t.Fatalf("ended after %s: %v", lived, verdict)
+	}
+	pc.waiting = 0.2 // it swaps a little, as many do
+	if lived, verdict := pc.run(time.Minute); verdict == nil || lived > endedBy+pc.card {
+		t.Fatalf("still alive after %s: %v", lived, verdict)
 	}
 }
 
