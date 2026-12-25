@@ -2380,6 +2380,7 @@ func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) (result
 			UpdateWanted:    updateWanted,
 		})
 	}
+	openAtSignInAgain(storeDir, owner.User, appDir)
 	pruneSupersededVersionDirs(appDir, "app-"+version, prevSub)
 	return nil
 }

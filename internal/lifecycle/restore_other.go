@@ -22,6 +22,4 @@ func WhoamiCommand(string, string) (Owner, error) {
 
 func WriteInstallerError(string, error) {}
 
-func setOwnerRunKey(string, string, bool) error {
-	return nil
-}
+func stopOpeningAtSignIn(string, string) {}

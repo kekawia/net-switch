@@ -298,7 +298,7 @@ func Ctl(args []string) (resultErr error) {
 		appRoot := *appDir
 		if rErr == nil && CheckDirectory(resolved) == nil {
 			if owner, oErr := LoadOwner(resolved); oErr == nil && owner.User != "" {
-				_ = setOwnerRunKey(owner.User, "", false)
+				stopOpeningAtSignIn(resolved, owner.User)
 			}
 			var rawCfg Config
 			if Read(filepath.Join(resolved, "service-config.json"), &rawCfg) == nil && rawCfg.Directory != "" {
