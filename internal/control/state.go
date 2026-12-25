@@ -359,6 +359,9 @@ func (c *Core) State() map[string]any {
 	} else if problem != nil && !forPeople(*problem) {
 		problem = ptr("Routing stopped because something went wrong.\n" + *problem)
 	}
+	if c.op.ServiceMode && status == "starting" && !wanted {
+		status = "stopping" // turned off during a start, which is being undone
+	}
 	if wanted && status == "error" && (c.op.Mode != "tun" || c.elevated) {
 		retryAt = c.retryAt
 	}

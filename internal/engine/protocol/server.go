@@ -210,9 +210,11 @@ func (s *Server) execute(ctx context.Context, r Request, c *connection) (any, er
 		s.attached = true
 		s.controller = c
 		s.table.SetEpoch(s.epoch)
-		epoch := s.epoch
+		// Attaching waited for a start or stop that was still running, so this
+		// is its outcome. The status hello gave can be from before.
+		reply := map[string]any{"epoch": s.epoch, "leaseSeconds": 30, "status": s.status()}
 		s.mu.Unlock()
-		return map[string]any{"epoch": epoch, "leaseSeconds": 30}, nil
+		return reply, nil
 	}
 	if s.terminal != nil {
 		s.mu.Unlock()

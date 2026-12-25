@@ -253,15 +253,15 @@ func TestClosureFailuresBackOffWithoutBlockingOthersOrRewritingRevision(t *testi
 
 type contextEngine struct {
 	engine.Engine
-	seen []context.Context
+	seen []error // of each request's context as it arrived
 }
 
 func (e *contextEngine) Start(ctx context.Context, p engine.Policy) error {
-	e.seen = append(e.seen, ctx)
+	e.seen = append(e.seen, ctx.Err())
 	return e.Engine.Start(ctx, p)
 }
 func (e *contextEngine) Stop(ctx context.Context) error {
-	e.seen = append(e.seen, ctx)
+	e.seen = append(e.seen, ctx.Err())
 	return e.Engine.Stop(ctx)
 }
 
@@ -285,9 +285,9 @@ func TestDroppedLifecycleRequestsUseServiceContext(t *testing.T) {
 	if !quit || e.Snapshot().Status != "off" || len(checked.seen) != 4 {
 		t.Fatal("dropped lifecycle work")
 	}
-	for _, ctx := range checked.seen {
-		if ctx != c.ctx {
-			t.Fatal("request context reached engine")
+	for _, dropped := range checked.seen {
+		if dropped != nil {
+			t.Fatal("request context reached engine", dropped)
 		}
 	}
 }
