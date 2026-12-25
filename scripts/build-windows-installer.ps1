@@ -1,13 +1,22 @@
 # Builds the allowlisted Net Switch 1.0 Windows staging directory and compiles
 # dist\NetSwitch-Setup-<version>-<arch>.exe with the pinned Go toolchain,
 # pinned Wintun DLL, and pinned Inno Setup 7 compiler.
+#
+# Signed releases (.github/workflows/windows-signed-build.yml) run it twice:
+# -ForSigning <dir> puts the files SignPath signs into <dir> (the five
+# programs and Inno's uninstaller, which a first compile writes out) and
+# stops; -SignedFrom <dir> takes them back signed, checks each is exactly
+# this build plus a signature, and compiles the installer around them.
 [CmdletBinding()]
 param(
   [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64',
   [string] $Version = '',
   [switch] $SkipInstaller,
   [switch] $AllowLocalCompilerInstall,
-  [switch] $UpdateTestFixture
+  [switch] $UpdateTestFixture,
+  [string] $ForSigning = '',
+  [string] $SignedFrom = '',
+  [switch] $TestCertificate
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +25,10 @@ Set-StrictMode -Version Latest
 if ($UpdateTestFixture -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -like 'refs/tags/*')) {
   throw 'Update fault installers are only for disposable hosted CI and can never be tag artifacts.'
 }
+if (($ForSigning -or $SignedFrom) -and ($SkipInstaller -or $UpdateTestFixture -or ($ForSigning -and $SignedFrom))) {
+  throw '-ForSigning and -SignedFrom are the two halves of a signed release build: one at a time, without -SkipInstaller or -UpdateTestFixture.'
+}
+if ($TestCertificate -and -not $SignedFrom) { throw '-TestCertificate only applies to -SignedFrom.' }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 . (Join-Path $PSScriptRoot 'build-common.ps1')
@@ -253,6 +266,25 @@ foreach ($file in $programs) {
   Write-Host "Verified version stamp: $file is '$($info.FileDescription)' $($info.ProductVersion)"
 }
 
+# Swap in SignPath's signed programs once each proves to be the program just
+# built from this source plus a signature, all from one signer. The stage
+# hashes below are then taken over the signed files the installer ships.
+$signer = $null
+if ($SignedFrom) {
+  $SignedFrom = [IO.Path]::GetFullPath($SignedFrom)
+  Assert-NoLink $SignedFrom
+  foreach ($file in $programs) {
+    $signedFile = Join-Path $SignedFrom $file
+    if (-not (Test-Path -LiteralPath $signedFile -PathType Leaf)) { throw "SignPath returned no $file in $SignedFrom" }
+    Assert-NoLink $signedFile
+    Assert-SignedCopy $signedFile (Join-Path $stage $file)
+    $fileSigner = Get-AcceptedSigner $signedFile -TestCertificate:$TestCertificate
+    if ($signer -and $fileSigner.Thumbprint -ne $signer.Thumbprint) { throw "$file has a different signer than the other programs." }
+    $signer = $fileSigner
+    Copy-Item -LiteralPath $signedFile -Destination (Join-Path $stage $file) -Force
+  }
+}
+
 if ($Arch -eq $hostArch) {
   $ctlVer = (& (Join-Path $stage 'netswitchctl.exe') version).Trim()
   if ($LASTEXITCODE -ne 0 -or $ctlVer -ne "netswitchctl v$Version") {
@@ -300,9 +332,67 @@ if (Test-Path -LiteralPath $installer) {
   Assert-NoLink $installer
   Remove-Item -LiteralPath $installer -Force
 }
-$testDefines = @()
-if ($UpdateTestFixture) { $testDefines = @('/DUpdateTestFixture=1') }
-& $iscc --no-ide-signtools @testDefines "/DAppVersion=$Version" "/DAppArch=$Arch" "/DStageDir=$stage" "/DOutputDir=$dist" (Join-Path $repoRoot 'packaging/NetSwitch.iss')
+$innoArgs = @('--no-ide-signtools', "/DAppVersion=$Version", "/DAppArch=$Arch", "/DStageDir=$stage", "/DOutputDir=$dist")
+if ($UpdateTestFixture) { $innoArgs += '/DUpdateTestFixture=1' }
+$innoScript = Join-Path $repoRoot 'packaging/NetSwitch.iss'
+
+# Inno's uninstaller is also Setup's temporary copy of itself. Given a folder
+# for it (SignedUninstallerDir in NetSwitch.iss), the compiler writes it there
+# as uninst-<Inno version>-<hash>.e32 or .e64 and stops until that file is
+# signed, then copies the file's signature into every installer it builds.
+$uninstallerDir = Join-Path $dist "uninstaller-$Version-$Arch"
+if ($ForSigning -or $SignedFrom) {
+  if (Test-Path -LiteralPath $uninstallerDir) {
+    $null = @(Get-SafeFiles $uninstallerDir)
+    Remove-Item -LiteralPath $uninstallerDir -Recurse -Force
+  }
+  New-Item -ItemType Directory -Path $uninstallerDir | Out-Null
+  $innoArgs += "/DSignedUninstallerDir=$uninstallerDir"
+}
+# SignPath takes the uninstaller under an .exe name, since it knows PE files
+# by extension; the compiler wants its own name back.
+$uninstallerPattern = '^uninst-[\w.]+-[0-9a-fA-F]{10}\.e(32|64)$'
+$signedUninstallerPattern = '^uninst-[\w.]+-[0-9a-fA-F]{10}\.e(32|64)\.exe$'
+
+if ($ForSigning) {
+  Write-Host 'This compile writes the uninstaller for signing and is meant to stop with "signature needed".'
+  & $iscc @innoArgs $innoScript
+  $compiled = $LASTEXITCODE
+  # The stop is expected; don't let its exit code become this script's.
+  $global:LASTEXITCODE = 0
+  $written = @(Get-SafeFiles $uninstallerDir)
+  if ($compiled -eq 0 -or (Test-Path -LiteralPath $installer) -or $written.Count -ne 1 -or $written[0].Name -notmatch $uninstallerPattern) {
+    throw "Expected ISCC to stop for the uninstaller's signature after writing one uninst-*.e32/.e64; it exited $compiled and wrote: $(@($written | ForEach-Object Name) -join ', ')"
+  }
+  # SignPath checks only the uninstaller's product name, so the version is
+  # checked here. Show-PeVersionStrings logs exactly what SignPath reads.
+  Show-PeVersionStrings $written[0].FullName
+  $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($written[0].FullName)
+  if ($info.ProductName.TrimEnd() -ne 'Net Switch' -or $info.ProductVersion.TrimEnd() -ne $Version) {
+    throw "The uninstaller's version info is '$($info.ProductName.TrimEnd())' $($info.ProductVersion.TrimEnd()); expected Net Switch $Version."
+  }
+  $ForSigning = [IO.Path]::GetFullPath($ForSigning)
+  if (Test-Path -LiteralPath $ForSigning) { throw "-ForSigning must name a new folder: $ForSigning" }
+  New-Item -ItemType Directory -Path $ForSigning | Out-Null
+  foreach ($file in $programs) { Copy-Item -LiteralPath (Join-Path $stage $file) -Destination (Join-Path $ForSigning $file) }
+  Copy-Item -LiteralPath $written[0].FullName -Destination (Join-Path $ForSigning "$($written[0].Name).exe")
+  Write-Host "Files for SignPath in ${ForSigning}: $(@(Get-SafeFiles $ForSigning | ForEach-Object Name) -join ', ')"
+  return
+}
+
+if ($SignedFrom) {
+  $signedUninstaller = @(Get-SafeFiles $SignedFrom | Where-Object { $_.Name -match '^uninst-' })
+  if ($signedUninstaller.Count -ne 1 -or $signedUninstaller[0].Name -notmatch $signedUninstallerPattern) {
+    throw "Expected one signed uninst-*.e32.exe or .e64.exe in $SignedFrom, found: $(@($signedUninstaller | ForEach-Object Name) -join ', ')"
+  }
+  $uninstallerSigner = Get-AcceptedSigner $signedUninstaller[0].FullName -TestCertificate:$TestCertificate
+  if ($uninstallerSigner.Thumbprint -ne $signer.Thumbprint) { throw 'The uninstaller has a different signer than the programs.' }
+  # The compiler checks this file is its own uninstaller plus a signature, and
+  # stops if it isn't.
+  Copy-Item -LiteralPath $signedUninstaller[0].FullName -Destination (Join-Path $uninstallerDir ($signedUninstaller[0].Name -replace '\.exe$', ''))
+}
+
+& $iscc @innoArgs $innoScript
 if ($LASTEXITCODE -ne 0) {
   throw "ISCC failed (exit $LASTEXITCODE)."
 }
@@ -311,3 +401,10 @@ if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
 }
 $installerHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host "Built $installer (SHA-256 $installerHash)"
+# SignPath checks only the installer's product name (.signpath/installers.xml),
+# so the version is checked here. Inno pads both with spaces.
+$info = [Diagnostics.FileVersionInfo]::GetVersionInfo($installer)
+if ($info.ProductName.TrimEnd() -ne 'Net Switch' -or $info.ProductVersion.TrimEnd() -ne $Version -or $info.FileVersion.TrimEnd() -ne $Version) {
+  throw "The installer's version info is product '$($info.ProductName.TrimEnd())' $($info.ProductVersion.TrimEnd()), file version $($info.FileVersion.TrimEnd()); expected Net Switch $Version."
+}
+if ($SignedFrom) { Show-PeVersionStrings $installer }
