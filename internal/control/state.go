@@ -378,6 +378,9 @@ func (c *Core) State() map[string]any {
 	}
 	_, policyChanged := js.Object(undo["policy"])["value"]
 	_, others := c.outrankingLocked()
+	// The setup notices are about settings only Windows has. Up to 1.2.4 they
+	// showed on Linux too, and a click could leave an undo record there.
+	windows := !c.onLinux()
 	updates := c.op.Mode != "proxy" && c.values["checkForUpdates"] == true
 	routingState := map[string]any{
 		"status": status, "wanted": wanted, "error": problem,
@@ -401,9 +404,9 @@ func (c *Core) State() map[string]any {
 			"probeTargets": probeTargets(c.values["probeTargets"], c.values["probeTargetsCustom"] == true),
 		},
 		"setup": map[string]any{
-			"cableNotDefault": len(others) > 0, "wifiBlocked": c.policy == float64(3) && wifi,
-			"keepBothConnected": len(items) > 1 && hasWifiLine && c.policy != float64(0) && c.policy != float64(3),
-			"changed":           map[string]any{"cableDefault": metricChanged, "keepBoth": policyChanged},
+			"cableNotDefault": windows && len(others) > 0, "wifiBlocked": windows && c.policy == float64(3) && wifi,
+			"keepBothConnected": windows && len(items) > 1 && hasWifiLine && c.policy != float64(0) && c.policy != float64(3),
+			"changed":           map[string]any{"cableDefault": windows && metricChanged, "keepBoth": windows && policyChanged},
 		},
 	}
 	if c.lastCheck != nil {
@@ -418,6 +421,10 @@ func (c *Core) State() map[string]any {
 	// The window's look; left out while it follows Windows, the default.
 	if theme := c.values["theme"]; theme == "dark" || theme == "light" {
 		state["settings"].(map[string]any)["theme"] = theme
+	}
+	// For the window's and the tray's words; left out on Windows.
+	if !windows {
+		state["system"] = "linux"
 	}
 	if c.op.Updater != nil {
 		features["signedUpdates"] = true

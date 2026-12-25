@@ -273,7 +273,7 @@ func (c *Core) sampleSelectedLinesLocked(s engine.Snapshot, only string) {
 					case "no address":
 						reason = "it isn’t connected"
 					case "no default route":
-						reason = "Windows has no internet route through it"
+						reason = c.words("Windows", "your PC") + " has no internet route through it"
 					case "no internet":
 						reason = "it doesn’t reach the internet"
 					}

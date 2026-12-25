@@ -11,7 +11,7 @@ func (c *Core) RefreshAutostart(ctx context.Context) {
 	}
 	v, err := c.op.Platform.Call(ctx, "autostart", nil)
 	if err != nil {
-		c.log("could not read whether Net Switch starts with Windows: %v", err)
+		c.log("could not read whether Net Switch starts %s: %v", c.words("with Windows", "when you sign in"), err)
 		return
 	}
 	c.mu.Lock()
