@@ -97,6 +97,7 @@ type watchedPC struct {
 	seen           uint64 // the newest test an answer was planned for
 	mostOpen       int
 	load           pcLoad
+	raised         bool // whether the host has the engine go first now
 }
 
 type comingAnswer struct {
@@ -169,6 +170,7 @@ func (pc *watchedPC) run(length time.Duration) (lived time.Duration, verdict err
 			pc.seen = pc.h.serial
 			pc.mostOpen = max(pc.mostOpen, len(pc.h.question.open))
 		}
+		pc.raised = pc.h.raised()
 		pc.pass(step)
 	}
 	return length, nil
@@ -235,6 +237,56 @@ func TestSelfTestTellsASlowPCFromABrokenEngine(t *testing.T) {
 				t.Fatalf("ended after %s, not between %s and %s", lived, answerLimit, endedBy)
 			}
 		})
+	}
+}
+
+// 2026-12-25: programs that ranked above the engine kept it off a full PC's
+// processors. Apps' packets took up to 20 s through it, and it was ended 11
+// times in 40 minutes although nothing was wrong with it.
+func TestAnEngineThatThePCHoldsUpGoesFirst(t *testing.T) {
+	const aFifth = 200 * time.Millisecond
+	for _, test := range []struct {
+		name           string
+		card, question time.Duration
+		busy           float64
+		raised         bool
+	}{
+		{"answers at once on a full PC", 0, 0, 1, false},
+		{"in 50 ms on a full PC", step, step, 1, false},
+		{"packets take a fifth of a second on a full PC", aFifth, 0, 1, true},
+		{"the process takes a fifth of a second on a full PC", 0, aFifth, 1, true},
+		{"nothing comes yet on a full PC", never, never, 1, true},
+		{"a fifth of a second on a PC with time", aFifth, aFifth, 0.5, false},
+		{"nothing comes yet on a PC with time", never, never, 0.5, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pc := newWatchedPC(t)
+			pc.card, pc.question, pc.busy = test.card, test.question, test.busy
+			if _, verdict := pc.run(5 * time.Second); verdict != nil || pc.raised != test.raised {
+				t.Fatalf("goes first: %t, want %t (%v)", pc.raised, test.raised, verdict)
+			}
+		})
+	}
+
+	// Going first it answers at once, which says nothing about the PC. It goes
+	// back among the others when the PC had time to spare for ten seconds.
+	pc := newWatchedPC(t)
+	pc.card, pc.busy = aFifth, 1
+	pc.run(5 * time.Second)
+	pc.card = 0
+	if pc.run(time.Minute); !pc.raised {
+		t.Fatal("back among the others while the PC is as full as before")
+	}
+	pc.busy = 0.5
+	if pc.run(5 * time.Second); !pc.raised {
+		t.Fatal("back among the others after five seconds")
+	}
+	if pc.run(15 * time.Second); pc.raised {
+		t.Fatal("still first on a PC with time")
+	}
+	pc.h.loaded = false
+	if !pc.h.raised() {
+		t.Fatal("without traffic it always goes first")
 	}
 }
 

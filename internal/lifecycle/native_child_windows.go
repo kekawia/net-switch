@@ -18,12 +18,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// startNativeChild starts the forwarding child above normal priority, and
-// prioritize puts it back to normal while it carries traffic. Turning routing
-// on or off takes it many small steps, and on a PC full of busy programs each
-// can wait seconds for a processor: Windows helps a thread that others keep
-// out only after about four. With compilers one step above it, turning on took
-// 45 to 91 seconds on hosted runners, or failed five times and was given up.
+// startNativeChild starts the forwarding child above normal priority; its host
+// puts it back to normal while it carries traffic. Turning routing on or off
+// takes it many small steps, and on a PC full of busy programs each can wait
+// seconds for a processor: Windows helps a thread that others keep out only
+// after about four. With compilers one step above it, turning on took 45 to 91
+// seconds on hosted runners, or failed five times and was given up.
 func startNativeChild(data, nonce string) (*nativeProcess, error) {
 	const raised, normal = windows.ABOVE_NORMAL_PRIORITY_CLASS, windows.NORMAL_PRIORITY_CLASS
 	p, err := winchild.StartSelf(winchild.Options{Args: []string{"native-child", data, nonce, strconv.Itoa(os.Getpid())}, Env: nativeChildEnvironment(), RegistrarBreakaway: true, Priority: raised})
@@ -38,11 +38,11 @@ func startNativeChild(data, nonce string) (*nativeProcess, error) {
 		registrar: func(m supervisor.Message) error {
 			return p.TrackRegistrar(winchild.Registrar{PID: m.PID, Handle: m.Handle})
 		},
-		prioritize: func(traffic bool) error {
-			if traffic {
-				return p.ChangePriority(raised, normal)
+		raise: func(above bool) error {
+			if above {
+				return p.ChangePriority(normal, raised)
 			}
-			return p.ChangePriority(normal, raised)
+			return p.ChangePriority(raised, normal)
 		}}, nil
 }
 func verifyNativeParent(uint32) error { return winchild.CheckRegistrarParent() }

@@ -54,7 +54,7 @@ type nativeProcess struct {
 	wait           func(context.Context) (nativeResult, error)
 	kill, close    func() error
 	registrar      func(supervisor.Message) error
-	prioritize     func(traffic bool) error
+	raise          func(above bool) error
 }
 
 // NativeChildCommand is only a private bootstrap of the native service build.
@@ -85,7 +85,8 @@ func NativeChildCommand(args []string) error {
 	// Raised, it competed with those apps: on hosted x64 runners 1.0 fell to
 	// 0.72 times 0.3.2's 8-stream speed at 1.3 times its CPU per GB, and at
 	// Normal it measured 1.07-1.17 times the speed at 0.42-0.53 times the CPU.
-	// Its host raises it only while it carries none (startNativeChild).
+	// Its host raises it while it carries none, or while an overloaded PC keeps
+	// it from its work (nativeForwardingHealth.raised).
 	channel := supervisor.NewChannel(os.Stdin, os.Stdout)
 	defer channel.Close()
 	start, cancelStart := context.WithTimeout(context.Background(), 10*time.Second)
