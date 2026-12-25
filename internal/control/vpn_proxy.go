@@ -226,6 +226,18 @@ func (c *Core) findVPNAdapterLocked(alias, guid string) map[string]any {
 	return nil
 }
 
+// ordinaryAdaptersLocked are the adapters without the VPNs, which the platform
+// lists with the others and once more by themselves.
+func (c *Core) ordinaryAdaptersLocked() []map[string]any {
+	out := make([]map[string]any, 0, len(c.adapters))
+	for _, a := range c.adapters {
+		if c.findVPNAdapterLocked(js.Text(a["alias"]), js.Text(a["guid"])) == nil {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // isDialledLocked reports whether a line's adapter is an internet connection
 // the PC dials itself, such as PPPoE.
 func (c *Core) isDialledLocked(l lines.Line) bool {

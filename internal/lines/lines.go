@@ -430,13 +430,15 @@ func UniqueLabel(label string, lines []Line) string {
 
 type IDSource func() string
 
-func PickFirstAdapter(adapters []map[string]any) map[string]any {
+// PickFirstAdapter is the adapter the system prefers among those that lead to
+// the internet, of the PC's own cards or of its virtual ones.
+func PickFirstAdapter(adapters []map[string]any, virtual bool) map[string]any {
 	var best map[string]any
 	metric := func(a map[string]any) float64 {
 		return js.Number(js.Default(a["routeMetric"], float64(0))) + js.Number(js.Default(a["metric"], float64(9999)))
 	}
 	for _, a := range adapters {
-		if !js.Truth(a["connected"]) || js.Truth(a["virtual"]) {
+		if !js.Truth(a["connected"]) || js.Truth(a["virtual"]) != virtual {
 			continue
 		}
 		if best == nil || metric(a) < metric(best) || (metric(a) == metric(best) && a["kind"] == "wired" && best["kind"] != "wired") {

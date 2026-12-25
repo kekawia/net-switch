@@ -245,10 +245,7 @@ func (c *Core) State() map[string]any {
 		}
 		ll = append(ll, entry)
 	}
-	for _, a := range c.adapters {
-		if c.findVPNAdapterLocked(js.Text(a["alias"]), js.Text(a["guid"])) != nil {
-			continue
-		}
+	for _, a := range c.ordinaryAdaptersLocked() {
 		if a["kind"] == "wifi" {
 			wifi = true
 		}

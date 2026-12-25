@@ -1713,7 +1713,14 @@ func (c *Core) followAdapters() error {
 		items, changed = c.dropHeldVPNsLocked(items)
 	}
 	if len(items) == 0 {
-		if a := lines.PickFirstAdapter(adapters); a != nil {
+		ordinary := c.ordinaryAdaptersLocked()
+		a := lines.PickFirstAdapter(ordinary, false)
+		if a == nil {
+			// With a Hyper-V external switch, for example, the PC itself goes
+			// online through a virtual card, and has no other way.
+			a = lines.PickFirstAdapter(ordinary, true)
+		}
+		if a != nil {
 			items = append(items, lines.NewLine(a, nil, c.op.LineID))
 			changed = true
 			notes = append(notes, js.Text(a["alias"])+" is the main line")
@@ -1829,7 +1836,7 @@ func (c *Core) followAdapters() error {
 				candidates = append(candidates, a)
 			}
 		}
-		if a := lines.PickFirstAdapter(candidates); a != nil {
+		if a := lines.PickFirstAdapter(candidates, false); a != nil {
 			notes = append(notes, fmt.Sprintf("%s's adapter %s is gone; using %s instead", l.Label, l.Alias, js.Text(a["alias"])))
 			items[i].Alias = js.Text(a["alias"])
 			g := js.Text(a["guid"])
