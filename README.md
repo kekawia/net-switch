@@ -36,6 +36,10 @@ two, or as many as you have.
   internet, its apps move to the next line that works, in the order you set.
   When it comes back, new connections go back to it, and a big download over
   several lines uses it again.
+- **Use a VPN or proxy for some apps only.** They can be lines too: send one app
+  over your VPN and keep the rest on your normal internet, or the other way
+  around. When the VPN goes off, the apps on it are blocked instead of going out
+  without it.
 - **Phone data under control.** Mark a line as metered to count what it uses,
   keep it for the apps you choose only, and give it a daily or monthly cap.
   Once the cap is reached, its apps use your other lines until the cap resets.
@@ -100,7 +104,7 @@ gh attestation verify NetSwitch-Setup-<version>-arm64.exe -R kekawia/net-switch
   with a tiny connection every 15 seconds (about 2 MB a day per line), and a
   bigger test only when a check fails.
 - **It's young.** It's been used daily on Windows 11 with an Ethernet cable and
-  a USB Wi-Fi adapter. Other setups (Windows 10, VPN software, phone
+  a USB Wi-Fi adapter. Other setups (Windows 10, VPNs other than WireGuard, phone
   tethering, non-English Windows) should work but haven't been tested much.
   [Bug reports](https://github.com/kekawia/net-switch/issues) are welcome.
 

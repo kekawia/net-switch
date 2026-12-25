@@ -600,9 +600,9 @@ window's **Settings**.
   as **Unknown app** and goes where apps without a line go.
 - Speeds are sampled once a second, so very short connections are undercounted.
 - Net Switch is built and tested on Windows 11 x64 with one Ethernet adapter and
-  one USB Wi-Fi adapter. Other setups (Windows 10, VPN software, phone
-  tethering, three lines or more, non-English Windows) should work but haven't
-  been tested much yet. Reports are welcome.
+  one USB Wi-Fi adapter. Other setups (Windows 10, VPNs other than WireGuard,
+  phone tethering, three lines or more, non-English Windows) should work but
+  haven't been tested much yet. Reports are welcome.
 
 ## Troubleshooting
 
