@@ -126,7 +126,8 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 		return fmt.Errorf("reserve supervisor probe socket: %w", err)
 	}
 	defer healthSocket.Close()
-	if err := healthSocket.SetReadBuffer(4096); err != nil {
+	// On a busy PC the answers to 18 seconds of tests can come back at once.
+	if err := healthSocket.SetReadBuffer(32 << 10); err != nil {
 		return err
 	}
 	if err := healthSocket.SetWriteBuffer(4096); err != nil {
@@ -228,6 +229,11 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 			})
 		}
 	}
+	prioritize := func(traffic bool) {
+		if err := p.prioritize(traffic); err != nil {
+			log("native child priority: " + err.Error())
+		}
+	}
 	if result == nil {
 		watch := time.NewTimer(0) // first check at readiness, not one tick later
 		defer watch.Stop()
@@ -275,9 +281,7 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 				}
 				if probe.loaded != traffic {
 					traffic = probe.loaded
-					if err := p.prioritize(traffic); err != nil {
-						log("native child priority: " + err.Error())
-					}
+					prioritize(traffic)
 				}
 			case <-watch.C:
 				if pause.expired(nativeAwake()) {
@@ -295,6 +299,9 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 				service.SupervisionProgress() // a completed round, whatever came of it
 			}
 		}
+	}
+	if !gotExit {
+		prioritize(false) // ending takes its threads processor time as well, even being ended
 	}
 	if !gotExit && result == nil {
 		stop, cancelStop := context.WithTimeout(context.Background(), 20*time.Second)

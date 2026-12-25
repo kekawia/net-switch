@@ -445,6 +445,38 @@ func TestHostedAtomicLaunchAndRawExit(t *testing.T) {
 	}
 }
 
+// The child starts in the class asked for, whatever its parent runs at, and
+// only leaves a class it is expected to have. An administrator's choice stays.
+func TestHostedPriorityMovesOnlyFromTheExpectedClass(t *testing.T) {
+	requireHosted(t)
+	p, err := StartSelf(Options{Args: []string{"--guarded-child-fixture", "hold"}, Env: os.Environ(), Priority: windows.ABOVE_NORMAL_PRIORITY_CLASS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	h := p.process.Handle("priority proof")
+	is := func(want uint32) {
+		t.Helper()
+		if class, err := windows.GetPriorityClass(h); err != nil || class != want {
+			t.Fatalf("priority class %#x, want %#x: %v", class, want, err)
+		}
+	}
+	move := func(from, to uint32) {
+		t.Helper()
+		if err := p.ChangePriority(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is(windows.ABOVE_NORMAL_PRIORITY_CLASS)
+	move(windows.ABOVE_NORMAL_PRIORITY_CLASS, windows.NORMAL_PRIORITY_CLASS)
+	is(windows.NORMAL_PRIORITY_CLASS)
+	if err := windows.SetPriorityClass(h, windows.HIGH_PRIORITY_CLASS); err != nil {
+		t.Fatal(err)
+	}
+	move(windows.NORMAL_PRIORITY_CLASS, windows.ABOVE_NORMAL_PRIORITY_CLASS)
+	is(windows.HIGH_PRIORITY_CLASS)
+}
+
 func TestHostedGuardPolicyAndForcedSuspendedExit(t *testing.T) {
 	for _, allowed := range []bool{false, true} {
 		p := startFixture(t, allowed, "parent")

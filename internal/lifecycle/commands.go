@@ -24,6 +24,9 @@ func ServiceCommand(name string, args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	// Before anything else: on a busy PC it once took the engine ten seconds, at
+	// normal priority, to get as far as its log (2026-12-24).
+	priority, priorityErr := raiseServicePriority()
 	return service.Run(name, func(ctx context.Context, ready func()) error {
 		if name == service.Control {
 			stopped, err := deferControlForUpdate(ctx, *data, func(message string) { service.ReportError(name, errors.New(message)) })
@@ -38,10 +41,10 @@ func ServiceCommand(name string, args []string) error {
 		}
 		log := Log(c.Data, name)
 		service.SetStopOverrunReport(log)
-		if message, err := raiseServicePriority(); err != nil {
-			log("process priority remains normal: " + err.Error())
-		} else if message != "" {
-			log(message)
+		if priorityErr != nil {
+			log("process priority remains normal: " + priorityErr.Error())
+		} else if priority != "" {
+			log(priority)
 		}
 		run := ControlService
 		if name == service.Engine {
@@ -287,6 +290,9 @@ func Ctl(args []string) (resultErr error) {
 		if err := CheckDirectory(*data); err != nil {
 			return err
 		}
+		// Control starts the engine again only once this is done, and it has
+		// two seconds, on a busy PC too.
+		_, _ = raiseServicePriority()
 		short, stop := context.WithTimeout(ctx, 2*time.Second)
 		defer stop()
 		return Cleanup(short, *data)
