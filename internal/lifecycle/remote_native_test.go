@@ -50,7 +50,13 @@ type nativeRuntime struct {
 	firewall atomic.Pointer[platform.VPNFirewall]
 }
 
-func (r *nativeRuntime) VPNFirewall() *platform.VPNFirewall { return r.firewall.Load() }
+// VPNFirewall is known once a start ran into it, as in the engine.
+func (r *nativeRuntime) VPNFirewall() *platform.VPNFirewall {
+	if r.starts.Load() == 0 {
+		return nil
+	}
+	return r.firewall.Load()
+}
 
 func (r *nativeRuntime) Start(ctx context.Context, v policy.Revision) (policy.Applied, error) {
 	r.starts.Add(1)

@@ -31,8 +31,9 @@ func (s *session) resolve(ctx context.Context, owner platform.Owner) (flowapi.De
 }
 
 // ofTunnel reports whether the session is a WireGuard tunnel's own, to its
-// server. Its messages start with a type from 1 to 4 and three zero bytes, so
-// the system is asked about hardly any other.
+// server. The system is only asked about what WireGuard could have sent: a type
+// from 1 to 4, three zero bytes, and the size that goes with the type.
+// https://github.com/WireGuard/wireguard-go/blob/master/device/noise-protocol.go
 func (s *session) ofTunnel() bool {
 	tunnels, ok := s.n.owners.(platform.TunnelLookup)
 	if !ok {
@@ -44,11 +45,13 @@ func (s *session) ofTunnel() bool {
 		first = s.queue[0]
 	}
 	s.mu.Unlock()
-	if len(first.payload) < 4 {
+	size := len(first.payload)
+	if size < 32 {
 		return false
 	}
 	kind := binary.LittleEndian.Uint32(first.payload)
-	return kind >= 1 && kind <= 4 && tunnels.TunnelServer(first.destination)
+	fits := kind == 1 && size == 148 || kind == 2 && size == 92 || kind == 3 && size == 64 || kind == 4
+	return fits && tunnels.TunnelServer(first.destination)
 }
 
 // quicName reads the queued datagrams to the session's first destination as

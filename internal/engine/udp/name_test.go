@@ -131,6 +131,7 @@ func TestAVPNsOwnPacketsGoOutNextToIt(t *testing.T) {
 		{"over IPv6, which apps may not use now", server6, handshake, true},
 		{"a game whose message starts the same way", other, data, false},
 		{"another app's message to the same address", server, []byte("GET /"), false},
+		{"a first message of another size", server, message(1, 147), false},
 		{"three bytes", server, []byte{4, 0, 0}, false},
 	} {
 		source := from("198.18.0.1", uint16(50000+i))
