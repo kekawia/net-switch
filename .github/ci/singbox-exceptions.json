@@ -164,7 +164,7 @@
     },
     {
       "path": "tests/differential/README.md",
-      "sha256": "f087af9c3ed0fd944d7d6256585d2620a101b72d6679aa71b88300bdad8e15c8",
+      "sha256": "7484731ca507b80b293f1e4965782a967f9d9cadfa89e7f2545e87cda7abd992",
       "matches": 1,
       "category": "historical-doc",
       "reason": "Historical architecture and retirement documentation"

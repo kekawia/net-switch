@@ -128,7 +128,11 @@ for (let i = 0; i < 400; i++) {
   const steps = [], snapshots = [];
   let now = Date.parse('2026-09-06T03:59:50Z');
   for (let j = 0; j < 30; j++) {
-    now += pick([number(8000), number(5000), 0, -number(1000)]);
+    // When the clock steps back over midnight, the original forgot what the day
+    // and the month had used. Go counts per day and keeps it (days_test.go), so
+    // here the clock only steps back within a day.
+    const next = now + pick([number(8000), number(5000), 0, -number(1000)]);
+    if (next > now || periodStart(list[0].cap, next) === periodStart(list[0].cap, now)) now = next;
     const counters = Object.fromEntries(list.map(({ id }) => [id, random() < 0.1 ? null : { rx: number(1e7), tx: number(1e6) }]));
     const rates = Object.fromEntries(list.map(({ id }) => [id, pick([null, 0, 300000 + number(1e7)])]));
     steps.push({ now, counters, rates });

@@ -120,6 +120,24 @@ func TestCountFrom124(t *testing.T) {
 	p.want("cap on again", 5*gb, true)
 }
 
+// Windows corrects its clock by a moment now and then. Right after midnight that
+// used to begin the count at zero, twice.
+func TestCountSurvivesAClockSetBackOverMidnight(t *testing.T) {
+	p := newPhone(t, "")
+	p.cap = &lines.Cap{Bytes: 4 * gb, Period: "day"}
+	midnight := time.Date(2026, 12, 16, 0, 0, 0, 0, p.usage.Location)
+	p.moment = midnight.Add(-time.Second)
+	p.use(3 * gb)
+	p.moment = midnight.Add(time.Second)
+	p.use(1 * gb)
+	p.want("the new day", 1*gb, false)
+	p.moment = midnight.Add(-100 * time.Millisecond)
+	p.use(1 * gb)
+	p.want("set back into the old day", 4*gb, true)
+	p.moment = midnight.Add(2 * time.Second)
+	p.want("the new day again", 1*gb, false)
+}
+
 // A clock that was wrong by a month and is put right again counts neither
 // month's data in the other.
 func TestCountIgnoresDaysAfterToday(t *testing.T) {

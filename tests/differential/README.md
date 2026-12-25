@@ -54,8 +54,10 @@ the update HTTP client and architecture detection remain future control work.
 - Peak decay uses the specialized V8/fdlibm pow(0.5, exponent) calculation from
   Node v24.18.0, with its notices and license retained. Explicit rounding blocks
   ARM64 FMA fusion. Four hundred ingest sequences vary step sizes, idle samples,
-  counter resets, cap periods and clock reversals; every peak and byte is compared
-  exactly, with no tolerance or accumulating error allowance.
+  counter resets, cap periods and clock reversals within a day; every peak and
+  byte is compared exactly, with no tolerance or accumulating error allowance. A
+  clock that steps back over midnight is left out on purpose: the original lost
+  the period's count there, and Go keeps it (`internal/usage/days_test.go`).
 - `settings` retains unknown fields as RawMessage and exposes decoded values as
   float64. Writes are serialized, use a unique temp plus rename, then write .bak.
   Windows sharing/access/lock errors retry up to ten times with 50 ms waits.
