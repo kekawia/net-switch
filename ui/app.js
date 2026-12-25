@@ -514,6 +514,18 @@ function measuring() {
   return routingOn() && state.routing.measuring;
 }
 
+// What apps use while Net Switch doesn't route them, and what the window calls
+// the system it follows. The state only names it when it isn't Windows.
+function onLinux() {
+  return state?.system === 'linux';
+}
+function normalConnection() {
+  return onLinux() ? 'your normal connection' : 'Windows’ normal connection';
+}
+function appMenu() {
+  return onLinux() ? 'applications menu' : 'Start menu';
+}
+
 // The person chose to combine lines, and there are lines to combine.
 function combining() {
   return Boolean(state?.combine?.on) && allLines().length > 1 && state.features?.combine !== false;
@@ -769,7 +781,7 @@ async function quit() {
       'div',
       { class: 'closed' },
       h('h2', { text: 'Net Switch is closed' }),
-      h('p', { text: 'Every app uses Windows’ normal connection again. You can close this window.' }),
+      h('p', { text: `Every app uses ${normalConnection()} again. You can close this window.` }),
     ),
   );
 }
@@ -2221,7 +2233,7 @@ function lineControl(app, options, useList) {
       h('span', {
         class: 'cant-move',
         text: 'Can’t be moved',
-        'data-tip': 'Net Switch can’t tell which program this is. It’s often a virtual machine, WSL or Docker.',
+        'data-tip': `Net Switch can’t tell which program this is. It’s often a virtual machine${onLinux() ? ' or a container' : ', WSL or Docker'}.`,
       }),
     ];
   }
@@ -2489,7 +2501,7 @@ function renderEmpty(isEmpty) {
     text = 'Net Switch has no line yet. Add one above, and routing starts by itself.';
   } else if (status === 'off') {
     signature = 'off';
-    text = 'Routing is off. Every app uses Windows’ normal connection.';
+    text = `Routing is off. Every app uses ${normalConnection()}.`;
   } else if (status === 'starting') {
     signature = 'starting';
     text = 'Starting routing…';
@@ -2664,13 +2676,13 @@ function buildAppsPanel() {
       }),
     );
   } else if (!installed) {
-    body = h('p', { class: 'apps-message', role: 'status', text: 'Looking for apps in the Start menu…' });
+    body = h('p', { class: 'apps-message', role: 'status', text: `Looking for apps in the ${appMenu()}…` });
   } else {
     const shown = installed.filter((app) => !query || app.name.toLowerCase().includes(query));
     body = shown.length
       ? h(
           'ul',
-          { id: 'app-choices', class: 'app-choices', 'aria-label': 'Apps in the Start menu' },
+          { id: 'app-choices', class: 'app-choices', 'aria-label': `Apps in the ${appMenu()}` },
           shown.map((app) => {
             // A sandboxed Linux app goes by its own name; any other by its program path.
             const appTarget = app.identity ?? app.path;
@@ -2740,7 +2752,7 @@ function buildAppsPanel() {
             );
           }),
         )
-      : h('p', { class: 'apps-message', text: query ? 'No app in the Start menu matches that.' : 'No apps were found in the Start menu.' });
+      : h('p', { class: 'apps-message', text: query ? `No app in the ${appMenu()} matches that.` : `No apps were found in the ${appMenu()}.` });
   }
 
   return [
@@ -4412,7 +4424,7 @@ function buildSettingsPanel() {
         { class: 'panel-section' },
         switchRow({
           id: 'setting-autostart',
-          name: 'Start with Windows',
+          name: onLinux() ? 'Start when you sign in' : 'Start with Windows',
           checked: settings.autostart,
           busy: busyAction === 'autostart',
           disabled: busy,
@@ -4560,7 +4572,7 @@ function themeRow(settings) {
   const choices = [
     ['dark', 'Dark'],
     ['light', 'Light'],
-    ['system', 'Like Windows'],
+    ['system', onLinux() ? 'Like your system' : 'Like Windows'],
   ];
   return h(
     'div',

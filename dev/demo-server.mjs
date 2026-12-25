@@ -11,7 +11,7 @@
 //   --update-state=downloading  hold any signed-update state for visual checks
 //   --update-outcome=rolled-back  choose the result after clicking Update now
 //   --version=1.0.0 --update-version=1.1.0  match the approved design examples
-//   --linux         show package-manager updates
+//   --linux         the window's words on Linux, and package-manager updates
 //   --legacy-updates  preserve the old reference server's manual download flow
 //   --probe-file=<absolute path>  run the local layout/motion probe in this page
 //   --lines=N       start with 1 to 6 lines (3 by default)
@@ -423,6 +423,7 @@ function state() {
     elevated: true,
     version: demoVersion,
     update: offerUpdate ? demoOffer : null,
+    ...(demoOffer.packageManager ? { system: 'linux' } : {}),
     ...(updateStatus ? { updateStatus } : {}),
     ...(updateCheck ? { updateCheck } : {}),
     ...(updateSkipped ? { skippedUpdate: demoOffer } : {}),

@@ -745,7 +745,7 @@ func (c *Core) recordFailureLocked() {
 			}
 			c.op.Engine.Fail(errors.New(gaveUpText))
 			if len(c.failureTimes) == givesUpAfter {
-				c.noteLocked("stopped", "", "Routing failed five times, so Net Switch is off. Your apps use Windows’ own connection now, without your limits and data caps. Open Net Switch to turn it on again.")
+				c.noteLocked("stopped", "", "Routing failed five times, so Net Switch is off. Your apps use "+c.words("Windows’ own connection", "your normal connection")+" now, without your limits and data caps. Open Net Switch to turn it on again.")
 			}
 		}
 	}
