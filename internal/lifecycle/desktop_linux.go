@@ -12,6 +12,15 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
+// lastingCommand is what a sign-in entry starts: a package's own command when
+// that is what runs, since a package can move its programs.
+func lastingCommand(running, command string) string {
+	if program, err := filepath.EvalSymlinks(command); err == nil && program == running {
+		return command
+	}
+	return running
+}
+
 func desktopAutostart(on *bool) (any, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -24,6 +33,7 @@ func desktopAutostart(on *bool) (any, error) {
 			if err != nil {
 				return nil, err
 			}
+			exe = lastingCommand(exe, "/usr/bin/netswitch")
 			if strings.ContainsAny(exe, "\n\r\"%") {
 				return nil, fmt.Errorf("unsupported desktop executable path")
 			}

@@ -289,7 +289,7 @@ func (o *Owners) Warm(ctx context.Context) error {
 			}
 			endpoint := netip.AddrPortFrom(address, 65535)
 			if _, err := o.query(ctx, family, protocol, endpoint, endpoint); err != nil && !errors.Is(err, unix.ENOENT) {
-				return fmt.Errorf("initialize socket diagnostics: %w", err)
+				return explainRefusal(fmt.Errorf("initialize socket diagnostics: %w", err))
 			}
 		}
 	}
@@ -303,6 +303,16 @@ func (o *Owners) Warm(ctx context.Context) error {
 	o.warmed = true
 	o.mu.Unlock()
 	return nil
+}
+
+// explainRefusal puts a refused lookup socket in plain words. Only a security
+// module refuses it to root, as SELinux did on Fedora up to 1.2.4. The window
+// shows the first line and keeps the rest under Details.
+func explainRefusal(err error) error {
+	if !errors.Is(err, unix.EACCES) {
+		return err
+	}
+	return fmt.Errorf("This PC’s security rules (SELinux or AppArmor) don’t let Net Switch see which app a connection belongs to, so routing can’t start. To see what they refused, run “sudo journalctl -b | grep -i denied” in a terminal.\n%w", err)
 }
 
 func NewOwners() *Owners {

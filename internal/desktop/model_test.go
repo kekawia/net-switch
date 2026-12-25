@@ -404,6 +404,15 @@ func TestFlyoutStatesAndUsageError(t *testing.T) {
 	if off.RoutingWanted || off.ShowApps || off.Body != "Routing is off. Every app uses Windows\u2019 normal connection." || off.Health != "Routing is off \u00b7 apps use Windows' connection" || off.Lines[0].Health != "Online" || off.Lines[0].Speed != "\u2014" || off.Lines[0].Upload != "" || !off.CombineShown {
 		t.Fatalf("routingOff mismatch: %+v", off)
 	}
+	// Linux says "your" where Windows is named.
+	for _, status := range []string{"off", "error"} {
+		linuxState := testState(status, "", []map[string]any{cable, wifi}, busy[:3], nil)
+		linuxState["system"] = "linux"
+		view := FlyoutFromState(linuxState)
+		if view.Body != "Routing is off. Every app uses your normal connection." || !strings.HasSuffix(view.Health, " \u00b7 apps use your normal connection") {
+			t.Fatalf("on Linux, routing %s reads %q and %q", status, view.Body, view.Health)
+		}
+	}
 	starting := FlyoutFromState(testState("starting", "", []map[string]any{cable, wifi}, busy[:3], nil))
 	stopping := FlyoutFromState(testState("stopping", "", []map[string]any{cable, wifi}, busy[:3], nil))
 	empty := FlyoutFromState(testState("on", "", []map[string]any{cable, wifi}, nil, nil))

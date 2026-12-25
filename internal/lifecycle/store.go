@@ -104,6 +104,7 @@ func LoadConfig(data string) (Config, error) {
 	if c.OwnerBackend != "" && c.OwnerBackend != "auto" && c.OwnerBackend != "proc-fallback" && c.OwnerBackend != "ebpf" {
 		return c, errors.New("invalid owner backend")
 	}
+	c.Directory = programDirectory(c.Directory)
 	if err := service.CheckInstallation(c.Directory); err != nil {
 		return c, err
 	}

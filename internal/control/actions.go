@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/netip"
@@ -588,11 +589,12 @@ func (c *Core) changeLines(ctx context.Context, action string, b map[string]any)
 	return nil
 }
 func (c *Core) changeSettings(ctx context.Context, b map[string]any) error {
+	atStart := c.words("with Windows", "when you sign in")
 	for _, key := range []string{"checkForUpdates", "autostart"} {
 		if v, exists := b[key]; exists {
 			if _, ok := v.(bool); !ok {
 				if key == "autostart" {
-					return bad("Choose whether Net Switch starts with Windows, then try again.")
+					return bad("Choose whether Net Switch starts " + atStart + ", then try again.")
 				}
 				return bad("Choose whether to check for updates, then try again.")
 			}
@@ -632,20 +634,20 @@ func (c *Core) changeSettings(ctx context.Context, b map[string]any) error {
 		case "system":
 			changes["theme"] = settings.Delete
 		default:
-			return bad("Choose Dark, Light or Like Windows, then try again.")
+			return bad("Choose Dark, Light or " + c.words("Like Windows", "Like your system") + ", then try again.")
 		}
 	}
 	if on, exists := b["autostart"]; exists {
 		if !c.op.AutostartAllowed {
-			return bad("Starting with Windows needs Net Switch installed from its installer.")
+			return bad("Starting " + atStart + " needs Net Switch installed from its installer.")
 		}
 		if err := c.setupQueue.Do(ctx, func() error { _, err := c.op.Platform.Call(ctx, "autostart-set", map[string]any{"on": on}); return err }); err != nil {
-			c.log("could not change starting with Windows to %v: %v", on, err)
-			return bad("Windows didn’t accept the change. Try again in a moment.")
+			c.log("could not change starting %s to %v: %v", atStart, on, err)
+			return bad(c.words("Windows didn’t accept the change.", "That didn’t work.") + " Try again in a moment.")
 		}
 		v, err := c.op.Platform.Call(ctx, "autostart", nil)
 		if err != nil {
-			c.log("could not read whether Net Switch starts with Windows: %v", err)
+			c.log("could not read whether Net Switch starts %s: %v", atStart, err)
 		} else {
 			c.mu.Lock()
 			c.autostart = v
@@ -655,7 +657,7 @@ func (c *Core) changeSettings(ctx context.Context, b map[string]any) error {
 		if on == true {
 			word = "on"
 		}
-		c.log("starting with Windows is %s", word)
+		c.log("starting %s is %s", atStart, word)
 	}
 	if v, exists := b["checkForUpdates"]; exists {
 		changes["checkForUpdates"] = v
@@ -674,6 +676,22 @@ func (c *Core) changeSettings(ctx context.Context, b map[string]any) error {
 	}
 	return nil
 }
+
+// takeBackMetrics forgets a connection's undo record because the change it was
+// made for failed. Windows sets IPv4 and IPv6 one after the other, so what may
+// have changed already goes back first.
+func (c *Core) takeBackMetrics(ctx context.Context, alias string, metrics map[string]any, aliases []string) error {
+	if _, err := c.op.Platform.Call(ctx, "metrics-restore", map[string]any{"alias": alias, "metrics": metrics[alias]}); err != nil {
+		return err // Something may still be changed, so Undo stays on offer.
+	}
+	delete(metrics, alias)
+	_, err := c.op.Undo.Update(map[string]any{"metrics": windowsundo.MetricsJSON(metrics, aliases)})
+	return err
+}
+
+// setup changes Windows' own settings and undoes that. The undo record is
+// saved before the change, so a stop in between can't lose how Windows was set
+// up, and taken back when the change fails, so there is nothing to undo then.
 func (c *Core) setup(ctx context.Context, action string) error {
 	if c.op.Undo == nil {
 		return fmt.Errorf("Windows undo store not configured")
@@ -698,7 +716,8 @@ func (c *Core) setup(ctx context.Context, action string) error {
 		}
 		for _, other := range others {
 			alias := js.Text(other["alias"])
-			if len(array(metrics[alias])) == 0 {
+			recorded := len(array(metrics[alias])) == 0
+			if recorded {
 				before, err := c.op.Platform.Call(ctx, "metrics", map[string]any{"alias": alias})
 				if err != nil {
 					c.log("could not read %s's settings before changing them: %v", alias, err)
@@ -713,11 +732,15 @@ func (c *Core) setup(ctx context.Context, action string) error {
 				}
 			}
 			if _, err := c.op.Platform.Call(ctx, "metrics-set", map[string]any{"alias": alias, "before": metrics[alias], "metric": math.Max(100, metric(main)+50)}); err != nil {
+				if recorded {
+					err = errors.Join(err, c.takeBackMetrics(ctx, alias, metrics, aliases))
+				}
 				return err
 			}
 		}
 	case "/api/setup/keep-both":
-		if _, ok := policy["value"]; !ok {
+		_, changed := policy["value"]
+		if !changed {
 			before, err := c.op.Platform.Call(ctx, "policy", nil)
 			if err != nil {
 				c.log("could not read the Wi-Fi policy before changing it: %v", err)
@@ -729,6 +752,10 @@ func (c *Core) setup(ctx context.Context, action string) error {
 			}
 		}
 		if _, err := c.op.Platform.Call(ctx, "policy-set", map[string]any{"value": float64(0)}); err != nil {
+			if !changed {
+				_, forgetErr := c.op.Undo.Update(map[string]any{"policy": map[string]any{}})
+				err = errors.Join(err, forgetErr)
+			}
 			return err
 		}
 		c.refreshPolicy(ctx)

@@ -21,6 +21,7 @@ const (
 // What the panel says where the busiest apps go, the same words as the window.
 const (
 	flyoutOffText      = "Routing is off. Every app uses Windows’ normal connection."
+	flyoutOffTextLinux = "Routing is off. Every app uses your normal connection."
 	flyoutStartingText = "Starting routing…"
 	flyoutStoppingText = "Turning off routing…"
 	flyoutNoAppsText   = "No app is using the internet right now."
@@ -236,7 +237,8 @@ func FlyoutFromState(state map[string]any) FlyoutView {
 	view.Lines = append([]FlyoutLine{}, all[:limit]...)
 	view.MoreLines = len(all) - len(view.Lines)
 
-	computeFlyoutHealth(&view, status, all)
+	linux := textVal(state, "system") == "linux"
+	computeFlyoutHealth(&view, status, all, linux)
 	vpnFw := childMap(routing, "vpnFirewall")
 	if flagVal(vpnFw, "steppedOut") {
 		blocker := textVal(vpnFw, "blocker")
@@ -289,6 +291,9 @@ func FlyoutFromState(state map[string]any) FlyoutView {
 	switch {
 	case status == "off" || stoppedForGood:
 		view.Body = flyoutOffText
+		if linux {
+			view.Body = flyoutOffTextLinux
+		}
 	case status == "starting":
 		view.Body = flyoutStartingText
 		view.ShowApps = true
@@ -658,19 +663,23 @@ func FormatData(bytes float64) string {
 	return s + " GB"
 }
 
-func computeFlyoutHealth(view *FlyoutView, status string, lines []FlyoutLine) {
+func computeFlyoutHealth(view *FlyoutView, status string, lines []FlyoutLine, linux bool) {
 	view.HealthTone = "dim"
 	if status != "on" {
+		instead := "Windows' connection"
+		if linux {
+			instead = "your normal connection"
+		}
 		switch status {
 		case "starting":
 			view.Health = "Routing is starting…"
 		case "stopping":
 			view.Health = "Routing is turning off…"
 		case "error":
-			view.Health = "Routing stopped · apps use Windows' connection"
+			view.Health = "Routing stopped · apps use " + instead
 			view.HealthTone = "error"
 		default:
-			view.Health = "Routing is off · apps use Windows' connection"
+			view.Health = "Routing is off · apps use " + instead
 		}
 		return
 	}

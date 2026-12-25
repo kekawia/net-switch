@@ -1535,7 +1535,7 @@ var phoneKind = regexp.MustCompile(`(?i)remote ndis|rndis|apple mobile device et
 func prepareAdapters(v any) ([]map[string]any, error) {
 	list, ok := v.([]any)
 	if !ok || len(list) == 0 {
-		return nil, fmt.Errorf("Windows returned no network adapters")
+		return nil, fmt.Errorf("this PC reports no network adapters")
 	}
 	out := []map[string]any{}
 	for _, v := range list {
@@ -1926,6 +1926,16 @@ func (c *Core) pathRules() apppath.Rules {
 		return *c.op.PathRules
 	}
 	return apppath.Windows
+}
+
+func (c *Core) onLinux() bool { return c.pathRules().Separator == "/" }
+
+// words picks the text for the system Net Switch runs on.
+func (c *Core) words(windows, linux string) string {
+	if c.onLinux() {
+		return linux
+	}
+	return windows
 }
 
 func (c *Core) appKey(v string) string {

@@ -11,6 +11,8 @@ func packageCommand([]string) error { return errors.New("package commands requir
 
 func checkManualInstall() error { return nil }
 
+func programDirectory(configured string) string { return configured }
+
 func stopInstalledControl(ctx context.Context, _ string, c *control.Core) error {
 	return c.ShutdownForService(ctx)
 }

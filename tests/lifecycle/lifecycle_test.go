@@ -1244,7 +1244,7 @@ func TestRealServices(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 		s := getStatus(t, c)
-		if s.Routing != "error" || s.Error == nil || !strings.Contains(*s.Error, "retry") {
+		if s.Routing != "error" || s.Error == nil || !strings.Contains(*s.Error, "Press Turn on") {
 			t.Fatal("crash-loop error is not actionable", s)
 		}
 		c.must(t, "routing", map[string]any{"on": true}, nil)

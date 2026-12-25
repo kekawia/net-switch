@@ -30,9 +30,11 @@ type rpcWrite struct {
 	ctx  context.Context
 	data []byte
 }
+
+// rpcError is the other side's refusal, in its own words. The window shows them.
 type rpcError string
 
-func (e rpcError) Error() string { return "IPC: " + string(e) }
+func (e rpcError) Error() string { return string(e) }
 
 type rpcReply struct {
 	ID     string          `json:"id"`

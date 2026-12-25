@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -186,6 +188,19 @@ func TestExpiredNetlinkDeadlinePreservesReadyExactReply(t *testing.T) {
 		t.Fatalf("truncated ready response was accepted: n=%d err=%v", n, err)
 	}
 	t.Logf("expired RawRead hid ready kernel response for %s cookie=%s; one nonblocking receive preserved the cookie with unknown identity and unchanged deadline", source, row.generation())
+}
+
+func TestRefusedLookupSocketIsPutInPlainWords(t *testing.T) {
+	refused := fmt.Errorf("initialize socket diagnostics: %w", &diagQueryError{Trace: diagQueryTrace{Stage: "socket"}, cause: unix.EACCES})
+	err := explainRefusal(refused)
+	plain, technical, _ := strings.Cut(err.Error(), "\n")
+	if !strings.Contains(plain, "SELinux") || strings.Contains(plain, "sock_diag") || technical != refused.Error() || !errors.Is(err, unix.EACCES) {
+		t.Fatalf("a refused socket reads %q", err)
+	}
+	// Other failures have other causes.
+	if other := error(&diagQueryError{cause: unix.ENOBUFS}); explainRefusal(other) != other {
+		t.Fatalf("an unrelated failure reads %q", explainRefusal(other))
+	}
 }
 
 func TestUDPGenerationFailureHistoryIsBounded(t *testing.T) {

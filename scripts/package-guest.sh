@@ -55,19 +55,33 @@ until "${remote[@]}" true; do kill -0 "$vm"; (( SECONDS < end )) || exit 1; slee
 echo "PACKAGE_GUEST $family: SSH connected, checking cloud-init"
 "${remote[@]}" 'sudo cloud-init status --wait && mkdir -p /tmp/ns-pkgs'
 scp -P 2222 "${args[@]}" scripts/package-smoke.sh nsrunner@127.0.0.1:/tmp/smoke
+scp -P 2222 "${args[@]}" "$files/package-amd64.test" nsrunner@127.0.0.1:/tmp/ns-pkgs/
 if [[ $family == arch ]]; then
     echo "PACKAGE_GUEST arch: preparing makepkg and building the two package versions"
     scp -P 2222 "${args[@]}" -r "$files"/aur-* "$files"/*-amd64.tar.gz nsrunner@127.0.0.1:/tmp/ns-pkgs/
+    # A new kernel would take away the modules of the one that runs, and
+    # routing needs some that aren't loaded yet.
     "${remote[@]}" 'set -e
-        sudo pacman --noconfirm -Syu --needed base-devel sudo iproute2 xdg-utils
-        for v in 1.0.1 1.0.2; do
+        sudo pacman --noconfirm -Syu --needed --ignore linux base-devel sudo iproute2 nftables xdg-utils
+        for v in 99.0.1 99.0.2; do
             cd "/tmp/ns-pkgs/aur-$v"
             SRCDEST=/tmp/ns-pkgs PKGDEST=/tmp/ns-pkgs makepkg --noconfirm --cleanbuild
             makepkg --printsrcinfo | diff .SRCINFO -
         done'
 else
-    scp -P 2222 "${args[@]}" -r "$files/repo" nsrunner@127.0.0.1:/tmp/ns-pkgs/
-    "${remote[@]}" 'sudo dnf -y install rpm-sign'
+    published=netswitch-1.2.4-amd64.rpm
+    curl --fail --location --silent --show-error --max-time 300 "https://github.com/kekawia/net-switch/releases/download/v1.2.4/$published" -o "$work/$published"
+    echo "7e1c0f4261437e4c255b45dceb84b45f10f8ab94acab7ca60de6484431b71b4f  $work/$published" | sha256sum -c -
+    scp -P 2222 "${args[@]}" -r "$files/repo" "$work/$published" nsrunner@127.0.0.1:/tmp/ns-pkgs/
+    # Not all of Fedora's mirrors answer. What the tests need from them, our
+    # package's own dependency included, is fetched here in one go, and the
+    # rest runs without them.
+    "${remote[@]}" 'set -e
+        tries=0
+        until sudo dnf -y install rpm-sign nftables xdg-utils; do
+            tries=$((tries + 1)); test "$tries" -lt 5; sleep 15
+        done
+        sudo rm -f /etc/yum.repos.d/*.repo /usr/share/dnf5/repos.d/*.repo'
 fi
 echo "PACKAGE_GUEST $family: starting installed package tests"
 "${remote[@]}" "sudo env NETSWITCH_PACKAGE_SMOKE=disposable bash /tmp/smoke $family /tmp/ns-pkgs" || {

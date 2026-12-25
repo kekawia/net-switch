@@ -803,8 +803,8 @@ func TestRefusedStartIsReturnedToControlNotPublishedAsAFailure(t *testing.T) {
 			t.Fatalf("attempt %d: refusal does not carry a growing attempt number: %+v", attempt, refused)
 		}
 		s := f.remote.Snapshot()
-		if s.Status != "error" || s.Error == nil || !strings.Contains(*s.Error, "cannot go backwards") {
-			t.Fatalf("attempt %d: refusal not shown as the engine's error: %+v", attempt, s)
+		if s.Status != "error" || s.Error == nil || *s.Error != "native revision history cannot go backwards or change its hash" {
+			t.Fatalf("attempt %d: refusal not shown in the engine's words: %+v", attempt, s)
 		}
 		if s.FailureID != "" {
 			t.Fatalf("attempt %d: a refusal was published as a countable failure: %+v", attempt, s)
