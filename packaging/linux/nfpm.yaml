@@ -11,16 +11,35 @@ section: net
 priority: optional
 contents:
   - src: root/usr/lib/netswitch/
-    dst: /usr/lib/netswitch/
+    dst: ${PROGRAMS}/
     type: tree
-  - src: root/usr/lib/systemd/system/*
+    expand: true
+  - src: units/*
     dst: /usr/lib/systemd/system/
-  - src: /usr/lib/netswitch/netswitchctl
+  - src: ${PROGRAMS}/netswitchctl
     dst: /usr/bin/netswitchctl
     type: symlink
-  - src: /usr/lib/netswitch/netswitch-desktop
+    expand: true
+  - src: ${PROGRAMS}/netswitch-desktop
     dst: /usr/bin/netswitch
     type: symlink
+    expand: true
+  # Fedora's package had the programs here up to 1.2.4. That version's install
+  # script runs the first link when somebody goes back to it, and the entries
+  # that open Net Switch at sign-in name the second.
+  - dst: /usr/lib/netswitch
+    type: dir
+    packager: rpm
+  - src: ${PROGRAMS}/netswitchctl
+    dst: /usr/lib/netswitch/netswitchctl
+    type: symlink
+    expand: true
+    packager: rpm
+  - src: ${PROGRAMS}/netswitch-desktop
+    dst: /usr/lib/netswitch/netswitch-desktop
+    type: symlink
+    expand: true
+    packager: rpm
   - src: root/usr/share/applications/netswitch.desktop
     dst: /usr/share/applications/netswitch.desktop
   - src: root/usr/share/icons/hicolor/scalable/apps/netswitch.svg

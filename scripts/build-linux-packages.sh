@@ -25,16 +25,19 @@ curl --fail --silent --show-error --location -o "$work/nfpm.tgz" "https://github
 (cd "$work"; echo "$digest  nfpm.tgz" | sha256sum -c -; tar xzf nfpm.tgz nfpm)
 root="$work/root"
 bin="$root/usr/lib/netswitch"
-units="$root/usr/lib/systemd/system"
 licenses="$root/usr/share/licenses/netswitch"
-mkdir -p "$bin" "$units" "$licenses" "$root/usr/bin" "$work/hooks"
+mkdir -p "$bin" "$licenses" "$root/usr/bin" "$work/hooks"
 for name in netswitch netswitchctl netswitch-engine netswitch-desktop; do
     go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/kekawia/net-switch/internal/buildinfo.Version=$version" -o "$bin/$name" "./cmd/$name"
 done
 node scripts/engine-notices.mjs "$bin/netswitch-engine" --check
-for unit in netswitch.service netswitch-engine.service netswitch.socket; do
-    GOARCH="$host" go run ./cmd/netswitchctl package unit "$unit" > "$units/$unit"
-done
+# The units for programs in $1, written to $2.
+write_units() {
+    mkdir -p "$2"
+    for unit in netswitch.service netswitch-engine.service netswitch.socket; do
+        GOARCH="$host" go run ./cmd/netswitchctl package unit "$unit" "$1" > "$2/$unit"
+    done
+}
 ln -s /usr/lib/netswitch/netswitch-desktop "$root/usr/bin/netswitch"
 ln -s /usr/lib/netswitch/netswitchctl "$root/usr/bin/netswitchctl"
 install -Dm644 ui/favicon.svg "$root/usr/share/icons/hicolor/scalable/apps/netswitch.svg"
@@ -49,12 +52,15 @@ while read -r module; do
 done < <(for exe in "$bin/"*; do go version -m "$exe"; done | awk '$1=="dep"{print $2}' | sort -u)
 install -m755 packaging/linux/{deb,rpm}-* "$work/hooks/"
 cp packaging/linux/nfpm.yaml "$work/"
-(cd "$work"
-    ./nfpm package -f nfpm.yaml -p deb -t "$out/netswitch-${version}-${arch}.deb"
-    if [[ "$formats" == all ]]; then
-        ./nfpm package -f nfpm.yaml -p rpm -t "$out/netswitch-${version}-${arch}.rpm"
-    fi
-)
+# A package in format $1 that has the programs in $2.
+package() {
+    write_units "$2" "$work/units"
+    (cd "$work"; PROGRAMS=$2 ./nfpm package -f nfpm.yaml -p "$1" -t "$out/netswitch-${version}-${arch}.$1")
+}
+package deb /usr/lib/netswitch
 if [[ "$formats" == all ]]; then
+    # internal/lifecycle/package_linux.go says why Fedora's differs.
+    package rpm /usr/libexec/netswitch
+    write_units /usr/lib/netswitch "$root/usr/lib/systemd/system"
     tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner -C "$root" -czf "$out/netswitch-${version}-${arch}.tar.gz" usr
 fi

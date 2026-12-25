@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,10 +15,29 @@ import (
 	"github.com/kekawia/net-switch/internal/service"
 )
 
+// packageDir is where the packages have the programs. Every package's service
+// configuration names it, Fedora's too, so a package from before fedoraDir can
+// take over again.
 const packageDir = "/usr/lib/netswitch"
+
+// fedoraDir is where Fedora's package has them. SELinux takes what is under
+// /usr/lib for libraries, and a service that starts from there may not ask the
+// kernel which app a connection belongs to. /usr/libexec is for programs.
+const fedoraDir = "/usr/libexec/netswitch"
+
 const packageSocket = "netswitch.socket"
 const packageControl = "netswitch.service"
 const packageEngine = "netswitch-engine.service"
+
+// programDirectory is where the programs of a configured installation are.
+func programDirectory(configured string) string {
+	if configured == packageDir {
+		if _, err := os.Lstat(fedoraDir); err == nil {
+			return fedoraDir
+		}
+	}
+	return configured
+}
 
 // Reject manual install/uninstall before either can rewrite package config
 // or remove administrator overrides from /etc/systemd/system.
@@ -69,8 +89,8 @@ func stopInstalledControl(ctx context.Context, data string, c *control.Core) err
 }
 
 func packageCommand(args []string) error {
-	if len(args) == 2 && args[0] == "unit" {
-		units, err := service.PackageUnits(service.Config{Directory: packageDir, Data: DefaultData()})
+	if len(args) == 3 && args[0] == "unit" {
+		units, err := service.PackageUnits(service.Config{Directory: args[2], Data: DefaultData()})
 		if err != nil {
 			return err
 		}
@@ -82,7 +102,7 @@ func packageCommand(args []string) error {
 		return err
 	}
 	if len(args) != 2 || (args[1] != "deb" && args[1] != "rpm" && args[1] != "arch") {
-		return errors.New("usage: netswitchctl package unit NAME | configure|upgrade|remove|abort FORMAT")
+		return errors.New("usage: netswitchctl package unit NAME DIRECTORY | configure|upgrade|remove|abort FORMAT")
 	}
 	switch args[0] {
 	case "configure", "abort", "upgrade", "remove":
@@ -242,8 +262,8 @@ func (p packageManager) checkStopPolicy() error {
 }
 
 func packageConfig() error {
-	dir := DefaultData()
-	if err := service.CheckInstallation(packageDir); err != nil {
+	dir, programs := DefaultData(), programDirectory(packageDir)
+	if err := service.CheckInstallation(programs); err != nil {
 		return err
 	}
 	if err := refuseStandInStore(dir); err != nil {
@@ -265,10 +285,22 @@ func packageConfig() error {
 	if err != nil {
 		return err
 	}
-	if c.Directory != packageDir {
+	if c.Directory != programs {
 		return errors.New("existing service configuration belongs to a different installation")
 	}
 	return nil
+}
+
+// forgetFailures lets the new version turn routing on by itself. After five
+// failures Control stops trying until somebody clicks, but those five were the
+// replaced version's. On Fedora, 1.2.4 could do nothing but fail.
+func forgetFailures(journal string) error {
+	var record map[string]json.RawMessage
+	if Read(journal, &record) != nil || record["failures"] == nil {
+		return nil // No failures, or a damaged file, which Control restores itself.
+	}
+	delete(record, "failures")
+	return Save(journal, record)
 }
 
 func (p packageManager) finish(abort bool) error {
@@ -304,6 +336,11 @@ func (p packageManager) finish(abort bool) error {
 	}
 	if err := packageConfig(); err != nil {
 		return err
+	}
+	if s.Operation == "upgrade" && !abort {
+		if err := forgetFailures(filepath.Join(DefaultData(), "control-journal.json")); err != nil {
+			return err
+		}
 	}
 	live := systemdRunning()
 	if live {

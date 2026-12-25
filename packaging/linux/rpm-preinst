@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 if [ "$1" -gt 1 ]; then
+    # 1.2.4 and earlier have the program here, later versions a link to it.
     /usr/lib/netswitch/netswitchctl package upgrade rpm
 else
 # A full custom unit or unmanaged executable must not be replaced by the package.
@@ -13,5 +14,7 @@ for unit in netswitch.socket netswitch.service netswitch-engine.service; do
         }
     fi
 done
-    if [ -e /usr/lib/netswitch/netswitchctl ]; then echo "Existing manual Net Switch installation" >&2; exit 1; fi
+for dir in /usr/lib/netswitch /usr/libexec/netswitch; do
+    if [ -e "$dir/netswitchctl" ]; then echo "Existing manual Net Switch installation" >&2; exit 1; fi
+done
 fi

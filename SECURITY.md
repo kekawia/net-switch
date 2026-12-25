@@ -69,7 +69,9 @@ The same two services are systemd units, `netswitch.service` and
 `netswitch-engine.service`. They run as root with `NoNewPrivileges`,
 `ProtectSystem=strict`, a read-only home, a narrowed set of capabilities, and
 write access only to their data folder (`/var/lib/netswitch`) and
-`/run/netswitch`. The window reaches the service through
+`/run/netswitch`. The packages bring no SELinux rules of their own: on Fedora
+the services run as any program without them does (`unconfined_service_t`), and
+the limits above still hold. The window reaches the service through
 `/run/netswitch/desktop.sock`. Anyone may connect to it, but the service checks
 the caller's user ID: only the enrolled owner (set with
 `sudo netswitchctl enroll`) can control routing, and everyone else gets
