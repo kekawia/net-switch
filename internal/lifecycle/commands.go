@@ -12,11 +12,26 @@ import (
 	"time"
 
 	"github.com/kekawia/net-switch/internal/buildinfo"
+	"github.com/kekawia/net-switch/internal/platform/worker"
 	"github.com/kekawia/net-switch/internal/service"
 )
 
 // serviceFailed starts the line in which a service logs why it gave up.
 const serviceFailed = "service failed: "
+
+// uninstallServices removes both services and what their workers ran from. What
+// can't be removed is only named: it does no harm, and uninstalling goes on.
+func uninstallServices(ctx context.Context) error {
+	if err := service.Uninstall(ctx); err != nil {
+		return err
+	}
+	short, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	if err := worker.RemoveImages(short); err != nil {
+		fmt.Fprintln(os.Stderr, "remove the workers' folders:", err)
+	}
+	return nil
+}
 
 func ServiceCommand(name string, args []string) error {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -316,7 +331,7 @@ func Ctl(args []string) (resultErr error) {
 		if appRoot != "" {
 			_ = StopInstalledDesktopProcesses(appRoot)
 		}
-		if err := service.Uninstall(ctx); err != nil {
+		if err := uninstallServices(ctx); err != nil {
 			return err
 		}
 		if rErr != nil {

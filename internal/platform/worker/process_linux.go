@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -19,6 +20,9 @@ type linuxProcess struct {
 	once        sync.Once
 	err         error
 }
+
+// RemoveImages has nothing to do: here a worker runs from Net Switch's own folder.
+func RemoveImages(context.Context) error { return nil }
 
 func Start(executable string, args []string) (Process, error) {
 	if !filepath.IsAbs(executable) || len(args) < 2 || args[0] != "worker" {
