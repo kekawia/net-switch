@@ -144,7 +144,7 @@ func (r *Runner) Call(c Call) (any, any) {
 			u.Load(arg(a, 0, map[string]any{}))
 			return map[string]int{"ref": c.ID}, nil
 		case "toJSON":
-			return u.Saved, nil
+			return withoutDays(u.Saved), nil
 		case "keepOnly":
 			u.KeepOnly(arg(a, 0, []string{}))
 		case "used":
@@ -255,7 +255,7 @@ func (r *Runner) Call(c Call) (any, any) {
 		for _, step := range steps {
 			ls := items(a, 1)
 			u.Ingest(ls, func(l lines.Line) *usage.Counter { return step.Counters[l.ID] }, func(l lines.Line) *float64 { return step.Rates[l.ID] }, step.Now)
-			b, err := json.Marshal(map[string]any{"saved": u.Saved, "exhausted": u.Exhausted(ls, step.Now), "weights": u.AutoWeights(ls)})
+			b, err := json.Marshal(map[string]any{"saved": withoutDays(u.Saved), "exhausted": u.Exhausted(ls, step.Now), "weights": u.AutoWeights(ls)})
 			if err != nil {
 				panic(err)
 			}
@@ -265,7 +265,7 @@ func (r *Runner) Call(c Call) (any, any) {
 	case "usageLoad":
 		u := usage.New(r.Location)
 		u.Load(arg(a, 0, map[string]any{}))
-		result = u.Saved
+		result = withoutDays(u.Saved)
 	case "outsideSequence":
 		tracker := apps.NewOutsideTracker()
 		steps := arg(a, 0, []struct {
@@ -363,6 +363,11 @@ func (r *Runner) Call(c Call) (any, any) {
 		panic("unknown call: " + c.Name)
 	}
 	return result, nil
+}
+// The original counted each period in one number and kept no days.
+func withoutDays(saved usage.Saved) usage.Saved {
+	saved.Days = nil
+	return saved
 }
 func withoutOutside(rows []apps.Row) []map[string]any {
 	b, _ := json.Marshal(rows)

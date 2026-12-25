@@ -128,7 +128,7 @@ func (n *EventNotifier) Next(now time.Time) *Notice {
 			LineID:  item.LineID,
 			Title:   noticeTitle(item.Kind),
 			Text:    item.Text,
-			Warning: item.Kind == "down" || item.Kind == "exhausted",
+			Warning: item.Kind == "down" || item.Kind == "exhausted" || item.Kind == "stopped",
 		}
 	}
 	return nil
@@ -144,6 +144,8 @@ func noticeTitle(kind string) string {
 		return "Data cap reached"
 	case "cap-reset":
 		return "Data cap reset"
+	case "stopped":
+		return "Net Switch is off"
 	default:
 		return "Net Switch"
 	}

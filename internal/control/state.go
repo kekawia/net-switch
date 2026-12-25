@@ -3,6 +3,8 @@ package control
 import (
 	"encoding/json"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kekawia/net-switch/internal/apps"
 	"github.com/kekawia/net-switch/internal/control/engine"
@@ -125,6 +127,14 @@ func (c *Core) describeLocked(path, identity string) map[string]any {
 		name = v
 	}
 	return map[string]any{"name": name, "hasIcon": js.Truth(info["icon"]), "switchable": switchable, "reconnectable": reconnectable}
+}
+
+// forPeople tells an error written for whoever uses the PC from a program's own.
+// The window shows its first line and keeps the others behind Details.
+func forPeople(problem string) bool {
+	first, _, _ := strings.Cut(problem, "\n")
+	letter, _ := utf8.DecodeRuneInString(first)
+	return unicode.IsUpper(letter) && strings.HasSuffix(first, ".") && !strings.Contains(first, ": ")
 }
 
 // State emits every legacy field, including explicit nulls. It takes one state
@@ -341,7 +351,15 @@ func (c *Core) State() map[string]any {
 	if routing {
 		ipv6 = s.StartedWith != nil && s.StartedWith.IPv6
 	}
-	if c.wanted && s.Status == "error" && (c.op.Mode != "tun" || c.elevated) && (!c.op.ServiceMode || len(c.failureTimes) < 5) {
+	status, wanted, problem := s.Status, c.wanted, s.Error
+	if c.gaveUpLocked() && (status == "error" || status == "off") {
+		// The engine may still be there and answer with a status of its own.
+		status, wanted = "error", false
+		problem = ptr(strings.TrimSpace(gaveUpText + "\n" + c.lastFailure))
+	} else if problem != nil && !forPeople(*problem) {
+		problem = ptr("Routing stopped because something went wrong.\n" + *problem)
+	}
+	if wanted && status == "error" && (c.op.Mode != "tun" || c.elevated) {
 		retryAt = c.retryAt
 	}
 	if c.offer != nil && c.values["skippedUpdate"] != c.offer.Version {
@@ -362,7 +380,7 @@ func (c *Core) State() map[string]any {
 	_, others := c.outrankingLocked()
 	updates := c.op.Mode != "proxy" && c.values["checkForUpdates"] == true
 	routingState := map[string]any{
-		"status": s.Status, "wanted": c.wanted, "error": s.Error,
+		"status": status, "wanted": wanted, "error": problem,
 		"measuring": routing && c.monitorFailures < 3,
 		"proxyPort": s.ProxyPort, "ipv6": ipv6, "retryAt": retryAt,
 	}

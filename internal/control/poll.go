@@ -37,13 +37,14 @@ func (c *Core) Poll(ctx context.Context) error {
 		}
 		return &m.counter
 	}, nil, now)
-	next := c.usage.Exhausted(items, now)
+	before := c.exhausted
+	c.exhausted = c.usage.Exhausted(items, now)
 	for _, l := range items {
-		if next[l.ID] && !c.exhausted[l.ID] {
-			c.noteLocked("exhausted", l.ID, l.Label+" has used its data cap. Its apps use other lines until the cap resets.")
+		if c.exhausted[l.ID] && !before[l.ID] {
+			c.noteLocked("exhausted", l.ID, l.Label+" has used its data cap. "+c.capEffectLocked(l.ID, s.Status == "on"))
 			c.closePending[l.ID] = true
 			c.log("%s reached its data cap", l.Label)
-		} else if !next[l.ID] && c.exhausted[l.ID] {
+		} else if !c.exhausted[l.ID] && before[l.ID] {
 			c.noteLocked("cap-reset", l.ID, l.Label+" can be used again: its data cap has reset.")
 			delete(c.closePending, l.ID)
 			if ln := c.lanes[l.ID]; ln != nil && ln.health.Up != nil && *ln.health.Up {
@@ -52,7 +53,6 @@ func (c *Core) Poll(ctx context.Context) error {
 			c.log("%s's data cap reset", l.Label)
 		}
 	}
-	c.exhausted = next
 	if now-c.outsideAt > 5000 {
 		c.outside.Reset()
 	}
