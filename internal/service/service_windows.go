@@ -256,7 +256,13 @@ func startServiceHandle(ctx context.Context, name string, s serviceStarter, sett
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+	began := time.Now()
 	err := s.Start()
+	if errors.Is(err, windows.ERROR_SERVICE_REQUEST_TIMEOUT) && time.Since(began) < 10*time.Second {
+		// Windows gives a program 30 seconds to answer, and says the same at
+		// once about one that ended or was blocked.
+		return fmt.Errorf("%s ended as soon as it was started", name)
+	}
 	if err != nil && err != windows.ERROR_SERVICE_ALREADY_RUNNING {
 		return err
 	}

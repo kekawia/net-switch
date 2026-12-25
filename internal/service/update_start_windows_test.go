@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -56,6 +57,27 @@ func TestUpdateStartDoesNotHideARealStartupFailure(t *testing.T) {
 	err := startServiceHandle(ctx, Control, s, true)
 	if err == nil || !strings.Contains(err.Error(), "exit 17") || s.starts != 0 {
 		t.Fatalf("failed startup was retried or hidden: %+v, %v", s, err)
+	}
+}
+
+type unansweredStart time.Duration
+
+func (unansweredStart) Query() (svc.Status, error) { return svc.Status{State: svc.Stopped}, nil }
+func (took unansweredStart) Start(...string) error {
+	time.Sleep(time.Duration(took))
+	return windows.ERROR_SERVICE_REQUEST_TIMEOUT
+}
+
+// Windows gives the same error for a program that was blocked or ended at once
+// and for one that a busy PC needs longer than 30 seconds to start. Only the
+// second may still come up, so people wait longer for it before they're told.
+func TestBlockedProgramIsNotStillStarting(t *testing.T) {
+	for took, still := range map[time.Duration]bool{time.Second: false, 30 * time.Second: true} {
+		synctest.Test(t, func(t *testing.T) {
+			if err := startServiceHandle(t.Context(), Control, unansweredStart(took), false); err == nil || StillStarting(err) != still {
+				t.Errorf("after %v: %v", took, err)
+			}
+		})
 	}
 }
 
