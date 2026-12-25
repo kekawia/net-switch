@@ -16,6 +16,7 @@ import (
 
 	"github.com/kekawia/net-switch/internal/engine/platform"
 	"github.com/vishvananda/netlink"
+	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 )
 
@@ -163,12 +164,12 @@ func parseNftTableMsg(data []byte) (name string, active bool) {
 	return name, true
 }
 
-// listActiveNftTables performs a read-only NETLINK_NETFILTER dump of active
-// nftables tables without shelling out to nft.
-func listActiveNftTables() []string {
+// readNftables sends one read-only NETLINK_NETFILTER request, without shelling
+// out to nft, and hands each answer to read until that returns false.
+func readNftables(request, flags uint16, read func(message uint16, data []byte) bool) {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_NETFILTER)
 	if err != nil {
-		return nil
+		return
 	}
 	defer unix.Close(fd)
 
@@ -178,46 +179,31 @@ func listActiveNftTables() []string {
 
 	var req [unix.NLMSG_HDRLEN + 4]byte
 	binary.NativeEndian.PutUint32(req[0:4], uint32(len(req)))
-	binary.NativeEndian.PutUint16(req[4:6], (uint16(unix.NFNL_SUBSYS_NFTABLES)<<8)|uint16(unix.NFT_MSG_GETTABLE))
-	binary.NativeEndian.PutUint16(req[6:8], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)
+	binary.NativeEndian.PutUint16(req[4:6], (uint16(unix.NFNL_SUBSYS_NFTABLES)<<8)|request)
+	binary.NativeEndian.PutUint16(req[6:8], unix.NLM_F_REQUEST|flags)
 	binary.NativeEndian.PutUint32(req[8:12], 1)
 	req[unix.NLMSG_HDRLEN] = unix.NFPROTO_UNSPEC
 	req[unix.NLMSG_HDRLEN+1] = unix.NFNETLINK_V0
 
 	if err := unix.Sendto(fd, req[:], 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
-		return nil
+		return
 	}
 
 	buf := make([]byte, 16384)
-	var names []string
-	seen := make(map[string]bool)
 	for range 32 {
 		n, _, err := unix.Recvfrom(fd, buf, 0)
 		if err != nil || n <= 0 {
-			break
+			return
 		}
 		raw := buf[:n]
-		done := false
 		for len(raw) >= unix.NLMSG_HDRLEN {
 			msgLen := int(binary.NativeEndian.Uint32(raw[0:4]))
 			msgType := binary.NativeEndian.Uint16(raw[4:6])
-			if msgLen < unix.NLMSG_HDRLEN || msgLen > len(raw) {
-				done = true
-				break
+			if msgLen < unix.NLMSG_HDRLEN || msgLen > len(raw) || msgType == unix.NLMSG_DONE || msgType == unix.NLMSG_ERROR {
+				return
 			}
-			switch msgType {
-			case unix.NLMSG_DONE, unix.NLMSG_ERROR:
-				done = true
-			default:
-				if (msgType>>8) == unix.NFNL_SUBSYS_NFTABLES && (msgType&0xff) == unix.NFT_MSG_NEWTABLE {
-					if name, ok := parseNftTableMsg(raw[unix.NLMSG_HDRLEN:msgLen]); ok && !seen[name] {
-						seen[name] = true
-						names = append(names, name)
-					}
-				}
-			}
-			if done {
-				break
+			if (msgType>>8) == unix.NFNL_SUBSYS_NFTABLES && !read(msgType&0xff, raw[unix.NLMSG_HDRLEN:msgLen]) {
+				return
 			}
 			step := (msgLen + 3) &^ 3
 			if step >= len(raw) {
@@ -225,11 +211,51 @@ func listActiveNftTables() []string {
 			}
 			raw = raw[step:]
 		}
-		if done {
-			break
-		}
 	}
+}
+
+func listActiveNftTables() []string {
+	var names []string
+	seen := make(map[string]bool)
+	readNftables(unix.NFT_MSG_GETTABLE, unix.NLM_F_DUMP, func(message uint16, data []byte) bool {
+		if message == unix.NFT_MSG_NEWTABLE {
+			if name, ok := parseNftTableMsg(data); ok && !seen[name] {
+				seen[name] = true
+				names = append(names, name)
+			}
+		}
+		return true
+	})
 	return names
+}
+
+// nftGeneration is the kernel's count of firewall changes, which every nftables
+// change moves on, those of iptables on nftables too; 0 when it can't be read.
+func nftGeneration() (generation uint32) {
+	readNftables(unix.NFT_MSG_GETGEN, 0, func(_ uint16, data []byte) bool {
+		if len(data) < 4 {
+			return false
+		}
+		attrs, _ := nl.ParseRouteAttr(data[4:])
+		for _, a := range attrs {
+			if a.Attr.Type&nlaTypeMask == unix.NFTA_GEN_ID && len(a.Value) == 4 {
+				generation = binary.BigEndian.Uint32(a.Value)
+			}
+		}
+		return false
+	})
+	return generation
+}
+
+// VPNFirewallChanged reports whether the firewall changed since a kill switch
+// made the engine step aside. The kernel can't say which rule blocked us, so
+// any change counts, and Control spaces out the starts that follow from it.
+func (p *Platform) VPNFirewallChanged() bool {
+	p.fwMu.Lock()
+	blocked := p.fwGeneration
+	p.fwMu.Unlock()
+	now := nftGeneration()
+	return blocked != 0 && now != 0 && now != blocked
 }
 
 func inspectForeignVPNKillSwitch(ownTunIndex int) string {
@@ -377,7 +403,10 @@ func (p *Platform) CheckVPNFirewall(ctx context.Context, tunIndex int, tunPort u
 	if !blocked {
 		return nil, nil
 	}
-	blocker := inspectForeignVPNKillSwitch(tunIndex)
+	blocker, generation := inspectForeignVPNKillSwitch(tunIndex), nftGeneration()
+	p.fwMu.Lock()
+	p.fwGeneration = generation
+	p.fwMu.Unlock()
 	return &platform.VPNFirewall{
 		Blocked:    true,
 		SteppedOut: true,
@@ -398,13 +427,13 @@ func (p *Platform) checkLiveVPNFirewall(ctx context.Context) *platform.VPNFirewa
 	if err != nil || !blocked {
 		return nil
 	}
-	blocker := inspectForeignVPNKillSwitch(idx)
+	blocker, generation := inspectForeignVPNKillSwitch(idx), nftGeneration()
 	p.fwMu.Lock()
 	if p.fwStepped {
 		p.fwMu.Unlock()
 		return nil
 	}
-	p.fwStepped = true
+	p.fwStepped, p.fwGeneration = true, generation
 	p.fwMu.Unlock()
 	return &platform.VPNFirewall{
 		Blocked:    true,

@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -17,6 +18,68 @@ import (
 	js "github.com/kekawia/net-switch/internal/jsvalue"
 	"github.com/kekawia/net-switch/internal/lines"
 )
+
+const (
+	// heldRetryMS spaces out starts that a VPN's kill switch refuses. Each one
+	// creates the card, and a firewall can change many times in a row.
+	heldRetryMS = 30000
+	// networkSettleMS: a VPN takes its card, its routes and its firewall down
+	// one after another. A change counts once nothing more has changed for this.
+	networkSettleMS = 5000
+	// vpnTrialMS is how long a VPN that adds itself has to work with Net Switch
+	// before its line stays whatever the VPN does.
+	vpnTrialMS = 30000
+)
+
+// steppedAside reports whether a VPN's kill switch keeps the engine from
+// routing. That is no failure: normal internet works, over the VPN.
+func steppedAside(s engine.Snapshot) bool { return s.VPNFirewall != nil && s.VPNFirewall.SteppedOut }
+
+// waitsForVPNLocked reports whether routing waits for a VPN's kill switch to
+// let it work again. The engine watches that firewall itself and reports
+// routing off once it changed. A VPN can leave a part of it behind that blocks
+// nothing, so a change in the PC's VPNs or internet lines is worth a try too.
+func (c *Core) waitsForVPNLocked(s engine.Snapshot) bool {
+	if !steppedAside(s) {
+		c.heldAt = 0
+		return false
+	}
+	now := c.now()
+	if c.heldAt == 0 {
+		c.heldAt = now
+	}
+	return c.networkAt <= c.heldAt || now-c.networkAt < networkSettleMS
+}
+
+// dropHeldVPNsLocked takes back VPN lines that added themselves just before
+// Net Switch stepped aside: the VPN is seen a moment before its kill switch. No
+// app can go over such a VPN while Net Switch routes, and its line would leave
+// the PC without internet once the person turns the VPN off.
+func (c *Core) dropHeldVPNsLocked(items []lines.Line) ([]lines.Line, bool) {
+	left := slices.DeleteFunc(slices.Clone(items), func(l lines.Line) bool {
+		at, added := c.vpnAddedAt[l.ID]
+		return added && c.now()-at < vpnTrialMS
+	})
+	return left, len(left) != len(items)
+}
+
+// noteNetworkLocked keeps when the PC's connected VPNs or its internet lines
+// last changed.
+func (c *Core) noteNetworkLocked() {
+	var parts []string
+	for _, v := range c.vpnAdapters {
+		if v["connected"] == true {
+			parts = append(parts, fmt.Sprintf("vpn %v %v", v["alias"], v["hasDefaultRoute"]))
+		}
+	}
+	for _, r := range c.routes {
+		parts = append(parts, fmt.Sprintf("line %v", r["interfaceAddress"]))
+	}
+	slices.Sort(parts)
+	if network := strings.Join(parts, "\n"); network != c.network {
+		c.network, c.networkAt = network, c.now()
+	}
+}
 
 func isCaptureAlias(alias string) bool {
 	lower := strings.ToLower(strings.TrimSpace(alias))

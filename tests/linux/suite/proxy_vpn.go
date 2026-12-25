@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/kekawia/net-switch/internal/engine/platform"
+	"github.com/kekawia/net-switch/internal/engine/protocol"
 	"github.com/kekawia/net-switch/tests/linux/app"
 	"github.com/kekawia/net-switch/tests/linux/engine"
 	"github.com/kekawia/net-switch/tests/linux/harness"
@@ -793,8 +794,32 @@ AllowedIPs = 0.0.0.0/0
 	// Zero Net Switch capture rules or TUN interfaces remain, and wg0 continues carrying traffic!
 	e.ExpectSameState("DUT state unchanged while stepped aside for wg-quick kill switch", wgSnap)
 	expectSeenTCP(e, "alpha continues reaching Server4 over wg0 after step-aside", "alpha", peerIP, 3)
-	e.T.Require(e.StopEngine(), "stop idle stepped-aside engine")
+
+	// The engine watches the kill switch by itself: it stays aside while nothing
+	// changes, reports routing off once wg-quick took it down, and starts again.
+	awaitOff := func(what string) {
+		var last protocol.Status
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if st, err := ctrl.Status(e.Ctx()); err == nil {
+				if last = st; st.State == "off" && st.VPNFirewall == nil {
+					return
+				}
+			}
+			e.Sleep(100 * time.Millisecond)
+		}
+		e.T.Check(false, "%s: the engine reports routing off within 10s (status=%+v)", what, last)
+	}
+	e.Sleep(5 * time.Second)
+	st, err = ctrl.Status(e.Ctx())
+	e.T.Check(err == nil && st.State == "error" && st.VPNFirewall != nil,
+		"still stepped aside while the kill switch stays (status=%+v err=%v)", st, err)
 	downWG()
+	awaitOff("wg-quick down")
+	_, err = ctrl.Start(e.Ctx(), 2, e.DefaultConfig())
+	e.T.Check(err == nil, "the same engine starts once the kill switch is gone (%v)", err)
+	e.ExpectTCP("alpha on line a after the VPN went away", "alpha", AsUser, "a", topo.Server4, 3)
+	e.T.Require(e.StopEngine(), "stop the engine that came back")
 
 	// 2. Live step-aside: engine starts cleanly on physical lines, then foreign Mullvad nftables kill switch activates!
 	e.StartEngine(e.DefaultConfig())
@@ -818,6 +843,7 @@ AllowedIPs = 0.0.0.0/0
 		"live Mullvad nftables kill switch triggers step-aside within 3s (fw=%+v)", liveFW)
 
 	_, _ = e.Net.R.In(e.Ctx(), topo.DUT, "nft", "delete", "table", "inet", "mullvad")
+	awaitOff("live kill switch deleted")
 	e.T.Require(e.StopEngine(), "stop engine after live step-aside")
 	e.ExpectSameState("after kill-switch test cleanup", e.Before)
 }

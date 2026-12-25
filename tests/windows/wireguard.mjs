@@ -8,6 +8,7 @@ import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import { networkInterfaces } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { engineFirewall } from './firewall.mjs';
@@ -359,11 +360,7 @@ let peerState = null;
 let activeEngine = null;
 let msiInstalled = false;
 let mainError = null;
-const stateDirs = [
-  path.join(dir, 'state-order-a'),
-  path.join(dir, 'state-killswitch-startup'),
-  path.join(dir, 'state-post-killswitch'),
-];
+const stateDirs = [path.join(dir, 'state-order-a')];
 
 try {
   await step('verify and install official WireGuard 1.1.1 MSI', async () => {
@@ -588,6 +585,8 @@ try {
     // Confirm Net Switch currently owns active capture routes on its NetSwitch adapter.
     const beforeCapture = await netSwitchCaptureRoutes();
     assert(beforeCapture.length >= 20, `Expected active NetSwitch capture routes: ${JSON.stringify(beforeCapture)}`);
+    const cardIsThere = () => 'NetSwitch' in networkInterfaces();
+    assert(cardIsThere(), 'Expected the NetSwitch card while routing is on');
 
     // AllowedIPs = ::/0 without Table=off activates WireGuard's real dynamic WFP
     // kill switch ("WireGuard filters" + "Block all outbound (IPv4)/(IPv6)")
@@ -606,79 +605,70 @@ try {
     const killConfFile = path.join(confDir, 'wgkill.conf');
     await writeFile(killConfFile, killConf, { encoding: 'utf8', mode: 0o600 });
 
-    // Detached 30-second failsafe so even an unexpected test crash restores runner networking.
-    const failsafe = spawn('pwsh.exe', [
-      '-NoProfile', '-NonInteractive', '-Command',
-      `Start-Sleep -Seconds 30; & '${wgExe}' /uninstalltunnelservice wgkill 2>$null`,
-    ], { detached: true, windowsHide: true, stdio: 'ignore' });
-    failsafe.unref();
-
-    let liveStatus, startupError, startupStatus;
-    try {
-      await run(wgExe, ['/installtunnelservice', killConfFile], { timeout: 20_000 });
-
-      // 1. Live step-aside on the already-running engine.
-      liveStatus = await until(async () => {
-        const st = await activeEngine.call('status');
-        return st.vpnFirewall?.blocked && st.vpnFirewall?.steppedOut ? st : null;
-      }, 'live WireGuard WFP kill-switch step-aside', 10_000);
-      assert.equal(liveStatus.vpnFirewall.blocker, 'WireGuard', JSON.stringify(liveStatus));
-
-      await until(async () => (await netSwitchCaptureRoutes()).length === 0,
-        'NetSwitch capture routes released on live step-aside', 8_000);
-      await activeEngine.stop();
-      activeEngine = null;
-
-      // 2. Pre-capture startup step-aside on a fresh engine while wgkill is active.
-      const startupEngine = new EngineSession(path.join(dir, 'state-killswitch-startup'), engineLog);
-      await startupEngine.launch();
+    // Runs work while WireGuard's kill switch blocks us, and then checks that the
+    // engine leaves it alone, notices by itself when it is gone, and starts again.
+    const underKillSwitch = async (work) => {
+      // Detached failsafe so even an unexpected test crash restores runner networking.
+      const failsafe = spawn('pwsh.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        `Start-Sleep -Seconds 45; & '${wgExe}' /uninstalltunnelservice wgkill 2>$null`,
+      ], { detached: true, windowsHide: true, stdio: 'ignore' });
+      failsafe.unref();
+      let status;
       try {
-        await assert.rejects(
-          startupEngine.applyConfig('start', {
-            lines: [mainLine],
-            lanes: { [mainLine.id]: mainLine.id },
-            ipv6: true,
-          }),
-          (err) => {
-            startupError = err.message;
-            return /WireGuard's kill switch blocks Net Switch/i.test(err.message);
-          },
-        );
-        startupStatus = await startupEngine.call('status');
-        assert.equal(startupStatus.vpnFirewall?.blocked, true, JSON.stringify(startupStatus));
-        assert.equal(startupStatus.vpnFirewall?.steppedOut, true, JSON.stringify(startupStatus));
-        assert.equal(startupStatus.vpnFirewall?.blocker, 'WireGuard', JSON.stringify(startupStatus));
-        assert.equal((await netSwitchCaptureRoutes()).length, 0, 'Startup step-aside must never leave capture routes');
+        await work();
+        for (let i = 0; i < 10; i++) {
+          status = await activeEngine.call('status');
+          assert.equal(status.vpnFirewall?.blocked, true, JSON.stringify(status));
+          assert.equal(status.vpnFirewall?.steppedOut, true, JSON.stringify(status));
+          assert.equal(status.vpnFirewall?.blocker, 'WireGuard', JSON.stringify(status));
+          assert(!cardIsThere(), 'A blind try brought the card back');
+          await delay(500);
+        }
+        assert.equal((await netSwitchCaptureRoutes()).length, 0, 'Step-aside must never leave capture routes');
       } finally {
-        await startupEngine.stop();
+        try { failsafe.kill(); } catch {}
+        await uninstallTunnel('wgkill');
       }
-    } finally {
-      try { failsafe.kill(); } catch {}
-      await uninstallTunnel('wgkill');
-    }
-
-    // 3. Once wgkill is uninstalled, Net Switch starts and stops cleanly again.
-    const recoveryEngine = new EngineSession(path.join(dir, 'state-post-killswitch'), engineLog);
-    await recoveryEngine.launch();
-    try {
-      await recoveryEngine.applyConfig('start', {
-        lines: [mainLine],
-        lanes: { [mainLine.id]: mainLine.id },
-        ipv6: true,
-      });
-      const recovered = await recoveryEngine.call('status');
+      const gone = performance.now();
+      await until(async () => {
+        const st = await activeEngine.call('status');
+        return st.status === 'off' && !st.vpnFirewall;
+      }, 'the engine noticed that the kill switch is gone', 10_000);
+      const noticedMs = Math.round(performance.now() - gone);
+      await activeEngine.applyConfig('start', routing);
+      const recovered = await activeEngine.call('status');
       assert.equal(recovered.status, 'on');
       assert.equal(recovered.vpnFirewall ?? null, null);
       assert.equal((await netSwitchCaptureRoutes()).length, beforeCapture.length);
-    } finally {
-      await recoveryEngine.stop();
-    }
-
-    return {
-      liveFirewall: liveStatus.vpnFirewall,
-      startupError,
-      startupFirewall: startupStatus.vpnFirewall,
+      return { firewall: status.vpnFirewall, noticedMs };
     };
+    const routing = { lines: [mainLine], lanes: { [mainLine.id]: mainLine.id }, ipv6: true };
+
+    // 1. The kill switch comes on while Net Switch is routing.
+    const live = await underKillSwitch(async () => {
+      await run(wgExe, ['/installtunnelservice', killConfFile], { timeout: 20_000 });
+      await until(async () => (await activeEngine.call('status')).vpnFirewall?.steppedOut,
+        'live WireGuard WFP kill-switch step-aside', 10_000);
+      await until(async () => (await netSwitchCaptureRoutes()).length === 0,
+        'NetSwitch capture routes released on live step-aside', 8_000);
+    });
+
+    // 2. Net Switch starts while it is on. The tunnel has its address only
+    // after WireGuard blocked everything else. Windows can give its card the
+    // number that Net Switch's had.
+    const { luid } = await pwshJSON(`@{ luid = (Get-NetAdapter -Name NetSwitch).NetLuid } | ConvertTo-Json -Compress`);
+    await activeEngine.stop();
+    activeEngine = new EngineSession(path.join(dir, 'state-order-a'), engineLog);
+    await activeEngine.launch();
+    let sameNumber;
+    const startup = await underKillSwitch(async () => {
+      sameNumber = (await installTunnel(confDir, 'wgkill', killConf)).luid === luid;
+      await assert.rejects(activeEngine.applyConfig('start', routing), /WireGuard's kill switch blocks Net Switch/i);
+    });
+    await activeEngine.stop();
+    activeEngine = null;
+    return { live, startup, sameNumber };
   });
 } catch (err) {
   mainError = err;

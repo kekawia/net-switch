@@ -75,6 +75,7 @@ type Routes struct {
 	fwPort          uint16
 	fwKey           [32]byte
 	fwStepped       bool
+	fwFilter        windows.GUID // the VPN's filter that blocked our card
 	// Used while routing starts, then only by the monitor Capture starts.
 	deliveryOpen  bool   // the engine answers the delivery check, and data goes over whole
 	deliveryDrops uint64 // the TUN's dropped packets at recheckDelivery's last answer

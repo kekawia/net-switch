@@ -19,6 +19,7 @@ import (
 
 	"github.com/kekawia/net-switch/internal/apps"
 	"github.com/kekawia/net-switch/internal/control/engine"
+	platformapi "github.com/kekawia/net-switch/internal/engine/platform"
 	js "github.com/kekawia/net-switch/internal/jsvalue"
 	"github.com/kekawia/net-switch/internal/lines"
 	"github.com/kekawia/net-switch/internal/platform"
@@ -215,6 +216,8 @@ type fakeEngine struct {
 	// FailureID, so only Start's result counts.
 	refuse   error
 	refusals int
+	// firewall, when set, is the VPN's kill switch a refused start names.
+	firewall *platformapi.VPNFirewall
 }
 type recordedReply struct {
 	Route  string
@@ -249,10 +252,10 @@ func (f *fakeEngine) Start(ctx context.Context, p engine.Policy) error {
 	if f.refuse != nil {
 		f.refusals++
 		message := f.refuse.Error()
-		f.s.Status, f.s.Error, f.s.Instance, f.s.FailureID = "error", &message, "test-engine", ""
+		f.s.Status, f.s.Error, f.s.Instance, f.s.FailureID, f.s.VPNFirewall = "error", &message, "test-engine", "", f.firewall
 		return &engine.StartRefused{Instance: "test-engine", Attempt: uint64(f.refusals), Err: f.refuse}
 	}
-	f.s.Status = "on"
+	f.s.Status, f.s.VPNFirewall = "on", nil
 	f.s.Instance = "test-engine"
 	f.s.Policy = p
 	f.s.StartedWith = &p

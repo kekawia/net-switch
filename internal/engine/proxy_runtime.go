@@ -31,18 +31,8 @@ func (e *Engine) SetProxyCredentials(creds map[string]proxy.Credentials) {
 	}
 }
 
-// SetVPNFirewall publishes bounded foreign VPN firewall state for status polling.
-func (e *Engine) SetVPNFirewall(fw *platform.VPNFirewall) {
-	if fw == nil {
-		e.vpnFirewall.Store(nil)
-		return
-	}
-	cp := *fw
-	cp.Blocker = Clip(cp.Blocker, 128)
-	cp.Reason = Clip(cp.Reason, 256)
-	e.vpnFirewall.Store(&cp)
-}
-
+// VPNFirewall is the kill switch the engine stepped aside for, nil once that
+// changed or routing started again.
 func (e *Engine) VPNFirewall() *platform.VPNFirewall {
 	fw := e.vpnFirewall.Load()
 	if fw == nil {
@@ -57,17 +47,60 @@ func (e *Engine) VPNFirewall() *platform.VPNFirewall {
 func (e *Engine) StepAsideForVPNFirewall(ctx context.Context, fw platform.VPNFirewall) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	fw.Blocked = true
-	fw.SteppedOut = true
-	e.SetVPNFirewall(&fw)
-	msg := fw.Reason
-	if msg == "" {
-		msg = "VPN kill switch blocks Net Switch capture"
-	}
-	e.lastError = errors.New(msg)
+	return e.stepAsideLocked(ctx, fw)
+}
+
+func (e *Engine) stepAsideLocked(ctx context.Context, fw platform.VPNFirewall) error {
+	fw.Blocker = Clip(fw.Blocker, 128)
+	fw.Reason = Clip(fw.Reason, 256)
+	e.vpnFirewall.Store(&fw)
+	e.lastError = errors.New(fw.Reason)
 	err := e.stopLocked(context.WithoutCancel(ctx))
-	e.Table.Emit(flowapi.Event{Type: "vpnFirewall", Message: Clip(msg, 256)})
+	e.Table.Emit(flowapi.Event{Type: "vpnFirewall", Message: fw.Reason})
+	if routes, ok := e.deps.Routes.(vpnFirewallWatcher); ok && err == nil {
+		go e.awaitVPNFirewall(&fw, routes, time.NewTicker(vpnFirewallLook))
+	}
 	return err
+}
+
+// vpnFirewallWatcher tells whether the kill switch that blocked the last start
+// or the running capture has changed since. It must be cheap and create nothing.
+type vpnFirewallWatcher interface{ VPNFirewallChanged() bool }
+
+// vpnFirewallLook is how often a stepped-aside engine looks at the kill switch,
+// vpnFirewallLooks how many looks in a row must find it changed: a VPN that
+// switches servers takes its firewall down and puts it up again. The time is a
+// variable only so the pure test can shorten the wait.
+var vpnFirewallLook = time.Second
+
+const vpnFirewallLooks = 3
+
+// awaitVPNFirewall turns the shown error into routing off once the kill switch
+// changed. Control starts routing that is off and still wanted, and that start
+// checks again. Trying instead of looking would create the card every time.
+func (e *Engine) awaitVPNFirewall(fw *platform.VPNFirewall, routes vpnFirewallWatcher, tick *time.Ticker) {
+	defer tick.Stop()
+	for changed := 0; changed < vpnFirewallLooks; {
+		select {
+		case <-e.root.Done():
+			return
+		case <-tick.C:
+		}
+		if e.vpnFirewall.Load() != fw {
+			return // another start already looked for itself
+		}
+		if routes.VPNFirewallChanged() {
+			changed++
+		} else {
+			changed = 0
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.vpnFirewall.CompareAndSwap(fw, nil) {
+		e.lastError = nil
+		e.live.Store(&liveState{status: "off"})
+	}
 }
 
 // WrapProber returns a ConfiguredProber that probes proxy lines through e.proxy

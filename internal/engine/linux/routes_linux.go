@@ -97,6 +97,7 @@ type Platform struct {
 	fwPort         uint16
 	fwKey          [32]byte
 	fwStepped      bool
+	fwGeneration   uint32 // of the firewall when a kill switch blocked our card
 }
 type bindingSnapshot struct {
 	tunIndex   int

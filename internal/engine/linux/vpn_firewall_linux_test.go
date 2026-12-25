@@ -195,7 +195,13 @@ func TestIsolatedNetnsNftablesKillSwitchStepAside(t *testing.T) {
 	if fw == nil || !fw.Blocked || !fw.SteppedOut || fw.Blocker != "Mullvad VPN" {
 		t.Fatalf("CheckVPNFirewall mullvad = %+v, want Blocked+SteppedOut Blocker=Mullvad VPN", fw)
 	}
+	if p.VPNFirewallChanged() {
+		t.Fatal("the kill switch counts as changed while nothing touched the firewall")
+	}
 	_ = exec.CommandContext(ctx, "nft", "delete", "table", "inet", "mullvad").Run()
+	if !p.VPNFirewallChanged() {
+		t.Fatal("the kill switch is gone but doesn't count as changed")
+	}
 
 	// 3. Reset via clean CheckVPNFirewall, then install wg0 + generic filter reject live.
 	if fw, err := p.CheckVPNFirewall(ctx, tunIdx, 54321, key[:]); err != nil || fw != nil {

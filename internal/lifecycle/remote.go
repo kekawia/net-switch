@@ -574,6 +574,11 @@ func (r *Remote) Start(ctx context.Context, p ce.Policy) error {
 				r.snapshot.Status, r.snapshot.Error, r.snapshot.Reason, r.snapshot.FailureID = "error", &message, "", ""
 			}
 			r.mu.Unlock()
+			// The answer is only a sentence. The engine's status says whether a
+			// VPN's kill switch was the reason, which is no failure.
+			if err := r.refresh(ctx); err != nil {
+				r.log("engine status after a refused start: " + err.Error())
+			}
 			return &ce.StartRefused{Instance: instance, Attempt: attempt, Err: err}
 		} else if rpc != nil {
 			r.disconnect(rpc, err)

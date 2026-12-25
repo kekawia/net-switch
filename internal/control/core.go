@@ -223,6 +223,12 @@ type Core struct {
 	// generation written durably. Unequal means unacknowledged accounting is
 	// not yet on disk, whatever the next engine read says.
 	routedGeneration, routedSaved uint64
+	// When a VPN's kill switch was first seen holding routing off, and when the
+	// PC's VPNs or internet lines last changed: see waitsForVPNLocked.
+	heldAt, networkAt int64
+	network           string
+	// vpnAddedAt is when a VPN line added itself: see dropHeldVPNsLocked.
+	vpnAddedAt map[string]int64
 }
 
 // adapterLossesFree is how many clean adapter losses in ten minutes restart
@@ -268,7 +274,7 @@ func New(ctx context.Context, o Options) (*Core, error) {
 	if o.PathRules != nil && o.PathRules.Separator != "" {
 		rules = *o.PathRules
 	}
-	c := &Core{op: o, ctx: ctx, cancel: cancel, values: o.Settings.Values(), lanes: map[string]*lane{}, secrets: o.Secrets, adapters: []map[string]any{}, vpnAdapters: []map[string]any{}, routes: []map[string]any{}, meters: map[string]meter{}, tracker: apps.NewTrackerWithRules(rules), outside: apps.NewOutsideTrackerWithRules(rules), usage: usage.New(o.Location), exhausted: map[string]bool{}, closePending: map[string]bool{}, connections: map[string]int{}, info: map[string]map[string]any{}, events: []map[string]any{}, wanted: true, lastStatus: "off"}
+	c := &Core{op: o, ctx: ctx, cancel: cancel, values: o.Settings.Values(), lanes: map[string]*lane{}, secrets: o.Secrets, adapters: []map[string]any{}, vpnAdapters: []map[string]any{}, routes: []map[string]any{}, meters: map[string]meter{}, tracker: apps.NewTrackerWithRules(rules), outside: apps.NewOutsideTrackerWithRules(rules), usage: usage.New(o.Location), exhausted: map[string]bool{}, closePending: map[string]bool{}, connections: map[string]int{}, info: map[string]map[string]any{}, events: []map[string]any{}, vpnAddedAt: map[string]int64{}, wanted: true, lastStatus: "off"}
 	if c.secrets == nil && o.UserDir != "" {
 		c.secrets = secrets.New(o.UserDir, secrets.Options{
 			Files:      o.IO.Files,
@@ -1003,6 +1009,7 @@ func (c *Core) Start(ctx context.Context) error {
 		starting, giveUp := context.WithCancel(ctx)
 		defer giveUp()
 		c.giveUpStart = giveUp
+		c.heldAt = 0
 		c.mu.Unlock()
 		if err := c.op.Engine.Start(starting, p); err != nil {
 			c.mu.Lock()
@@ -1015,8 +1022,13 @@ func (c *Core) Start(ctx context.Context) error {
 			// again, and a retry that succeeds leaves no failure behind.
 			var refused *engine.StartRefused
 			if c.op.ServiceMode && errors.As(err, &refused) && c.wanted && !c.quitting {
-				c.log("routing start refused by the engine (attempt %d): %v", refused.Attempt, refused.Err)
-				c.recordFailureLocked()
+				if steppedAside(c.op.Engine.Snapshot()) {
+					c.log("routing waits for a VPN: %v", refused.Err)
+					c.retryAt = c.now() + heldRetryMS
+				} else {
+					c.log("routing start refused by the engine (attempt %d): %v", refused.Attempt, refused.Err)
+					c.recordFailureLocked()
+				}
 			}
 			c.statusLocked(c.op.Engine.Snapshot())
 			c.mu.Unlock()
@@ -1465,7 +1477,8 @@ func (c *Core) Supervise(ctx context.Context) error {
 		}
 		return nil
 	}
-	ready := (s.Status == "off" || s.Status == "error") && now >= c.retryAt && !c.gaveUpLocked()
+	waits := c.waitsForVPNLocked(s) // every time: it notes when the wait began
+	ready := (s.Status == "off" || s.Status == "error") && now >= c.retryAt && !waits && !c.gaveUpLocked()
 	c.mu.Unlock()
 	if ready {
 		// A failure or adapter loss observed this tick is durable before the
@@ -1654,6 +1667,7 @@ func (c *Core) ApplyNetwork(ctx context.Context, v map[string]any, gen, sequence
 		c.routesAt = readAt
 		c.routesSequence = sequence
 	}
+	c.noteNetworkLocked()
 	c.mu.Unlock()
 	return c.laneQueue.Do(ctx, func() error { return c.followAdapters() })
 }
@@ -1667,6 +1681,10 @@ func (c *Core) followAdapters() error {
 	peakReset := false
 	notes := []string{}
 	renamed := [][2]string{}
+	held := steppedAside(c.op.Engine.Snapshot())
+	if held {
+		items, changed = c.dropHeldVPNsLocked(items)
+	}
 	if len(items) == 0 {
 		if a := lines.PickFirstAdapter(adapters); a != nil {
 			items = append(items, lines.NewLine(a, nil, c.op.LineID))
@@ -1788,6 +1806,9 @@ func (c *Core) followAdapters() error {
 	removedVPNs := c.removedVPNsLocked()
 	var addedVPNIDs []string
 	for _, vpn := range c.vpnAdapters {
+		if held {
+			break // see dropHeldVPNsLocked
+		}
 		if vpn["connected"] != true || len(items) >= 8 {
 			continue
 		}
@@ -1823,6 +1844,7 @@ func (c *Core) followAdapters() error {
 			Weight:     1,
 		}
 		items = append(items, vpnLine)
+		c.vpnAddedAt[id] = now
 		addedVPNIDs = append(addedVPNIDs, id)
 		changed = true
 		notes = append(notes, fmt.Sprintf("detected VPN %s (%s)", vpnLine.Label, alias))
