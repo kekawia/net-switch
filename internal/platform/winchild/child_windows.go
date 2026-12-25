@@ -40,7 +40,8 @@ type Options struct {
 	Args               []string
 	Env                []string // explicit: the supervisor must choose the child's runtime limits
 	Directory          string
-	RegistrarBreakaway bool // explicit breakaway only; never SILENT_BREAKAWAY
+	RegistrarBreakaway bool   // explicit breakaway only; never SILENT_BREAKAWAY
+	Priority           uint32 // class from the first instruction on; 0 leaves it to Windows
 }
 
 type Identity struct {
@@ -236,7 +237,7 @@ func StartSelf(o Options) (_ *Process, err error) {
 		StdInput: handles[0], StdOutput: handles[1], StdErr: handles[2]}, ProcThreadAttributeList: attrs.List()}
 	var pi windows.ProcessInformation
 	if err := windows.CreateProcess(app, &command[0], nil, nil, true,
-		windows.CREATE_SUSPENDED|windows.DETACHED_PROCESS|windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT,
+		windows.CREATE_SUSPENDED|windows.DETACHED_PROCESS|windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT|o.Priority,
 		&env[0], directory, &si.StartupInfo, &pi); err != nil {
 		return nil, fmt.Errorf("create contained child: %w", err)
 	}
@@ -336,6 +337,22 @@ func (p *Process) Alive() (bool, error) {
 	}
 	state, err := windows.WaitForSingleObject(p.process.Handle("guarded child readiness check"), 0)
 	return err == nil && state == uint32(windows.WAIT_TIMEOUT), err
+}
+
+// ChangePriority moves the child from one priority class to another. One it
+// does not have, such as an administrator's own choice, is kept.
+func (p *Process) ChangePriority(from, to uint32) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closing {
+		return os.ErrClosed
+	}
+	h := p.process.Handle("guarded child priority")
+	class, err := windows.GetPriorityClass(h)
+	if err != nil || class != from {
+		return err
+	}
+	return windows.SetPriorityClass(h, to)
 }
 
 func (p *Process) observe() {

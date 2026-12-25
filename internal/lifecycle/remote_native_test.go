@@ -45,10 +45,17 @@ type nativeRuntime struct {
 	// error and before the refusal is answered; gate then holds the answer.
 	refusing chan struct{}
 	gate     chan struct{}
+	// slow, when set, is what a start does first, and can end it.
+	slow func(context.Context) error
 }
 
-func (r *nativeRuntime) Start(_ context.Context, v policy.Revision) (policy.Applied, error) {
+func (r *nativeRuntime) Start(ctx context.Context, v policy.Revision) (policy.Applied, error) {
 	r.starts.Add(1)
+	if r.slow != nil {
+		if err := r.slow(ctx); err != nil {
+			return policy.Applied{}, err
+		}
+	}
 	if refuse, _ := r.refuseStart.Load().(refusal); refuse.err != nil {
 		r.state.Store("error")
 		r.lastError.Store(refuse.err.Error())

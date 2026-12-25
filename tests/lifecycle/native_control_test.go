@@ -387,6 +387,41 @@ func TestNativeControlCutover(t *testing.T) {
 		e := own()
 		t.Logf("NATIVE_CONTROL_USAGE app=%q base_up=%d base_down=%d up=%d down=%d apps=%d exact=true", key, start.Up, start.Down, e.Up, e.Down, len(routedApps(t, data, proofDeadline)))
 	})
+	// 2026-12-24, on a PC at 100%: Control gave up on a start after 25 s, four
+	// before it was done, undid it and began again.
+	t.Run("a-slow-start-is-not-given-up", func(t *testing.T) {
+		interrupted := func() int {
+			b, err := os.ReadFile(filepath.Join(data, "NetSwitch.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strings.Count(string(b), "engine transport interrupted;")
+		}
+		c.must(t, "routing", map[string]any{"on": false}, nil)
+		waitRouting(t, c, "routing off", 40*time.Second, func(s status) bool { return s.Routing == "off" })
+		const slow = 26 * time.Second
+		if err := lifecycle.Save(filepath.Join(data, "fault-native-start-delay"), slow.Milliseconds()); err != nil {
+			t.Fatal(err)
+		}
+		before, pressed := interrupted(), time.Now()
+		c.must(t, "routing", map[string]any{"on": true}, nil)
+		if answered := time.Since(pressed); answered > 15*time.Second {
+			t.Fatal("whoever turned routing on waited for the whole start", answered)
+		}
+		waitRouting(t, c, "the slow start turns routing on", 50*time.Second, func(s status) bool { return s.Routing == "on" && s.Instance != "" })
+		took := time.Since(pressed)
+		if took < slow {
+			t.Fatal("the start was not slow", took)
+		}
+		if after := interrupted(); after != before {
+			t.Fatal("Control gave up on a start that was working")
+		}
+		if j := readControlJournal(t, data); len(j.Failures) != 0 {
+			t.Fatalf("a slow start counted as a failure: %+v", j)
+		}
+		echoExact(t, ctx, fixture, 1024)
+		t.Logf("NATIVE_CONTROL_SLOW_START delayed=%s on_after=%s", slow, took)
+	})
 	t.Run("child-crash-counts-one-failure-and-restarts", func(t *testing.T) {
 		before := getStatus(t, c)
 		child := nativeChildPID(t, data, before.Instance)

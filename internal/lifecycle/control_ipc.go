@@ -94,7 +94,7 @@ func (a *Access) request(ctx context.Context, peer localipc.Peer, statusOnly boo
 		a.Core.DesktopConnected()
 		return true, nil
 	case "routing":
-		return true, a.Core.Routing(ctx, r.On)
+		return true, a.Core.SwitchRouting(ctx, r.On)
 	case "diagnostics":
 		return map[string]any{"report": problemReport(a.Data, a.Owner, a.reportHeader(), "from the running Net Switch")}, nil
 	case "desktop-poll":

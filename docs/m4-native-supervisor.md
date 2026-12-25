@@ -184,15 +184,43 @@ private peer. Linux uses SO_BINDTOIFINDEX; Windows uses IP_UNICAST_IF.
 The child opens an echo endpoint inside gVisor at the existing TUN's peer
 address, 198.18.0.2. A valid request must come from the TUN address 198.18.0.1
 and carry the 256-bit key delivered over inherited pipes. Each host challenge
-also has a fresh sequence. The response crosses the real TUN read pump, UDP
+also has its own number. The response crosses the real TUN read pump, UDP
 network stack, output queue and TUN write pump. It needs no live internet line.
-The UDP queues are 4 KiB; stale replies cannot satisfy a later challenge.
 The endpoint exists only for a supervised child and is not the §5.11 test proxy.
 
-The host starts checking at readiness, with three seconds per probe and an
-18-second continuous-failure window. Healthy forwarding resets the window.
+The host asks both halves of the check every second, from readiness on: a
+packet through the card, and the private status question. Answers are matched to
+their question by number and may come back in the seconds after the next one was
+asked. Only one status question is open at a time, because the child's private
+queue holds eight messages and ends the channel when it is full.
+
+- An answer within three seconds counts.
+- A later answer counts only if the PC was overloaded while it was on its way
+  (`pcLoad.overloadedUntil`): at least 90% of all processor time in use, or, on
+  Linux, programs waiting for memory for at least half of that time
+  (`/proc/pressure/memory`).
+- A child that owes either half a counting answer for 18 seconds is ended,
+  overloaded or not. Losing single packets costs nothing.
+
+Until 1.2.4 a test had three seconds for both halves together and a late answer
+was thrown away ("stale replies cannot satisfy a later challenge"). On a PC at
+100% that ended a healthy engine on 2026-11-23, 12-09 and 12-24, with every
+connection. #153's guard against it judged how late the watch itself ran, which
+since #163 says nothing about the child: the host has the higher priority. An
+answer from before a restart still proves nothing: a new index, port or start
+timestamp forgets what was asked before it.
+
+The log says what a verdict rests on: which half was missing, how old the newest
+answered question is, how many answers came too late or not at all, and the
+slowest one. The regular `NATIVE_HEALTH` line has the slowest answer since the
+last one, and problem reports keep the lines where it is over three seconds.
+
 Only running, loaded forwarding is judged. Starting has a separate 35-second
 deadline (including the registrar's 15 seconds); stopping has 20 seconds.
+Control waits 5 seconds longer than that for a start, counted from its request,
+so a start is ended by the host that knows why, or it works. Turning routing
+off, quitting and shutting down cancel a start that is still running, and the
+window and the tray get their answer after 5 seconds, while it goes on.
 An idle error has no lifecycle deadline while the lease is live, just like off;
 Control's backoff/latch may keep it idle indefinitely. Lease expiry still ends
 the child. Starting and stopping lifecycle
@@ -208,8 +236,16 @@ stop delay. The host joins child/registrars, then takes the released native lock
 for journal cleanup. A shared six-second teardown budget bounds join/recovery;
 the hosted gate still measures complete cleanup and fresh direct traffic inside
 28 seconds of the fault. Normal requested shutdown retains the 20-second grace.
-Linux adds `WatchdogSec=8s`, `WatchdogSignal=SIGKILL`, and `NotifyAccess=main`.
-Only completed supervision iterations, including failed probe timeouts, feed it.
+Linux adds `WatchdogSec=18s`, `WatchdogSignal=SIGKILL`, and `NotifyAccess=main`.
+Only completed supervision iterations feed it, about one a second, whatever the
+checks came to. It was 8 seconds until 1.2.4. On a hosted machine with full
+processors (load 66), a saturated disk and 10 GB swapped, no two iterations were
+1.5 seconds apart. With the engine's disk held to 30 reads a second as well,
+like a hard drive others wait for, gaps reached 5 seconds, and the watchdog
+ended the host in the middle of its own cleanup. systemd raised the limits of
+its own services to three minutes for such waits
+([NEWS for 227](https://github.com/systemd/systemd/blob/main/NEWS)); 18 seconds
+is what the 28-second promise leaves room for.
 Watchdog/activation settings and host memory settings do not leak to the child.
 
 Systemd 255 disables its watchdog outside START_POST, RUNNING and RELOAD states
@@ -227,6 +263,43 @@ The hosted `TestPrivatePipeACLBeforePIDCheck` discloses the exact name to a
 Medium-integrity, Administrators-deny-only process and uses the host's actual
 minimal access mask. No server Accept runs: ACCESS_DENIED proves the ACL alone,
 before any PID check. Both Windows architectures require its PASS line.
+
+## On a busy PC
+
+Control, the host and the step that cleans up after a dead engine run above
+normal priority from their first instruction. The card's helper does too: turning
+routing on waits for it, and afterwards it only holds two handles. The
+forwarding child runs above normal only while it carries no traffic, so while
+it starts, stops and is ended (`startNativeChild`). With traffic it is at
+normal, because raised it takes processor time from the very apps it serves
+(#163: 0.72 times the speed at 1.3 times the CPU per GB). A priority an
+administrator set is kept.
+
+A ready thread that others keep off the processor is only helped by Windows
+after about four seconds. Every step of a start or of a self-test answer that
+changes threads can wait that long, so answers came 4 to 13 seconds late.
+
+Measured on 2026-12-25 on hosted Windows machines with four processors: four
+`go build -a -p 48` at once, up to 106 compilers, 13 MB/s through the card, for
+four minutes, then two crashes, a frozen child and a change of mind. "Below"
+puts the child one priority class under the compilers. Among equals, no build
+ever ended the engine.
+
+| Child below the compilers | 1.2.4 | Now |
+| --- | --- | --- |
+| Healthy engine ended | in 5 of 6 runs, after 23 to 57 s of load | 5 times in 6 runs of 240 s, each after one half was silent for over 18 s |
+| The same answers judged by 1.2.4's rule | | 26 times |
+| Routing on again after a crash | 12 to 45 s, or not within two minutes | 4.5 to 19 s |
+| Routing off, turned off during a start | 26 and 35 s | 1.4 and 5.2 s |
+| Normal internet after a freeze | 23 s | 19 s |
+
+Tried and not shipped: raising the child, with traffic, from the first answer
+that takes over 100 ms on an overloaded PC until ten seconds without overload.
+Below the compilers no engine was ended, and an app's round trip through the
+card went from 0.6 s and 5.9 s (nine of ten; x64 and ARM64) to 69 ms and 35 ms,
+at worst from 20 s to 1.7 s. Among equals on x64 it went from 93 to 71 ms, and
+the same connections moved 9.9 instead of 4.6 MB/s. It needs the installed
+speed comparison before it can ship: that test fills the processors itself.
 
 ## Outcomes and proofs
 

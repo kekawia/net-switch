@@ -23,7 +23,6 @@ type nativeHostChannel struct {
 	state     chan supervisor.Message
 	failure   chan error
 	complete  atomic.Pointer[supervisor.Message]
-	seq       atomic.Uint64
 	processed chan struct{}
 }
 
@@ -66,28 +65,11 @@ func nativeHostMessages(p *nativeProcess) *nativeHostChannel {
 					fail(errors.New("private state instance mismatch"))
 					return
 				}
-				if m.Seq != h.seq.Load() {
-					continue
-				}
 				select {
 				case h.state <- m:
-				default:
-					// A timed-out poll may have left one older reply buffered.
-					// It cannot consume the next poll's reserved response slot.
-					select {
-					case old := <-h.state:
-						if old.Seq >= m.Seq {
-							fail(errors.New("unsolicited private state"))
-							return
-						}
-					default:
-					}
-					select {
-					case h.state <- m:
-					default:
-						fail(errors.New("private state queue exhausted"))
-						return
-					}
+				default: // the watch asks again only once it took the last answer
+					fail(errors.New("unsolicited private state"))
+					return
 				}
 			case "complete":
 				if instance == "" && m.PID == p.pid {
@@ -106,24 +88,6 @@ func nativeHostMessages(p *nativeProcess) *nativeHostChannel {
 		}
 	}()
 	return h
-}
-func (h *nativeHostChannel) status(ctx context.Context) (supervisor.Message, error) {
-	seq := h.seq.Add(1)
-	if err := h.Send(ctx, supervisor.Message{Kind: "state", Seq: seq}); err != nil {
-		return supervisor.Message{}, err
-	}
-	for {
-		select {
-		case m := <-h.state:
-			if m.Seq == seq {
-				return m, nil
-			}
-		case <-h.Done():
-			return supervisor.Message{}, io.ErrUnexpectedEOF
-		case <-ctx.Done():
-			return supervisor.Message{}, ctx.Err()
-		}
-	}
 }
 
 type nativeLog func(string)
@@ -162,7 +126,8 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 		return fmt.Errorf("reserve supervisor probe socket: %w", err)
 	}
 	defer healthSocket.Close()
-	if err := healthSocket.SetReadBuffer(4096); err != nil {
+	// On a busy PC the answers to 18 seconds of tests can come back at once.
+	if err := healthSocket.SetReadBuffer(32 << 10); err != nil {
 		return err
 	}
 	if err := healthSocket.SetWriteBuffer(4096); err != nil {
@@ -211,7 +176,7 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 	run, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var clients sync.WaitGroup
-	probe := &nativeForwardingHealth{channel: h, key: key, socket: healthSocket}
+	probe := &nativeForwardingHealth{channel: h, key: key, socket: healthSocket, aim: aimHealthSocket(healthSocket), now: nativeAwake, load: readLoad}
 	acceptErr := make(chan error, 1)
 	if result == nil {
 		alive, err := p.alive()
@@ -264,11 +229,17 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 			})
 		}
 	}
+	prioritize := func(traffic bool) {
+		if err := p.prioritize(traffic); err != nil {
+			log("native child priority: " + err.Error())
+		}
+	}
 	if result == nil {
 		watch := time.NewTimer(0) // first check at readiness, not one tick later
 		defer watch.Stop()
-		due := time.Now() // when the watch timer should fire
-		health := healthWatch{limit: 18 * time.Second}
+		returned := make(chan uint64)
+		go probe.receive(run, returned)
+		traffic := false
 		var pause powerPause
 		events := service.Events(ctx)
 		service.SupervisionProgress()
@@ -277,8 +248,7 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 		for {
 			for _, event := range events.Take() {
 				if event.Suspend || event.Resume {
-					health = healthWatch{limit: 18 * time.Second}
-					probe.state = "" // restart lifecycle's awake-time window on resume
+					probe.restart()
 					pause.set(event.Suspend, nativeAwake())
 				}
 				if event.Resume {
@@ -300,37 +270,38 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 				break watching
 			case <-events.Ready():
 				continue
-			case <-watch.C:
-				checkStarted := time.Now()
-				late := checkStarted.Sub(due)
-				if pause.expired(nativeAwake()) {
-					health = healthWatch{limit: 18 * time.Second}
+			case number := <-returned:
+				if probe.cardAnswered(number) && (probe.passes == 1 || probe.passes%10 == 0) {
+					log(fmt.Sprintf("NATIVE_HEALTH instance=%s child_pid=%d passes=%d failures=%d slowest=%.1fms at=%s", instance, p.pid, probe.passes, probe.failures, float64(probe.slowest())/float64(time.Millisecond), time.Now().UTC().Format(time.RFC3339Nano)))
 				}
-				if !pause.on {
-					before, starved := probe.success, health.starved
-					result = health.check(ctx, probe, nativeAwake, late)
-					if probe.success != before && (before == 0 || probe.success%10 == 0) {
-						log(fmt.Sprintf("NATIVE_HEALTH instance=%s child_pid=%d passes=%d failures=%d at=%s", instance, p.pid, probe.success, probe.failures, time.Now().UTC().Format(time.RFC3339Nano)))
-					}
-					if health.starved != starved && (health.starved == 1 || health.starved%30 == 0) {
-						log(fmt.Sprintf("routing engine health check missed while this PC is overloaded (the watch ran %s late); not counting it (%d so far; %s)", late.Round(100*time.Millisecond), health.starved, systemLoad()))
-					}
-				}
-				// Timed-out probes have already consumed the tick interval.
-				next := max(0, time.Second-time.Since(checkStarted))
-				watch.Reset(next)
-				due = time.Now().Add(next)
-				if ctx.Err() != nil {
-					result = nil
-					break watching
-				}
-				service.SupervisionProgress() // completed probe, including timeouts
-				if result != nil {
+			case state := <-h.state:
+				if result = probe.stateAnswered(state); result != nil {
 					log(result.Error())
 					break watching
 				}
+				if probe.loaded != traffic {
+					traffic = probe.loaded
+					prioritize(traffic)
+				}
+			case <-watch.C:
+				if pause.expired(nativeAwake()) {
+					probe.restart()
+				}
+				next := time.Second
+				if !pause.on {
+					if next, result = probe.round(ctx); result != nil {
+						log(result.Error())
+						log(probe.describe())
+						break watching
+					}
+				}
+				watch.Reset(next)
+				service.SupervisionProgress() // a completed round, whatever came of it
 			}
 		}
+	}
+	if !gotExit {
+		prioritize(false) // ending takes its threads processor time as well, even being ended
 	}
 	if !gotExit && result == nil {
 		stop, cancelStop := context.WithTimeout(context.Background(), 20*time.Second)
@@ -401,7 +372,7 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 	if instance != "" {
 		out, err := host.ReadOutcome(c.Data, instance)
 		if err == nil {
-			out.Child = &host.ChildOutcome{PID: p.pid, Code: raw.Code, Forced: raw.Forced, Completed: valid, HostLogsDropped: logs.Dropped.Load(), HostHealthPasses: probe.success, HostHealthFailures: probe.failures}
+			out.Child = &host.ChildOutcome{PID: p.pid, Code: raw.Code, Forced: raw.Forced, Completed: valid, HostLogsDropped: logs.Dropped.Load(), HostHealthPasses: probe.passes, HostHealthFailures: probe.failures}
 			if result != nil {
 				out.Child.Error = result.Error()
 				out.Reason = "failure"

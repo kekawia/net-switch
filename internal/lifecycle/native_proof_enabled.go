@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -34,9 +36,56 @@ type stalledReader struct {
 	ioContext context.Context
 	stalled   atomic.Bool
 	resets    atomic.Uint32
+
+	// late, in milliseconds, makes every packet to the PC wait that long, the
+	// self-test's answers included, as they did on a PC full of busy programs.
+	// From the first late packet on they all queue, so they stay in order.
+	late     *atomic.Int64
+	queue    chan latePacket
+	delivery sync.WaitGroup
+}
+
+type latePacket struct {
+	due  time.Time
+	data []byte
+}
+
+// deliverLate takes over the packets once they are late, or ever were.
+func (r *stalledReader) deliverLate(packets [][]byte) bool {
+	late := time.Duration(r.late.Load()) * time.Millisecond
+	if late == 0 && r.queue == nil {
+		return false
+	}
+	if r.queue == nil {
+		log.Printf("NATIVE_LATE_ANSWERS pid=%d by=%s", os.Getpid(), late)
+		r.queue = make(chan latePacket, 1<<14)
+		r.delivery.Go(func() {
+			for {
+				select {
+				case <-r.ioContext.Done():
+					return
+				case p := <-r.queue:
+					select {
+					case <-r.ioContext.Done():
+						return
+					case <-time.After(time.Until(p.due)):
+						_ = r.TunDevice.WritePacket(r.ioContext, p.data)
+					}
+				}
+			}
+		})
+	}
+	for _, p := range packets {
+		select {
+		case r.queue <- latePacket{time.Now().Add(late), slices.Clone(p)}:
+		case <-r.ioContext.Done():
+		}
+	}
+	return true
 }
 
 func (r *stalledReader) Close() error {
+	r.delivery.Wait() // the engine cancelled its context before closing the card
 	err := r.TunDevice.Close()
 	if runtime.GOOS == "linux" {
 		if _, fault := os.Stat(filepath.Join(r.data, "fault-native-retirement")); fault == nil {
@@ -61,6 +110,7 @@ func (r *stalledReader) BindIOContext(ctx context.Context) {
 	}
 }
 func (r *stalledReader) BeginClose() {
+	r.delivery.Wait()
 	nativeProofDelay(r.data, "stop")
 	if device, ok := r.TunDevice.(platform.TunCloseStarter); ok {
 		device.BeginClose()
@@ -93,6 +143,9 @@ func (r *stalledReader) ReadPacketWithProvenance(ctx context.Context, b []byte) 
 	return n, prov, nil
 }
 func (r *stalledReader) WriteBatch(packets [][]byte) (int, error) {
+	if r.deliverLate(packets) {
+		return len(packets), nil
+	}
 	if device, ok := r.TunDevice.(platform.BatchWriter); ok {
 		n, err := device.WriteBatch(packets)
 		for _, p := range packets[:min(len(packets), max(0, n))] {
@@ -204,14 +257,20 @@ func configureNativeProof(data string, options *host.Options) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	var late atomic.Int64
 	options.Configure = func(server *protocol.Server, table *flows.Table) {
 		server.TestFault = func(ctx context.Context, b json.RawMessage) (any, error) {
 			var request struct {
-				Kind     string          `json:"kind"`
-				Revision policy.Revision `json:"revision"`
+				Kind         string          `json:"kind"`
+				Revision     policy.Revision `json:"revision"`
+				Milliseconds int64           `json:"milliseconds"`
 			}
 			if err := json.Unmarshal(b, &request); err != nil {
 				return nil, err
+			}
+			if request.Kind == "late-answers" {
+				late.Store(request.Milliseconds)
+				return true, nil
 			}
 			if request.Kind == "restart-routing" {
 				return true, server.RestartForTest(ctx, request.Revision)
@@ -269,7 +328,7 @@ func configureNativeProof(data string, options *host.Options) error {
 	})
 	options.WrapTun = func(tun platform.TunDevice) platform.TunDevice {
 		nativeProofDelay(data, "start")
-		return &stalledReader{TunDevice: tun, data: data}
+		return &stalledReader{TunDevice: tun, data: data, late: &late}
 	}
 	return nil
 }

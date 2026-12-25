@@ -181,6 +181,7 @@ type Core struct {
 	powerSuspended                               bool
 	powerGeneration                              uint64
 	engineStarting, startReturned                bool
+	giveUpStart                                  context.CancelFunc // of the newest engine start
 	startPowerGeneration                         uint64
 	monitorFailures, scanFailures, retryAttempts int
 	retryAt, elevationAt, sharesAt               int64
@@ -999,8 +1000,11 @@ func (c *Core) Start(ctx context.Context) error {
 		c.engineStarting = true
 		c.startReturned = false
 		c.startPowerGeneration = c.powerGeneration
+		starting, giveUp := context.WithCancel(ctx)
+		defer giveUp()
+		c.giveUpStart = giveUp
 		c.mu.Unlock()
-		if err := c.op.Engine.Start(ctx, p); err != nil {
+		if err := c.op.Engine.Start(starting, p); err != nil {
 			c.mu.Lock()
 			c.startReturned = true
 			// A start the engine refused while its instance kept running is a
@@ -1020,6 +1024,9 @@ func (c *Core) Start(ctx context.Context) error {
 				c.applyMu.Lock()
 				_ = c.persistJournal()
 				c.applyMu.Unlock()
+			}
+			if starting.Err() != nil && ctx.Err() == nil {
+				return nil // turned off meanwhile, which is no failure
 			}
 			return err
 		}
@@ -1044,6 +1051,43 @@ func (c *Core) Start(ctx context.Context) error {
 		return c.ReplayClosures(ctx)
 	})
 }
+
+// abandonStart ends an engine start that is still running, so whoever turned
+// routing off does not wait behind it. On a PC at its limit it can take longer
+// than half a minute.
+func (c *Core) abandonStart() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.giveUpStart != nil {
+		c.giveUpStart()
+	}
+}
+
+// startAnswer is how long somebody at the switch waits for routing to be on;
+// a variable only so a test can shorten it.
+var startAnswer = 5 * time.Second
+
+// SwitchRouting is Routing for the window and the tray. Their switch waits for
+// the answer, and they give up on it after 35 to 40 seconds, while a start can
+// take a busy PC as long. So after startAnswer they get the state as it is:
+// routing is starting, and can be turned off again.
+func (c *Core) SwitchRouting(ctx context.Context, on bool) error {
+	if !on {
+		return c.Routing(ctx, false)
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer c.op.Crash.Recover("turning routing on")
+		done <- c.Routing(ctx, true)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(startAnswer):
+		return nil
+	}
+}
+
 func (c *Core) Routing(ctx context.Context, on bool) error {
 	if on && c.updateApplying() {
 		return bad("Wait for the update to finish, then turn routing on.")
@@ -1069,6 +1113,7 @@ func (c *Core) Routing(ctx context.Context, on bool) error {
 	if on {
 		return c.Start(ctx)
 	}
+	c.abandonStart()
 	return c.startQueue.Do(ctx, func() error {
 		c.mu.Lock()
 		if c.op.Engine.Snapshot().Status == "on" {
@@ -1488,6 +1533,7 @@ func (c *Core) shutdown(ctx context.Context, reason shutdownReason) error {
 			return err
 		}
 	}
+	c.abandonStart()
 	err := c.startQueue.Do(ctx, func() error {
 		c.mu.Lock()
 		if s := c.op.Engine.Snapshot(); s.Status == "on" || s.PID != 0 {

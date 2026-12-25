@@ -378,8 +378,10 @@ func startRegistrar(path string, r *rings) (_ *registrar, err error) {
 	started := winclock.Now()
 	var pi windows.ProcessInformation
 	// Created suspended and already in the kill-on-close job: DETACHED_PROCESS
-	// because the registrar needs no console; its I/O is the two pipes.
-	flags := uint32(windows.CREATE_SUSPENDED | windows.DETACHED_PROCESS | windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT)
+	// because the registrar needs no console; its I/O is the two pipes. Above
+	// normal because turning routing on waits for it, and on a busy PC that
+	// took 10.9 s (2026-12-24). It does nothing once it has registered.
+	flags := uint32(windows.CREATE_SUSPENDED | windows.DETACHED_PROCESS | windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT | windows.ABOVE_NORMAL_PRIORITY_CLASS)
 	if supervisedRegistrar.Load() != nil {
 		flags |= windows.CREATE_BREAKAWAY_FROM_JOB
 	}

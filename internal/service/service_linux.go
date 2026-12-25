@@ -210,7 +210,11 @@ func unitFiles(c Config) map[string]string {
 		"netswitch-engine.service": "[Unit]\nDescription=Net Switch Engine\nStartLimitIntervalSec=0\n[Service]\nType=notify\nExecStart=" + run("netswitch-engine") + " service --data " + quoted(c.Data) + "\nExecStopPost=" + run("netswitchctl") + " cleanup --engine --data " + quoted(c.Data) + "\nRestart=no\nKillMode=mixed\nTimeoutStopSec=30s\nCapabilityBoundingSet=" + engineCapabilities + "\nDeviceAllow=/dev/net/tun rw\n" + common,
 	}
 	if c.Native {
-		units["netswitch-engine.service"] += "LimitMEMLOCK=infinity\nWatchdogSec=8s\nWatchdogSignal=SIGKILL\nNotifyAccess=main\n"
+		// WatchdogSec: as long as the host itself gives the forwarding process.
+		// A PC out of memory, with a slow disk, kept a healthy host from its
+		// rounds for 5 s, and an engine that hangs still leaves working
+		// internet within 28 s.
+		units["netswitch-engine.service"] += "LimitMEMLOCK=infinity\nWatchdogSec=18s\nWatchdogSignal=SIGKILL\nNotifyAccess=main\n"
 		units["netswitch-engine.service"] += nativeStateMetadata(c.Data)
 		// The journal-owned TUN is created after this mount namespace, with a
 		// fresh name per instance. A missing per-device ReadWritePaths entry

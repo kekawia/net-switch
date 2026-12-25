@@ -80,7 +80,7 @@
     },
     {
       "path": "internal/lifecycle/remote_native_test.go",
-      "sha256": "2946ad038e5b3aa877809b00ad91da52d8240d54fdfd60576586cdc41598b99a",
+      "sha256": "1a6f9032d3d7bd1f26d3ddd7ae28a2b1e6898188953321d02b507759e0dbe0de",
       "matches": 1,
       "category": "stand-in-refusal",
       "reason": "Stand-in refusal literal and negative test rejecting legacy sing-box config"

@@ -341,10 +341,9 @@ func (r *Remote) Attach(ctx context.Context, start bool) error {
 		}
 	}()
 	var hello struct {
-		Version      string          `json:"version"`
-		Instance     string          `json:"engineInstanceId"`
-		Status       protocol.Status `json:"status"`
-		Capabilities []string        `json:"capabilities"`
+		Version      string   `json:"version"`
+		Instance     string   `json:"engineInstanceId"`
+		Capabilities []string `json:"capabilities"`
 	}
 	if err = rpc.Call(ctx, map[string]any{"method": "hello"}, &hello); err != nil {
 		return err
@@ -356,7 +355,8 @@ func (r *Remote) Attach(ctx context.Context, start bool) error {
 		return err
 	}
 	var attach struct {
-		Epoch uint64 `json:"epoch"`
+		Epoch  uint64          `json:"epoch"`
+		Status protocol.Status `json:"status"`
 	}
 	if err = rpc.Call(ctx, map[string]any{"method": "attach", "engineInstanceId": hello.Instance, "epoch": 0}, &attach); err != nil {
 		return err
@@ -372,7 +372,7 @@ func (r *Remote) Attach(ctx context.Context, start bool) error {
 	r.rpc = rpc
 	r.instance = hello.Instance
 	r.epoch = attach.Epoch
-	r.snapshot = r.nativeSnapshotLocked(hello.Status)
+	r.snapshot = r.nativeSnapshotLocked(attach.Status)
 	r.snapshot.Instance = hello.Instance
 	// An error status of a running instance (a start it refused) is shown,
 	// not counted: it carries no FailureID. Only instance-ending outcomes do.
@@ -470,7 +470,11 @@ func (r *Remote) fencedRequest(ctx context.Context, fence, method string, payloa
 // caller's capture and the send can neither redirect the request nor let its
 // answer be taken for another session's.
 func (r *Remote) sendOn(ctx context.Context, rpc *RPC, instance string, epoch uint64, method string, payload any, opID, cursor string, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	limit := 25 * time.Second
+	if method == "start" {
+		limit = startPatience
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	if rpc == nil {
 		return errors.New("engine service is not attached")
@@ -492,9 +496,19 @@ func (r *Remote) sendOn(ctx context.Context, rpc *RPC, instance string, epoch ui
 func (r *Remote) refresh(ctx context.Context) error {
 	return r.nativeRefresh(ctx)
 }
+
+// startPatience is how long the engine may take to turn routing on, counted
+// from when it is asked. Its own host ends a start after nativeStartBound and
+// says why, so Control only waits a little longer than that. On 2026-12-24 it
+// gave up after 25 s in all, four seconds before the card was ready, and the
+// start that would have worked was undone and done again.
+const startPatience = nativeStartBound + 5*time.Second
+
+// Start brings up the engine's service if needed and turns routing on. When
+// ctx ends, because the owner turned routing off meanwhile, the engine undoes
+// the start; the service still comes up first, as only an attached engine can
+// be stopped cleanly.
 func (r *Remote) Start(ctx context.Context, p ce.Policy) error {
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
 	r.mu.Lock()
 	r.stopping = false
 	r.stopAcknowledged = ""
@@ -510,7 +524,9 @@ func (r *Remote) Start(ctx context.Context, p ce.Policy) error {
 		r.snapshot.Error = nil
 	}
 	r.mu.Unlock()
-	if err := r.Attach(ctx, true); err != nil {
+	attach, cancel := context.WithTimeout(r.ctx, 25*time.Second)
+	defer cancel()
+	if err := r.Attach(attach, true); err != nil {
 		status, queryErr := r.queryService(service.Engine)
 		if queryErr == nil && status.Stopped {
 			r.failInstance(err)
@@ -519,6 +535,9 @@ func (r *Remote) Start(ctx context.Context, p ce.Policy) error {
 			// out. Keep following it; do not leave a permanent "starting".
 			r.disconnect(nil, err)
 		}
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	// The session, instance and attempt this request belongs to are fixed

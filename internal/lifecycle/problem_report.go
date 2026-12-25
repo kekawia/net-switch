@@ -62,11 +62,12 @@ func reportSources(data string, scale int) []diagnostics.Source {
 	}
 }
 
-var heartbeatKey = regexp.MustCompile(`NATIVE_HEALTH instance=([^ ]+) .* failures=(\d+) `)
+var heartbeatKey = regexp.MustCompile(`NATIVE_HEALTH instance=([^ ]+) .* failures=(\d+) (?:slowest=([\d.]+)ms )?`)
 
 // unchangedHeartbeat leaves out the engine host's periodic NATIVE_HEALTH lines
-// that carry no new failure: failures=0 always, and repeated heartbeats with
-// the same cumulative failure count for the same engine instance.
+// that carry no news: failures=0 always, and repeated heartbeats with the same
+// cumulative failure count for the same engine instance. One with an answer
+// later than answerInTime stays: the PC was overloaded, though nothing failed.
 func unchangedHeartbeat() func(string) bool {
 	last := map[string]string{}
 	return func(line string) bool {
@@ -75,6 +76,10 @@ func unchangedHeartbeat() func(string) bool {
 			return false
 		}
 		instance, failures := m[1], m[2]
+		if slowest, _ := strconv.ParseFloat(m[3], 64); slowest > float64(answerInTime.Milliseconds()) {
+			last[instance] = failures
+			return false
+		}
 		if failures == "0" {
 			last[instance] = failures
 			return true

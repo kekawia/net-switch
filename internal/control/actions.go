@@ -41,7 +41,7 @@ func (c *Core) Action(ctx context.Context, method, path string, b map[string]any
 	var err error
 	switch path {
 	case "/api/routing":
-		err = c.Routing(ctx, js.Truth(b["on"]))
+		err = c.SwitchRouting(ctx, js.Truth(b["on"]))
 	case "/api/app-line":
 		err = c.laneQueue.Do(ctx, func() error { return c.setAppLine(ctx, b) })
 	case "/api/app-places":

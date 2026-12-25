@@ -138,17 +138,20 @@ func TestProblemReportSkipsUnchangedFailureHeartbeats(t *testing.T) {
 		"2026-12-19T12:00:50Z NATIVE_HEALTH instance=aaa child_pid=1 passes=60 failures=2 at=2026-12-19T12:00:50Z",
 		"2026-12-19T12:01:00Z NATIVE_HEALTH instance=bbb child_pid=2 passes=10 failures=1 at=2026-12-19T12:01:00Z",
 		"2026-12-19T12:01:05Z important engine event",
+		"2026-12-19T12:01:10Z NATIVE_HEALTH instance=ccc child_pid=3 passes=10 failures=0 slowest=2.4ms at=2026-12-19T12:01:10Z",
+		"2026-12-19T12:01:20Z NATIVE_HEALTH instance=ccc child_pid=3 passes=20 failures=0 slowest=7031.2ms at=2026-12-19T12:01:20Z",
+		"2026-12-19T12:01:30Z NATIVE_HEALTH instance=ccc child_pid=3 passes=30 failures=0 slowest=310.0ms at=2026-12-19T12:01:30Z",
 	}
 	if err := os.WriteFile(filepath.Join(data, "NetSwitchEngine.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	report := problemReport(data, Owner{}, nil, "a test")
-	for _, want := range []string{"passes=20 failures=1", "passes=50 failures=2", "passes=10 failures=1", "important engine event", "4 routine lines left out"} {
+	for _, want := range []string{"passes=20 failures=1", "passes=50 failures=2", "passes=10 failures=1", "important engine event", "passes=20 failures=0 slowest=7031.2ms", "6 routine lines left out"} {
 		if !strings.Contains(report, want) {
 			t.Fatalf("report lacks %q:\n%s", want, report)
 		}
 	}
-	for _, skip := range []string{"passes=10 failures=0", "passes=30 failures=1", "passes=40 failures=1", "passes=60 failures=2"} {
+	for _, skip := range []string{"passes=10 failures=0", "passes=30 failures=1", "passes=40 failures=1", "passes=60 failures=2", "slowest=2.4ms", "slowest=310.0ms"} {
 		if strings.Contains(report, skip) {
 			t.Fatalf("report kept unchanged heartbeat %q:\n%s", skip, report)
 		}
