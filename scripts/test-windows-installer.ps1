@@ -277,6 +277,13 @@ function Answer-Message([string] $Title, [string] $Says, [string] $Answer, [stri
   Write-Host "  answered $Answer to: $words"
 }
 
+# Control's workers run from folders of their own. The next Control clears up
+# after the last one, but after an uninstall there is none.
+function Assert-NoWorkerFolders {
+  $left = @(Get-ChildItem -Path (Join-Path $env:ProgramData 'NetSwitchWorker-*') -Force -ErrorAction SilentlyContinue)
+  if ($left.Count) { throw "The uninstaller left $($left.FullName -join ', ')" }
+}
+
 # Uninstalls by hand, as from Windows' Settings, and deletes the settings too.
 function Invoke-UninstallerByHand([string] $LogName) {
   $logPath = Join-Path $diagDir $LogName
@@ -286,6 +293,7 @@ function Invoke-UninstallerByHand([string] $LogName) {
   Answer-Message 'Net Switch Uninstall' 'Also delete your lines, app choices and usage?' 'Yes' -Preselected 'No'
   Answer-Message 'Net Switch Uninstall' 'Net Switch was successfully removed from your computer.' 'OK' -Seconds 90
   Wait-Until "$appDir goes" 25 { -not (Test-Path -LiteralPath $appDir) } | Out-Null
+  Assert-NoWorkerFolders
   return $logPath
 }
 
@@ -310,6 +318,7 @@ function Invoke-SilentUninstaller([string] $LogName) {
     })
     throw "The uninstaller left $appDir behind, holding: $(if ($left.Count) { $left -join '; ' } else { 'nothing' })"
   }
+  Assert-NoWorkerFolders
   return $logPath
 }
 
