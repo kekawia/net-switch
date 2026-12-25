@@ -6,9 +6,9 @@ on:
   # nightly and every release build it whatever changed.
   push:
     branches: [main]
-    paths: ['packaging/linux/**','scripts/build-linux-packages.sh','scripts/linux-aur.sh','scripts/sign-linux-repo.sh','scripts/package-*.sh','.github/workflows/linux-packages.yml']
+    paths: ['packaging/linux/**','scripts/build-linux-packages.sh','scripts/linux-aur.sh','scripts/sign-linux-repo.sh','scripts/package-*.sh','internal/lifecycle/package_linux.go','internal/service/package_units_linux.go','tests/lifecycle/package_upgrade_linux_test.go','.github/workflows/linux-packages.yml']
   pull_request:
-    paths: ['packaging/linux/**','scripts/build-linux-packages.sh','scripts/linux-aur.sh','scripts/sign-linux-repo.sh','scripts/package-*.sh','.github/workflows/linux-packages.yml']
+    paths: ['packaging/linux/**','scripts/build-linux-packages.sh','scripts/linux-aur.sh','scripts/sign-linux-repo.sh','scripts/package-*.sh','internal/lifecycle/package_linux.go','internal/service/package_units_linux.go','tests/lifecycle/package_upgrade_linux_test.go','.github/workflows/linux-packages.yml']
   workflow_dispatch:
   # release.yml passes a version and the signing key. nightly.yml passes
   # neither and gets the test packages, signed with a throwaway key.
@@ -44,7 +44,8 @@ jobs:
         run: |
           set -euo pipefail
           go test -count=1 -v ./internal/service ./internal/control
-          for version in ${RELEASE_VERSION:-1.0.1 1.0.2}; do
+          # The test versions are above every published one, which they replace.
+          for version in ${RELEASE_VERSION:-99.0.1 99.0.2}; do
             for arch in amd64 arm64; do
               bash scripts/build-linux-packages.sh "$version" dist/linux "$arch"
             done
