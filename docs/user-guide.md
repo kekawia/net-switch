@@ -78,7 +78,10 @@ because closing them would interrupt Windows itself.
 ## Lines
 
 A line is one internet connection, bound to one network adapter: a cable,
-built-in Wi-Fi, a USB Wi-Fi adapter, or a phone with USB tethering.
+built-in Wi-Fi, a USB Wi-Fi adapter, a phone with USB tethering, a SIM card in
+the PC, or a connection Windows dials with a user name and password (PPPoE). A
+VPN or a proxy can be a line too (see [VPN and proxy
+lines](#vpn-and-proxy-lines)).
 
 - **The main line** is the first one. Apps you haven't given a line use it. On
   the first run it is the connection Windows uses for the internet, cable or
@@ -306,7 +309,8 @@ Three settings on a line help with a phone's data plan:
 
 - **Metered** marks the line as costing data. Net Switch counts what the
   adapter sends and receives, and the line's card shows it. On its own it
-  changes nothing about routing. A phone line starts out metered.
+  changes nothing about routing. A phone line, and one with a SIM card, starts
+  out metered.
 - **Only apps I choose** keeps the line for the apps you put on it. It never
   takes over for another line and never takes part in combining. If it drops,
   its own apps use your other lines. It isn't offered for the main line, which
@@ -322,6 +326,59 @@ Three settings on a line help with a phone's data plan:
   Net Switch's traffic. You can change the cap, or switch it off and on again,
   without losing the count: Net Switch keeps how much each line used per day for
   the last month.
+
+## VPN and proxy lines
+
+A VPN or a proxy can be a line like any other. You can send one app over it
+while the rest stays on your normal internet, or the other way around.
+
+### When a VPN is on
+
+- **A VPN that takes all your internet** becomes a line by itself when it
+  connects. Apps without a line of their own follow it, as they would without
+  Net Switch, and an app you put on another line skips the VPN. Combining
+  pauses while the VPN carries your apps. In WireGuard, a long list of allowed
+  IPs that leaves out your home network or the VPN's server counts as all your
+  internet too.
+- **A VPN that only leads to certain places**, such as your office, Tailscale
+  or ZeroTier, isn't added by itself. What belongs to it still goes there, past
+  Net Switch. You can add it yourself under **Add a line**.
+
+**To use a VPN for chosen apps only**, click its line and turn on **Only apps I
+choose**. Everything else goes back to your normal lines. Then pick the VPN's
+line in the row of each app that should use it.
+
+### When a VPN goes off
+
+The apps that use it have no internet until it is back, so nothing goes out
+next to the VPN without you knowing. A notification and the window say so, and
+**Use Cable** in the window, with your line's name, moves them to that line. It
+turns off **Block apps if it drops** in the VPN line's settings, so from then on
+those apps use another line whenever this VPN is off. Turn it back on there to
+have them blocked again. A VPN line that no app uses blocks nothing and stays
+quiet.
+
+### If your VPN has a kill switch
+
+A kill switch blocks every program on the PC that doesn't go through the VPN,
+and Net Switch is one of them. So Net Switch steps aside while it's on: your PC
+uses the VPN as if Net Switch were off, and the VPN doesn't become a line. Net
+Switch starts again by itself once the VPN is off, usually within half a minute.
+
+To use both at once, turn off the VPN's kill switch. In WireGuard, edit the
+tunnel and untick **Block untunneled traffic (kill-switch)**.
+
+### Proxies
+
+**Add a line → Add proxy…** takes a SOCKS5, HTTP or HTTPS proxy: its address and
+port, and a user name and password if it needs them. **Test** tries it before
+you add it, and **Send through** picks the line it's reached over. Put the apps
+on it that should use it; the others stay where they are. When the proxy stops
+working, its apps are blocked in the same way as with a VPN.
+
+HTTP and HTTPS proxies can't carry everything. Games and calls often use UDP,
+which Net Switch then refuses rather than send it around the proxy. The names of
+websites are still looked up over your normal connection.
 
 ## The tray icon
 
@@ -345,11 +402,11 @@ down stays faint, and all the cells turn gray while routing is off.
 - **Right-click it** for **Open Net Switch**, **Show line notifications** and
   **Quit Net Switch**.
 
-When a line goes down, comes back, uses up its data cap or can be used again, or
-when Net Switch gives up on routing after five failures, Windows shows a
-notification. Clicking it opens Net Switch. A line that keeps dropping and coming
-back notifies at most every 30 seconds, with its latest news. To stop them,
-untick **Show line notifications**.
+When a line goes down, comes back, uses up its data cap or can be used again,
+when a VPN or proxy that is off blocks your apps, or when Net Switch gives up on
+routing after five failures, Windows shows a notification. Clicking it opens Net
+Switch. A line that keeps dropping and coming back notifies at most every 30
+seconds, with its latest news. To stop them, untick **Show line notifications**.
 
 If the icon first appears under the ^ arrow, drag it onto the taskbar once.
 
@@ -518,7 +575,8 @@ window's **Settings**.
 
 ## Limitations
 
-- IPv6 is routed only while every line has an IPv6 address on the internet.
+- IPv6 is routed only while every line has an IPv6 address on the internet,
+  apart from VPN and proxy lines no app uses.
   Otherwise Net Switch turns IPv6 connections away and apps use IPv4
   instead. To always keep apps on IPv4, set
   `"ipv6": "off"` in `settings.json` while Net Switch is closed.
