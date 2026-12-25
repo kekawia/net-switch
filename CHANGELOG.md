@@ -6,13 +6,28 @@ change behavior.
 
 ## [Unreleased]
 
+- **Net Switch starts in every time zone.** Windows got new time zones for
+  British Columbia, Alberta and Manitoba this autumn. On a PC set to one of
+  them, Net Switch didn't start at all.
+- **Net Switch tells you when it can't start.** When its background service
+  couldn't start, clicking Net Switch did nothing. Now a message says why, and
+  how to repair it.
+- **Uninstalling asks before it deletes your settings.** It used to delete your
+  lines, app choices and usage. Now it keeps them unless you say otherwise, so
+  you can install Net Switch again and go on where you left off. Choose to
+  delete them and nothing stays in `C:\ProgramData`.
+- **Net Switch keeps running until you've said yes to uninstalling.** It was
+  already stopped when the uninstaller asked "Are you sure?", and after **No** it
+  only worked again once you had run the installer.
 - **Removing Net Switch quietly no longer waits for a click.** winget and some
   tools that manage PCs uninstall programs with a quiet command that Windows
-  keeps. The uninstaller still asked there whether to undo the Windows settings
-  Net Switch changed, and waited for an answer. It now undoes them without
-  asking.
-- **Uninstalling removes one more folder.** `Net Switch Engine Ownership` stayed
-  behind in `C:\ProgramData`. It held nothing about you.
+  keeps. The uninstaller still asked a question there and waited for the answer.
+- **An installation that fails cleans up after itself.** If Net Switch couldn't
+  start on a PC that never had it, its services and files stayed behind, and it
+  wasn't in the list of installed apps to remove it.
+- **The installer leaves other files alone.** If you installed Net Switch in a
+  folder with other files, only administrators could change those from then on.
+  It now offers you another folder.
 - **There's a [privacy page](PRIVACY.md).** It says what Net Switch keeps on your
   PC, what it sends, and how to delete everything.
 

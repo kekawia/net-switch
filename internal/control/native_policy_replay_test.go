@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"testing"
 	"time"
+	_ "time/tzdata" // the scenarios' zones, wherever the tests run
 
 	"github.com/kekawia/net-switch/internal/control/engine"
 	"github.com/kekawia/net-switch/internal/engine/platform"

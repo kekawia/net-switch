@@ -255,11 +255,10 @@ func New(ctx context.Context, o Options) (*Core, error) {
 		o.Mode = "tun"
 	}
 	if o.Location == nil {
-		var err error
-		o.Location, err = usage.LocalLocation()
-		if err != nil {
-			return nil, err
-		}
+		// The PC's own rules, whatever its time zone is called. Until 1.2.4 a
+		// table of Windows' zone names decided this, and Net Switch didn't
+		// start at all in the zones Windows added for Canada in October 2026.
+		o.Location = time.Local
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	rules := apppath.Windows

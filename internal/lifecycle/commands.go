@@ -15,6 +15,9 @@ import (
 	"github.com/kekawia/net-switch/internal/service"
 )
 
+// serviceFailed starts the line in which a service logs why it gave up.
+const serviceFailed = "service failed: "
+
 func ServiceCommand(name string, args []string) error {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	data := flags.String("data", DefaultData(), "protected machine store")
@@ -46,7 +49,7 @@ func ServiceCommand(name string, args []string) error {
 		}
 		err = run(ctx, ready, c, log)
 		if err != nil {
-			log("service failed: " + err.Error())
+			log(serviceFailed + err.Error())
 			service.ReportError(name, err)
 		}
 		return err

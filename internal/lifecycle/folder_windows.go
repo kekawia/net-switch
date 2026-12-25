@@ -7,13 +7,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 
+	"github.com/kekawia/net-switch/internal/service"
 	"github.com/kekawia/net-switch/internal/wintrust"
 	"golang.org/x/sys/windows"
 )
 
-// folderHelp shows how to close a drive that was opened up.
-const folderHelp = "https://github.com/kekawia/net-switch/blob/main/docs/user-guide.md#when-the-c-drive-was-opened-up"
+const (
+	// folderHelp shows how to close a drive that was opened up.
+	folderHelp   = "https://github.com/kekawia/net-switch/blob/main/docs/user-guide.md#when-the-c-drive-was-opened-up"
+	downloadPage = "https://github.com/kekawia/net-switch/releases/latest"
+)
 
 // folderProblem is why Net Switch can't run safely from a folder, in words for
 // the person installing.
@@ -28,20 +33,38 @@ func (p *folderProblem) Error() string {
 	case p.instead == "":
 		return p.words + " How to fix it: " + folderHelp
 	case p.inUse:
-		return p.words + " Uninstall the version that's there first, then install this one in " + p.instead + ". Your settings won't carry over."
+		return p.words + " Uninstall the version that's there first, then install this one in " + p.instead + ". Settings from versions up to 1.2.4 won't carry over."
 	}
 	return p.words + " Install it in " + p.instead + " instead."
 }
 
-// checkInstallFolder refuses a place the services can't run safely from, before
-// anything is made there.
+// checkInstallFolder refuses a place the services can't run safely from, and
+// one with somebody's own files in it, before anything is made there.
 func checkInstallFolder(appDir, dataDir string) error {
 	err := safeToRunFrom(appDir, dataDir)
 	var refused *wintrust.Refusal
-	if !errors.As(err, &refused) {
-		return err
+	switch {
+	case errors.As(err, &refused):
+		return &folderProblem{inWords(refused), safeFolder(appDir, dataDir), holdsNetSwitch(appDir)}
+	case err == nil && wouldLockFiles(appDir):
+		return &folderProblem{words: appDir + " has other files in it, and with Net Switch there only administrators could change them.", instead: safeFolder(appDir, dataDir)}
 	}
-	return &folderProblem{inWords(refused), safeFolder(appDir, dataDir), holdsNetSwitch(appDir)}
+	return err
+}
+
+// wouldLockFiles reports whether a folder has files in it that aren't Net
+// Switch's and that everybody can change now. Installing locks the folder with
+// everything in it, and uninstalling doesn't open it again.
+func wouldLockFiles(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && !holdsNetSwitch(dir) && slices.ContainsFunc(entries, notNetSwitch) && wintrust.Path(dir, false) != nil
+}
+
+// notNetSwitch leaves out what an interrupted install or a repair may find.
+func notNetSwitch(entry os.DirEntry) bool {
+	name := strings.ToLower(entry.Name())
+	return name != "assets" && name != "updates" &&
+		!slices.ContainsFunc([]string{"app-", "netswitch-desktop.exe", "unins000."}, func(ours string) bool { return strings.HasPrefix(name, ours) })
 }
 
 func holdsNetSwitch(dir string) bool {
@@ -85,7 +108,7 @@ func safeFolder(picked, dataDir string) string {
 		choices = []string{usual, onDrive}
 	}
 	for _, dir := range choices {
-		if !strings.EqualFold(dir, picked) && safeToRunFrom(dir, dataDir) == nil {
+		if !strings.EqualFold(dir, picked) && safeToRunFrom(dir, dataDir) == nil && !wouldLockFiles(dir) {
 			return dir
 		}
 	}
@@ -127,12 +150,43 @@ func ShowCannotOpen(args []string, err error) {
 		showWarning("Net Switch can't open, because the permissions of its folder were changed. Run the Net Switch installer again to repair it.", windows.MB_OK)
 		return
 	}
-	const yes = 6 // IDYES
-	if showWarning("Net Switch can't open. "+inWords(refused)+"\n\nOpen the page that shows how to fix it?", windows.MB_YESNO) == yes {
-		verb, _ := windows.UTF16PtrFromString("open")
-		page, _ := windows.UTF16PtrFromString(folderHelp)
-		_ = windows.ShellExecute(0, verb, page, nil, nil, windows.SW_SHOWNORMAL)
+	offerPage("Net Switch can't open. "+inWords(refused)+"\n\nOpen the page that shows how to fix it?", folderHelp, 0)
+}
+
+var cannotStartOnScreen atomic.Bool
+
+// sayCannotStart tells the person who opened Net Switch that its service
+// doesn't start. It returns at once, and shows one message at a time.
+func sayCannotStart(failed error) {
+	if !cannotStartOnScreen.CompareAndSwap(false, true) {
+		return
 	}
+	go func() {
+		defer cannotStartOnScreen.Store(false)
+		// This long after the click, Windows would open the message behind
+		// whatever the person is doing by now.
+		const front = windows.MB_SETFOREGROUND | windows.MB_TOPMOST
+		if errors.Is(failed, windows.ERROR_ACCESS_DENIED) {
+			showWarning("Net Switch isn't running, and only the Windows account that set it up can start it.", windows.MB_OK|front)
+			return
+		}
+		text := "Net Switch can't open, because its background service doesn't start. Until it does, your apps use the normal internet connection.\n\n"
+		if !service.StillStarting(failed) {
+			text += "Details: " + failed.Error() + "\n\n"
+		}
+		offerPage(text+"Running the Net Switch installer again usually repairs it, and your lines and settings stay. Open the download page?", downloadPage, front)
+	}()
+}
+
+// offerPage asks a question whose Yes opens a page in the browser.
+func offerPage(question, address string, style uint32) {
+	const yes = 6 // IDYES
+	if showWarning(question, windows.MB_YESNO|style) != yes {
+		return
+	}
+	verb, _ := windows.UTF16PtrFromString("open")
+	page, _ := windows.UTF16PtrFromString(address)
+	_ = windows.ShellExecute(0, verb, page, nil, nil, windows.SW_SHOWNORMAL)
 }
 
 func showWarning(text string, buttons uint32) int32 {

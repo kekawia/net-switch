@@ -377,6 +377,8 @@ the installer says so and offers one that is:
 - **A drive formatted as exFAT or FAT32.** It can't limit who changes its
   files.
 - **A folder that is really a link** to another place.
+- **A folder with other files in it**, like `D:\Games`. After installing there,
+  only administrators could change those files too.
 
 <!-- The installer and the window open the page at this heading: keep its name. -->
 ### When the C: drive was opened up
@@ -460,11 +462,18 @@ the backup is damaged too. A single setting with an impossible value goes back
 to its default on its own.
 
 Uninstalling removes the program folder and the entry that starts Net Switch
-with Windows. It removes the two folders in `%ProgramData%`, and your routing
-settings with them, only once the Windows changes are undone, or if you tell it
-to drop the undo record; if undoing fails, the record stays so a reinstall can
-try again. Versions up to 1.2.4 leave the engine's folder. Your per-user files
-in `%LOCALAPPDATA%\Net Switch` stay. Delete that folder if you don't want them.
+with Windows. It asks two things first: whether to undo the Windows settings Net
+Switch changed, and whether to delete your lines, app choices and usage as well.
+
+- **No** to deleting keeps the two folders in `%ProgramData%`. Install Net
+  Switch again and everything is as you left it. An uninstall that asks nothing,
+  like `winget uninstall`, keeps them too.
+- **Yes** deletes both folders. If undoing the Windows settings fails, they stay
+  anyway, so that installing Net Switch again can still undo them.
+
+Versions up to 1.2.4 delete the first folder without asking. Your per-user files
+in `%LOCALAPPDATA%\Net Switch` always stay. Delete that folder if you don't want
+them.
 
 ## Updates
 
@@ -518,10 +527,11 @@ window's **Settings**.
 - **A message says any program can change the C: drive.** See
   [When the C: drive was opened up](#when-the-c-drive-was-opened-up).
 - **Nothing opens when I start Net Switch.** Its background service may still
-  be starting; the window opens by itself once it answers. If nothing opens
-  within a minute, run the Net Switch installer again to repair it. Your
-  settings stay, unless other programs could change them too: then Net Switch
-  starts with new ones. If that doesn't help, make a
+  be starting; the window opens by itself once it answers. If the service can't
+  start, a message says so after about 15 seconds (versions up to 1.2.4 say
+  nothing). Download the newest installer then and run it, which repairs the
+  service. Your settings stay, unless other programs could change them too:
+  then Net Switch starts with new ones. If that doesn't help, make a
   [problem report](#problem-reports) from a PowerShell window opened as
   administrator.
 - **The internet stopped working and Net Switch won't open.** Open PowerShell

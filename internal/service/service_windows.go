@@ -280,6 +280,12 @@ func startServiceHandle(ctx context.Context, name string, s serviceStarter, sett
 }
 func Activate(ctx context.Context) error { return Start(ctx, Control) }
 
+// StillStarting reports whether a failed start only ran out of time. A busy PC
+// takes long to start a service.
+func StillStarting(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, windows.ERROR_SERVICE_REQUEST_TIMEOUT)
+}
+
 // ClearRestartDelay has nothing to do on Windows: the service manager resets
 // the failure count itself after the 600-second reset period set at install.
 func ClearRestartDelay(context.Context, string) (int, error) { return 0, nil }

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf16"
+
+	"github.com/kekawia/net-switch/internal/updates"
 )
 
 // UICallbacks wires lifecycle actions from a platform UI shell back to Control.
@@ -115,6 +117,12 @@ func UpdateOffer(state map[string]any) *[2]string {
 		return nil
 	}
 	return &[2]string{version, installer}
+}
+
+// UpdateRunning reports whether Net Switch is installing an update, which stops
+// Control for a while.
+func UpdateRunning(state map[string]any) bool {
+	return updates.Status{Phase: textVal(childMap(state, "updateStatus"), "phase")}.Busy()
 }
 
 // WaitingTray returns the initial tray view before Control responds.

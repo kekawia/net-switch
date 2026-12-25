@@ -2056,11 +2056,80 @@ func spawnDetachedProcess(exePath string, args []string, workDir string, flags u
 	return nil
 }
 
+// firstInstall takes back an install that failed where Net Switch wasn't
+// before. What it leaves would otherwise be services that Windows keeps
+// starting, for a program that isn't in its list of installed apps.
+type firstInstall struct {
+	appDir, versionDir, dataDir string
+	newFolder, newData          bool // made by this install
+}
+
+// startFirstInstall looks before anything is made. It is nil where Net Switch
+// is installed already.
+func startFirstInstall(appDir, versionDir, dataDir string) *firstInstall {
+	if _, err := service.Query(service.Control); holdsNetSwitch(appDir) || !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return nil
+	}
+	missing := func(path string) bool {
+		_, err := os.Lstat(path)
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return &firstInstall{appDir, versionDir, dataDir, missing(appDir), missing(dataDir)}
+}
+
+// failed removes what the install made and says so to the person installing.
+func (f *firstInstall) failed(cause error) error {
+	why := cause.Error()
+	if f.newData {
+		// Control's own last words say more than the exit code Windows gives.
+		log, _ := readNoFollowRegularFile(filepath.Join(f.dataDir, service.Control+".log"), 1<<20)
+		if at := strings.LastIndex(string(log), serviceFailed); at >= 0 {
+			said, _, _ := strings.Cut(string(log[at+len(serviceFailed):]), "\n")
+			why += " (" + strings.TrimSpace(said) + ")"
+		}
+	}
+	left := "so everything it copied was removed again"
+	if err := f.undo(); err != nil {
+		left = "and some of what it copied is still in " + f.appDir
+	}
+	return fmt.Errorf("Net Switch couldn't be installed, %s. Restart your PC and run the installer again. Details: %s", left, why)
+}
+
+func (f *firstInstall) undo() error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := service.Uninstall(ctx); err != nil {
+		return err
+	}
+	for _, name := range []string{"current", "netswitch-desktop.exe", "assets", "updates", filepath.Base(f.versionDir)} {
+		// A service's process ends a moment after Windows says it stopped.
+		for {
+			err := removeNoFollowTree(filepath.Join(f.appDir, name))
+			if err == nil {
+				break
+			}
+			if localipc.Pause(ctx, 200*time.Millisecond) != nil {
+				return err
+			}
+		}
+	}
+	if f.newFolder {
+		if err := os.Remove(f.appDir); err != nil {
+			return err
+		}
+	}
+	if f.newData {
+		return CleanupMachineDataCommand(f.dataDir)
+	}
+	return nil
+}
+
 // InstallVersioned installs or upgrades a versioned Windows layout at
 // {appDir}\app-{version}, publishes {appDir}\current and the top-level desktop
 // launcher, verifies Control readiness when an owner is enrolled, and rolls back
-// to the previous app-<ver> if replacing an existing 1.0 installation fails.
-func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) error {
+// to the previous app-<ver> if replacing an existing 1.0 installation fails. A
+// first install that fails leaves nothing behind.
+func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) (result error) {
 	if !Administrator() {
 		return errors.New("install requires an administrator")
 	}
@@ -2095,6 +2164,13 @@ func InstallVersioned(ctx context.Context, opts InstallVersionedOptions) error {
 		return err
 	}
 	versionDir := filepath.Join(appDir, "app-"+version)
+	if first := startFirstInstall(appDir, versionDir, dataDir); first != nil {
+		defer func() {
+			if result != nil {
+				result = first.failed(result)
+			}
+		}()
+	}
 
 	var prevSub string
 	if rawMarker, exists, mErr := readNoFollowMarker(filepath.Join(appDir, "current")); mErr == nil && exists {

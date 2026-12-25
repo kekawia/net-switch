@@ -9,10 +9,6 @@ function Assert-Gone([string] $When) {
   foreach ($name in 'NetSwitch', 'NetSwitchEngine') {
     if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "Case 6: $name survived uninstalling $When" }
   }
-  # The uninstaller's process ends a moment before the last of its clean-up.
-  foreach ($folder in $machineData, $engineData) {
-    Wait-Until "$folder goes when uninstalling $When" 20 { -not (Test-Path -LiteralPath $folder) } | Out-Null
-  }
 }
 function Assert-Refused([string] $Exe, [string] $LogName, [string[]] $ExtraArgs, [string] $Says) {
   $run = Invoke-SilentInstaller -ExePath $Exe -LogName $LogName -ExtraArgs $ExtraArgs -AllowFailure
@@ -63,6 +59,13 @@ try {
   # One folder deeper, everybody may move that folder away with ours in it.
   Assert-Refused $setup100 'case6-open-folder.log' '"/DIR=V:\Games\Net Switch"' "Any program on this PC can change V:\Games, so a harmful one could replace Net Switch's files. Install it in V:\Net Switch instead."
   if (Test-Path -LiteralPath 'V:\Games') { throw 'Case 6: the refused install left V:\Games behind' }
+
+  # In a folder with somebody's own files, installing would lock those as well.
+  New-Item -ItemType Directory -Path 'V:\Games' | Out-Null
+  Set-Content -LiteralPath 'V:\Games\save.txt' -Value 'level 1'
+  $rights = (Get-Acl -LiteralPath 'V:\Games\save.txt').Sddl
+  Assert-Refused $setup100 'case6-other-files.log' '/DIR=V:\Games' "V:\Games has other files in it, and with Net Switch there only administrators could change them. Install it in V:\Net Switch instead."
+  if ((Get-Acl -LiteralPath 'V:\Games\save.txt').Sddl -ne $rights) { throw 'Case 6: the refused install changed who may change V:\Games\save.txt' }
 } finally {
   Remove-SecondDrive
 }
@@ -108,8 +111,11 @@ $asWindowsMadeIt = 'D:' + ((Get-Acl -LiteralPath $drive).Sddl -replace '^.*?D:' 
 try {
   Assert-Refused $setup101 'case6-c-open.log' @() "Any program on this PC can change the $env:SystemDrive drive itself, so a harmful one could replace Net Switch's files. Windows doesn't come that way, so a tool or a guide probably changed it. How to fix it: https://"
   $null = Open-Blocked 'C: is open'
-  Invoke-SilentUninstaller -LogName 'case6-c-open-uninstall.log' | Out-Null
+  Invoke-UninstallerByHand -LogName 'case6-c-open-uninstall.log' | Out-Null
   Assert-Gone 'with C: open'
+  foreach ($folder in $machineData, $engineData) {
+    if (Test-Path -LiteralPath $folder) { throw "Case 6: $folder survived uninstalling with C: open" }
+  }
 } finally {
   [NetSwitchSuite.Rights]::Set($drive, $asWindowsMadeIt)
 }

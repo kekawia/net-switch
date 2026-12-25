@@ -429,13 +429,26 @@ begin
     Result := MsgBox(Text, Typ, Buttons);
 end;
 
-function InitializeUninstall: Boolean;
+{ Runs one step of the uninstall and logs how it went. }
+function UninstallStep(const Command, Arguments: String): Boolean;
 var
-  SrcCtl, ErrFile, ErrMsg: String;
+  ErrFile: String;
   ExitCode: Integer;
 begin
+  ExitCode := -1;
+  ErrFile := ExpandConstant('{tmp}\') + Command + '-error.txt';
+  DeleteFile(ErrFile);
+  Result := Exec(UninstallCtlPath, Command + Arguments + ' --error-out "' + ErrFile + '"',
+    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) and (ExitCode = 0);
+  Log(Format('Net Switch %s result: %d %s', [Command, ExitCode, ReadFirstTrimmedLine(ErrFile)]));
+end;
+
+{ Windows asks "Are you sure" only after this, so it must not change anything. }
+function InitializeUninstall: Boolean;
+var
+  SrcCtl: String;
+begin
   Result := False;
-  UninstallCtlPath := '';
   SrcCtl := FindInstalledCtl;
   if SrcCtl = '' then begin
     Log('Cannot locate netswitchctl.exe under {app}.');
@@ -448,62 +461,41 @@ begin
     UninstallMsgBox('Net Switch could not prepare the uninstaller helper. No files have been removed.', mbError, MB_OK, IDOK);
     Exit;
   end;
-  ExitCode := -1;
-  ErrFile := ExpandConstant('{tmp}\uninstall-error.txt');
-  DeleteFile(ErrFile);
-  if Exec(UninstallCtlPath, 'uninstall --app-dir "' + ExpandConstant('{app}') + '" --error-out "' + ErrFile + '"',
-    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then
-    Result := ExitCode = 0;
-  Log(Format('Net Switch uninstall stop/cleanup result: %d', [ExitCode]));
-  if not Result then begin
-    ErrMsg := ReadFirstTrimmedLine(ErrFile);
-    if ErrMsg <> '' then Log('Net Switch uninstall detail: ' + ErrMsg);
-  end;
-  if not Result then
-    UninstallMsgBox('Net Switch couldn''t be uninstalled completely, and its files are still there. Restart your PC, then uninstall it again.', mbError, MB_OK, IDOK);
+  Result := True;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  ExitCode: Integer;
-  ErrFile, ErrMsg: String;
+  UndoSettings: Boolean;
+  Question: String;
 begin
   if CurUninstallStep = usUninstall then begin
-    DeleteMachineData := False;
-    if UninstallMsgBox('Undo the Windows settings Net Switch changed (connection priority, keeping Wi-Fi on with the cable)?',
-      mbConfirmation, MB_YESNO or MB_DEFBUTTON1, IDYES) = IDYES then begin
-      ExitCode := -1;
-      ErrFile := ExpandConstant('{tmp}\restore-error.txt');
-      DeleteFile(ErrFile);
-      if (UninstallCtlPath <> '') and FileExists(UninstallCtlPath) and
-         Exec(UninstallCtlPath, 'restore-windows --error-out "' + ErrFile + '"', ExpandConstant('{tmp}'),
-           SW_HIDE, ewWaitUntilTerminated, ExitCode) then
-        DeleteMachineData := ExitCode = 0;
-      Log(Format('Net Switch Windows restore result: %d', [ExitCode]));
-      if not DeleteMachineData then begin
-        ErrMsg := ReadFirstTrimmedLine(ErrFile);
-        if ErrMsg <> '' then Log('Net Switch restore detail: ' + ErrMsg);
-      end;
-      if not DeleteMachineData then
+    { Ask everything first, so nobody has to wait for a second question. }
+    UndoSettings := UninstallMsgBox('Undo the Windows settings Net Switch changed (connection priority, keeping Wi-Fi on with the cable)?',
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON1, IDYES) = IDYES;
+    Question := 'Also delete your lines, app choices and usage?' + #13#10#13#10 +
+      'If you might install Net Switch again, choose No and everything will be as you left it.';
+    if not UndoSettings then
+      Question := Question + ' If you choose Yes, those Windows settings can''t be undone later.';
+    DeleteMachineData := UninstallMsgBox(Question, mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
+
+    if not UninstallStep('uninstall', ' --app-dir "' + ExpandConstant('{app}') + '"') then begin
+      UninstallMsgBox('Net Switch couldn''t be uninstalled completely, and its files are still there. Restart your PC, then uninstall it again.', mbError, MB_OK, IDOK);
+      Abort;
+    end;
+    if UndoSettings then
+      if not UninstallStep('restore-windows', '') then begin
+        { Never delete the undo record after a failed restore. }
+        DeleteMachineData := False;
         UninstallMsgBox('Windows settings could not be fully restored. Your undo record is kept in ' +
           ExpandConstant('{commonappdata}\Net Switch') +
           '. Reinstall Net Switch to retry restoring them.', mbError, MB_OK, IDOK);
-    end else begin
-      DeleteMachineData := UninstallMsgBox('Delete the Windows undo record anyway? The current Windows settings will stay in place, and Net Switch will no longer be able to undo them.',
-        mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
-    end;
+      end;
     RemoveManagedAppFiles;
   end;
-  if CurUninstallStep = usPostUninstall then begin
-    { Never delete the undo record after a failed restore. }
-    if DeleteMachineData and (UninstallCtlPath <> '') and FileExists(UninstallCtlPath) then begin
-      ExitCode := -1;
-      Exec(UninstallCtlPath, 'cleanup-machine-data', ExpandConstant('{tmp}'),
-        SW_HIDE, ewWaitUntilTerminated, ExitCode);
-      Log(Format('Net Switch machine data cleanup result: %d', [ExitCode]));
-      if (ExitCode <> 0) and DirExists(ExpandConstant('{commonappdata}\Net Switch')) then
-        UninstallMsgBox('Some Net Switch machine data could not be deleted from ' + ExpandConstant('{commonappdata}\Net Switch') + '.', mbError, MB_OK, IDOK);
-    end;
+  if (CurUninstallStep = usPostUninstall) and DeleteMachineData then begin
+    if not UninstallStep('cleanup-machine-data', '') and DirExists(ExpandConstant('{commonappdata}\Net Switch')) then
+      UninstallMsgBox('Some Net Switch machine data could not be deleted from ' + ExpandConstant('{commonappdata}\Net Switch') + '.', mbError, MB_OK, IDOK);
     { User settings and logs in AppData\Local\Net Switch are always retained. }
   end;
 end;
