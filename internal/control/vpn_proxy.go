@@ -226,6 +226,31 @@ func (c *Core) findVPNAdapterLocked(alias, guid string) map[string]any {
 	return nil
 }
 
+// isDialledLocked reports whether a line's adapter is an internet connection
+// the PC dials itself, such as PPPoE.
+func (c *Core) isDialledLocked(l lines.Line) bool {
+	return slices.ContainsFunc(c.adapters, func(a map[string]any) bool {
+		return a["dialled"] == true && (a["alias"] == l.Alias || l.GUID != nil && a["guid"] == *l.GUID)
+	})
+}
+
+// asOrdinaryLine turns a line that an earlier version took for a VPN into an
+// ordinary one, which can combine and fail over. It keeps its name, its apps
+// and its part: the line every app followed becomes the main line, one for
+// chosen apps stays that.
+func asOrdinaryLine(items []lines.Line, i int) []lines.Line {
+	l := items[i]
+	kind := "dialup"
+	l.Kind, l.VPN, l.Strict, l.OnlyChosen, l.Fallback = &kind, false, l.IsOnlyChosen(), nil, nil
+	rest := slices.Delete(slices.Clone(items), i, i+1)
+	if !l.Strict {
+		i = 0
+	}
+	items = slices.Insert(rest, i, l)
+	clearPrimaryPhysicalStrict(items)
+	return items
+}
+
 // leftOutLocked is what the route list of a connected VPN line leaves out.
 func (c *Core) leftOutLocked(l lines.Line) []netip.Prefix {
 	var out []netip.Prefix

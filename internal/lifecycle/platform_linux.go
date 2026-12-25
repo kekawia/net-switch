@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/kekawia/net-switch/internal/desktop/xdg"
+	"github.com/kekawia/net-switch/internal/lines"
 	"github.com/kekawia/net-switch/internal/platform"
 	linuxplatform "github.com/kekawia/net-switch/internal/platform/linux"
 	"github.com/kekawia/net-switch/internal/platform/worker"
@@ -109,6 +110,7 @@ func linuxCall(op string, args map[string]any) (any, error) {
 			}
 		}
 		routesOf := linuxRoutes()
+		pppoe := linuxPPPoE(interfaces)
 		for _, nic := range interfaces {
 			if nic.Flags&net.FlagLoopback != 0 || isOwnCaptureInterface(nic.Name) {
 				continue
@@ -144,13 +146,16 @@ func linuxCall(op string, args map[string]any) (any, error) {
 			if nic.Flags&net.FlagUp != 0 {
 				status = "Up"
 			}
-			isVPN := isLinuxVPNInterface(nic)
 			media := "Ethernet"
 			if _, err := os.Stat(filepath.Join("/sys/class/net", nic.Name, "wireless")); err == nil {
 				media = "Wireless"
+			} else if linuxDeviceType(nic.Name) == "wwan" {
+				media = lines.MobileMedia
 			}
 			entry := map[string]any{"alias": nic.Name, "name": nic.Name, "index": nic.Index, "ipv4s": ips, "ipv6": ipv6, "status": status, "mediaType": media, "gateway": defaults[nic.Name]}
-			if isVPN {
+			if pppoe && linuxDeviceType(nic.Name) == "ppp" {
+				entry["dialled"] = true
+			} else if isLinuxVPNInterface(nic) {
 				entry["virtual"] = true
 				var primary any
 				if len(ips) > 0 {
@@ -282,6 +287,39 @@ var linuxKernelFallbackDevices = map[string]bool{
 	"erspan0": true, "ip6tnl0": true, "ip6gre0": true, "ip_vti0": true, "ip6_vti0": true,
 }
 
+// linuxDeviceType is what the driver calls the device: "wireguard", "ppp",
+// "wwan" for a SIM card's, or nothing.
+func linuxDeviceType(name string) string {
+	uevent, err := os.ReadFile(filepath.Join("/sys/class/net", name, "uevent"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(uevent), "\n") {
+		if kind, found := strings.CutPrefix(line, "DEVTYPE="); found {
+			return kind
+		}
+	}
+	return ""
+}
+
+// linuxPPPoE reports whether the PC's ppp interfaces are internet connections
+// it dials itself, and not VPNs such as PPTP. The kernel lists its PPPoE
+// sessions, a heading and a line for each, but not which interface has which.
+// With a VPN next to them they all count as VPNs, as before.
+func linuxPPPoE(interfaces []net.Interface) bool {
+	sessions, err := os.ReadFile("/proc/net/pppoe")
+	if err != nil {
+		return false // the kernel has none
+	}
+	links := 0
+	for _, nic := range interfaces {
+		if linuxDeviceType(nic.Name) == "ppp" {
+			links++
+		}
+	}
+	return links > 0 && strings.Count(string(sessions), "\n") > links
+}
+
 func isLinuxVPNInterface(nic net.Interface) bool {
 	lower := strings.ToLower(nic.Name)
 	if isOwnCaptureInterface(lower) || linuxKernelFallbackDevices[lower] {
@@ -296,12 +334,11 @@ func isLinuxVPNInterface(nic net.Interface) bool {
 	if _, err := os.Stat(filepath.Join(sysDir, "master")); err == nil {
 		return false
 	}
-	if uevent, err := os.ReadFile(filepath.Join(sysDir, "uevent")); err == nil {
-		for _, line := range strings.Split(string(uevent), "\n") {
-			if line == "DEVTYPE=wireguard" || line == "DEVTYPE=ppp" {
-				return true
-			}
-		}
+	switch linuxDeviceType(nic.Name) {
+	case "wireguard", "ppp":
+		return true
+	case "wwan": // a SIM card's, often without an Ethernet header, like a tunnel
+		return false
 	}
 	if _, err := os.Stat(filepath.Join(sysDir, "tun_flags")); err == nil {
 		return true

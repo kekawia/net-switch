@@ -28,6 +28,7 @@ The owner explicitly approved the same network exception for line-check.
 | tcp-port-configuration | local WMI read; deny outbound TCP | deny | Medium |
 | probe, line-check | allow bound outbound TCP and HTTPS | deny | Medium |
 | outside | existing administrative authority for EStats | existing authority | parent's High or System |
+| dialup-kinds | existing administrative authority: `rasapi32.dll` doesn't load with a reader's token | existing authority | parent's High or System |
 | policy-set, metrics-set/restore, protect-directory, stop-process, close-tcp, autostart-set/upgrade | existing administrative authority | existing authority | parent's High or System |
 
 The table is a contract, not a claim that the current candidate has passed.

@@ -314,7 +314,7 @@ func TestReadWorkerCannotWriteControlHKLMOrTCP(t *testing.T) {
 	}{
 		{"app-info", false, false}, {"installed-apps", false, false},
 		{"line-check", true, false}, {"probe", true, false},
-		{"meters", false, false}, {"network", false, false}, {"outside", true, true},
+		{"meters", false, false}, {"network", false, false}, {"outside", true, true}, {"dialup-kinds", true, true},
 		{"tcp-port-configuration", false, false}, {"architecture", false, false},
 		{"policy", false, false}, {"metrics", false, false}, {"port-holder", false, false},
 		{"tcp-identity", false, false}, {"autostart", false, false},

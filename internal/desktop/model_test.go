@@ -698,6 +698,14 @@ func TestNoticeThatALineBlocksItsApps(t *testing.T) {
 	}
 }
 
+func TestLinePicturesInThePanel(t *testing.T) {
+	for kind, want := range map[string]string{"wired": "wired", "wifi": "wifi", "phone": "phone", "dialup": "wired", "": "other"} {
+		if got := flyoutLineIcon(map[string]any{"kind": kind}); got != want {
+			t.Errorf("%q shows %q, want %q", kind, got, want)
+		}
+	}
+}
+
 func TestClientRefreshesTokenOn401AndRejectsNonLoopback(t *testing.T) {
 	if _, err := NewClient("http://example.com:47821", "tok"); err == nil {
 		t.Fatal("accepted non-loopback control URL")

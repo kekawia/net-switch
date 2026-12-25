@@ -1608,6 +1608,23 @@ func (c *Core) Announce(port int) {
 var wifiKind = regexp.MustCompile(`(?i)802\.11|wireless|wi-?fi|wlan`)
 var phoneKind = regexp.MustCompile(`(?i)remote ndis|rndis|apple mobile device ethernet|internet sharing`)
 
+// adapterKind is the kind of connection an adapter makes. A SIM card's costs
+// data like a phone's, and Windows calls it wireless too.
+func adapterKind(a map[string]any) string {
+	txt := js.Text(a["mediaType"]) + " " + js.Text(a["description"])
+	switch {
+	case a["dialled"] == true:
+		return "dialup"
+	case a["mediaType"] == lines.MobileMedia:
+		return "phone"
+	case wifiKind.MatchString(txt):
+		return "wifi"
+	case phoneKind.MatchString(txt):
+		return "phone"
+	}
+	return "wired"
+}
+
 func prepareAdapters(v any) ([]map[string]any, error) {
 	list, ok := v.([]any)
 	if !ok || len(list) == 0 {
@@ -1619,14 +1636,7 @@ func prepareAdapters(v any) ([]map[string]any, error) {
 		if a == nil || isCaptureAlias(js.Text(a["alias"])) {
 			continue
 		}
-		txt := js.Text(a["mediaType"]) + " " + js.Text(a["description"])
-		kind := "wired"
-		if wifiKind.MatchString(txt) {
-			kind = "wifi"
-		} else if phoneKind.MatchString(txt) {
-			kind = "phone"
-		}
-		a["kind"] = kind
+		a["kind"] = adapterKind(a)
 		a["connected"] = a["status"] == "Up" && js.Truth(a["gateway"])
 		if a["status"] != "Up" {
 			// Windows still lists the address of an adapter that has just
@@ -1707,6 +1717,13 @@ func (c *Core) followAdapters() error {
 			items = append(items, lines.NewLine(a, nil, c.op.LineID))
 			changed = true
 			notes = append(notes, js.Text(a["alias"])+" is the main line")
+		}
+	}
+	for i := range items {
+		if items[i].VPN && c.isDialledLocked(items[i]) {
+			notes = append(notes, items[i].Label+" is an internet connection this PC dials itself, not a VPN")
+			items = asOrdinaryLine(items, i)
+			changed = true
 		}
 	}
 	normalize := func(s string) string { return strings.ToLower(strings.NewReplacer("{", "", "}", "").Replace(s)) }

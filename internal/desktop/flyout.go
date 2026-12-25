@@ -465,6 +465,8 @@ func flyoutLineIcon(line map[string]any) string {
 	switch kind := textVal(line, "kind"); kind {
 	case "wired", "wifi", "phone":
 		return kind
+	case "dialup": // over the cable to a modem
+		return "wired"
 	}
 	return "other"
 }

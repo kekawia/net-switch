@@ -248,7 +248,7 @@ func NormalizeLines(v any) []Line {
 		var kind *string
 		if !vpn && proxySpec == nil {
 			kind = textPointer(m["kind"])
-			if kind != nil && *kind != "wired" && *kind != "wifi" && *kind != "phone" {
+			if kind != nil && *kind != "wired" && *kind != "wifi" && *kind != "phone" && *kind != "dialup" {
 				kind = nil
 			}
 		}
@@ -391,6 +391,10 @@ func SharesFromWeights(lines []Line, weights map[string]any) Shares {
 	})
 	return result
 }
+
+// MobileMedia is what an adapter with a SIM card reports as its media type.
+const MobileMedia = "Wireless WAN"
+
 func LineLabel(adapter map[string]any) string {
 	if adapter == nil {
 		return "Connection"
@@ -399,6 +403,9 @@ func LineLabel(adapter map[string]any) string {
 	case "wifi":
 		return "Wi-Fi"
 	case "phone":
+		if adapter["mediaType"] == MobileMedia {
+			return "Mobile"
+		}
 		return "Phone"
 	case "wired":
 		return "Cable"
