@@ -22,6 +22,7 @@ const (
 const (
 	flyoutOffText      = "Routing is off. Every app uses Windows’ normal connection."
 	flyoutOffTextLinux = "Routing is off. Every app uses your normal connection."
+	flyoutHeldText     = "Routing is paused. Every app uses your VPN."
 	flyoutStartingText = "Starting routing…"
 	flyoutStoppingText = "Turning off routing…"
 	flyoutNoAppsText   = "No app is using the internet right now."
@@ -239,14 +240,10 @@ func FlyoutFromState(state map[string]any) FlyoutView {
 
 	linux := textVal(state, "system") == "linux"
 	computeFlyoutHealth(&view, status, all, linux)
-	vpnFw := childMap(routing, "vpnFirewall")
-	if flagVal(vpnFw, "steppedOut") {
-		blocker := textVal(vpnFw, "blocker")
-		if blocker == "" {
-			blocker = "VPN"
-		}
+	vpn := heldBy(routing)
+	if vpn != "" {
 		view.HealthTone = "warning"
-		view.Health = blocker + " kill switch paused routing"
+		view.Health = vpn + "’s kill switch paused routing"
 	}
 	// A quiet note in the Linux menu while routing and the lines are fine.
 	if usageErr := textVal(state, "usageError"); usageErr != "" && view.HealthTone == "ok" {
@@ -289,6 +286,8 @@ func FlyoutFromState(state map[string]any) FlyoutView {
 	// The apps' place says what the window's list says.
 	stoppedForGood := status == "error" && !view.RoutingWanted
 	switch {
+	case vpn != "":
+		view.Body = flyoutHeldText
 	case status == "off" || stoppedForGood:
 		view.Body = flyoutOffText
 		if linux {
@@ -309,18 +308,27 @@ func FlyoutFromState(state map[string]any) FlyoutView {
 	return view
 }
 
+// heldBy names the VPN whose kill switch keeps Net Switch from routing, or ""
+// while none does.
+func heldBy(routing map[string]any) string {
+	firewall := childMap(routing, "vpnFirewall")
+	if !flagVal(firewall, "steppedOut") {
+		return ""
+	}
+	// "VPN firewall" is the engine's word when it can't tell which VPN it is.
+	if blocker := textVal(firewall, "blocker"); blocker != "" && blocker != "VPN firewall" {
+		return blocker
+	}
+	return "Your VPN"
+}
+
 // flyoutNotice is the one notice of the window's that the panel repeats
 // under its header, in the window's words: a VPN's kill switch, why routing
 // stopped, or saved data use.
 func flyoutNotice(state map[string]any, status string, wanted bool) (string, string) {
 	routing := childMap(state, "routing")
-	if vpnFw := childMap(routing, "vpnFirewall"); flagVal(vpnFw, "steppedOut") {
-		// "VPN firewall" is the engine's word when it can't tell which VPN it is.
-		blocker := textVal(vpnFw, "blocker")
-		if blocker == "" || blocker == "VPN firewall" {
-			blocker = "Your VPN"
-		}
-		return blocker + "’s kill switch blocks Net Switch, so your PC uses the VPN alone. Net Switch starts again by itself when the VPN is off.", "warn"
+	if vpn := heldBy(routing); vpn != "" {
+		return vpn + "’s kill switch blocks Net Switch, so your PC uses the VPN alone. Net Switch starts again by itself when the VPN is off.", "warn"
 	}
 	if status == "error" {
 		first, _, _ := strings.Cut(textVal(routing, "error"), "\n")

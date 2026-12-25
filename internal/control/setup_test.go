@@ -123,10 +123,16 @@ func TestLinuxLeavesWindowsOut(t *testing.T) {
 		Route: &linehealth.Route{At: c.now()}, RouteMisses: linehealth.RouteMissesToFail,
 	}
 	c.sampleLinesLocked(c.op.Engine.Snapshot())
+	c.op.ServiceMode = true
+	for range givesUpAfter {
+		c.recordFailureLocked()
+	}
 	c.mu.Unlock()
 	events := fmt.Sprint(c.State()["events"])
-	if !strings.Contains(events, "your PC has no internet route through it") {
-		t.Fatalf("no notification that the line lost its route: %s", events)
+	for _, want := range []string{"your PC has no internet route through it", "Your apps use your normal connection now"} {
+		if !strings.Contains(events, want) {
+			t.Fatalf("no notification says %q: %s", want, events)
+		}
 	}
 	for _, text := range append(texts, events) {
 		if strings.Contains(text, "Windows") {

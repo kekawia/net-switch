@@ -143,6 +143,9 @@ func TestFlyoutMatchesTheBoards(t *testing.T) {
 		{"gave-up", boardWith(func(state map[string]any, _, _ []any) {
 			state["routing"] = map[string]any{"status": "error", "wanted": false, "error": "Routing failed five times in ten minutes, so Net Switch stopped trying. Press Turn on to start it again.\nengine connection closed"}
 		}), flyoutLook{}, 0},
+		{"paused-by-vpn", boardWith(func(state map[string]any, _, _ []any) {
+			state["routing"] = map[string]any{"status": "error", "wanted": true, "error": "Proton VPN's kill switch blocks Net Switch. Routing is paused so your VPN keeps working.", "vpnFirewall": map[string]any{"steppedOut": true, "blocker": "Proton VPN"}}
+		}), flyoutLook{}, 0},
 		{"not-responding", desktop.UnavailableFlyout("Net Switch isn’t responding."), flyoutLook{}, 147},
 		{"cut-off", boardWith(func(_ map[string]any, _, apps []any) {
 			apps[1].(map[string]any)["blocked"], apps[1].(map[string]any)["limit"] = true, limit(1153434, 0)

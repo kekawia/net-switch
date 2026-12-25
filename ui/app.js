@@ -386,6 +386,7 @@ function colorOf(id) {
 function lineIcon(kind, line = null) {
   if (line?.vpn) return 'vpn';
   if (line?.proxy) return 'proxy';
+  if (kind === 'dialup') return 'wired'; // over the cable to a modem
   return ['wired', 'wifi', 'phone'].includes(kind) ? kind : 'other';
 }
 
@@ -486,14 +487,11 @@ function routingSummary() {
   if (status === 'starting') return ['Starting routing…', 'idle'];
   if (status === 'stopping') return ['Turning off routing…', 'idle'];
   if (status === 'off') return ['Routing off', 'idle'];
+  if (heldBy()) return [`Paused by ${heldBy()}’s kill switch`, 'warn'];
   if (status === 'error') return ['Routing stopped', 'down'];
   const list = allLines();
   const main = mainLine();
   if (!main || list.length === 1) return ['Routing on', 'ok'];
-  if (state.routing?.vpnFirewall?.steppedOut) {
-    const blocker = state.routing.vpnFirewall.blocker || 'VPN';
-    return [`Paused · ${blocker} kill switch`, 'warn'];
-  }
   const other = standIn(main);
   if (other) return [`Routing on · running on the ${other.label}`, 'warn'];
   const online = list.filter(lineUp).length;
@@ -509,9 +507,29 @@ function routingOn() {
   return state?.routing.status === 'on';
 }
 
+// The VPN whose kill switch keeps Net Switch from routing, or null. The engine
+// calls it "VPN firewall" when it can't tell which one it is.
+function heldBy() {
+  const firewall = state?.routing.vpnFirewall;
+  if (!firewall?.steppedOut) return null;
+  return firewall.blocker && firewall.blocker !== 'VPN firewall' ? firewall.blocker : 'your VPN';
+}
+
 // Routing is on and the engine is answering, so the speeds shown are current.
 function measuring() {
   return routingOn() && state.routing.measuring;
+}
+
+// What apps use while Net Switch doesn't route them, and what the window calls
+// the system it follows. The state only names it when it isn't Windows.
+function onLinux() {
+  return state?.system === 'linux';
+}
+function normalConnection() {
+  return onLinux() ? 'your normal connection' : 'Windows’ normal connection';
+}
+function appMenu() {
+  return onLinux() ? 'applications menu' : 'Start menu';
 }
 
 // The person chose to combine lines, and there are lines to combine.
@@ -769,7 +787,7 @@ async function quit() {
       'div',
       { class: 'closed' },
       h('h2', { text: 'Net Switch is closed' }),
-      h('p', { text: 'Every app uses Windows’ normal connection again. You can close this window.' }),
+      h('p', { text: `Every app uses ${normalConnection()} again. You can close this window.` }),
     ),
   );
 }
@@ -1066,7 +1084,10 @@ function renderAddCard(lineCount) {
   }
   if (addCard.parentNode !== els.lines || addCard.nextSibling) els.lines.append(addCard);
   const wide = lineCount <= 1;
-  const found = candidates.length ? readyText(candidates) : null;
+  // A VPN that only leads to certain places, or keeps Net Switch out, is in the
+  // panel's list but nothing to wait for.
+  const ready = candidates.filter((item) => !item.vpn || (item.hasDefaultRoute && !heldBy()));
+  const found = ready.length ? readyText(ready) : null;
   const signature = JSON.stringify([wide, found]);
   if (addCard.dataset.signature === signature) return;
   addCard.dataset.signature = signature;
@@ -1100,21 +1121,22 @@ function buildAddLinePanel() {
   const found = candidates.length
     ? candidates.map((candidate) => {
         const adding = busyAction === `add:${candidate.alias}`;
-        const where = [candidate.alias, candidate.ssid].filter(Boolean).join(' · ');
+        const alias = candidate.alias === candidate.label ? null : candidate.alias;
+        const where = [candidate.vpn ? 'VPN' : null, alias, candidate.ssid].filter(Boolean).join(' · ');
         return h(
           'div',
           { class: 'candidate' },
           h(
             'span',
             { class: 'tile neutral', 'aria-hidden': 'true' },
-            h('span', { class: 'ico', 'data-icon': lineIcon(candidate.kind) }),
+            h('span', { class: 'ico', 'data-icon': lineIcon(candidate.kind, candidate) }),
           ),
-          h('span', { class: 'candidate-name' }, h('strong', { text: candidate.label }), h('span', { text: where })),
+          h('span', { class: 'candidate-name' }, h('strong', { text: candidate.label }), where ? h('span', { text: where }) : null),
           h('button', {
             class: 'button button-primary',
             type: 'button',
             text: adding ? 'Adding…' : 'Add',
-            'aria-label': `Add ${candidate.label} (${where})`,
+            'aria-label': where ? `Add ${candidate.label} (${where})` : `Add ${candidate.label}`,
             'aria-disabled': busy ? 'true' : null,
             'data-focus': `add:${candidate.alias}`,
             onclick: async () => {
@@ -1742,7 +1764,16 @@ function renderNotices() {
   }
   if (state && !unreachable && !outdated) {
     const { routing } = state;
-    if (routing.status === 'error' && routing.error) {
+    if (heldBy()) {
+      const vpn = heldBy();
+      list.push(
+        notice(
+          'setup',
+          `${vpn[0].toUpperCase()}${vpn.slice(1)}’s kill switch blocks Net Switch, so your PC uses the VPN alone. Net Switch starts again by itself when the VPN is off. To use both at once, turn off the VPN’s kill switch.`,
+          [actionButton('Try again', 'Starting…', 'retry', () => api('/api/routing', { on: true }))],
+        ),
+      );
+    } else if (routing.status === 'error' && routing.error) {
       const [first, ...rest] = routing.error.split('\n');
       // Once Net Switch has stopped trying, Turn on in the top bar is the retry.
       const canRetry = (state.elevated || state.mode === 'proxy') && routingWanted();
@@ -1772,29 +1803,21 @@ function renderNotices() {
         ]),
       );
     }
-    // A line that used up its data cap: its apps moved, and the person may want to raise it.
-    if (routing.vpnFirewall?.steppedOut) {
-      // "VPN firewall" is the engine's word when it can't tell which VPN it is.
-      const named = routing.vpnFirewall.blocker;
-      const blocker = named && named !== 'VPN firewall' ? named : 'Your VPN';
-      list.push(
-        notice(
-          'setup',
-          `${blocker}’s kill switch blocks Net Switch. Routing paused so your VPN still works. Turn off its kill switch, or use WireGuard with Table = off.`,
-        ),
-      );
-    }
     if (routing.status === 'on') {
       for (const line of allLines()) {
         if (!isVirtualLine(line) || !line.blocked || line.exhausted) continue;
-        if (!line.main && blockedAppsCount(line) === 0) continue;
+        // The notification's own words (internal/control/vpn_proxy.go).
+        let what = `${line.label} is off.`;
+        if (line.proxy) what = `${line.label} isn’t working.`;
+        else if (line.problem === 'no internet') what = `${line.label} doesn’t reach the internet.`;
+        const who = line.onlyChosen === false ? 'your apps' : 'the apps on it';
         const fallbackTarget =
           allLines().find((item) => !isVirtualLine(item) && lineUp(item) && !item.strict && !item.exhausted) ??
           primaryPhysLine();
         list.push(
           notice(
             'error',
-            `${line.label} is off. Apps on it are blocked so nothing leaks.`,
+            `${what} Net Switch is blocking ${who} so nothing leaks.`,
             fallbackTarget && fallbackTarget.id !== line.id
               ? [
                   actionButton(`Use ${fallbackTarget.label}`, 'Switching…', `fallback:${line.id}`, () =>
@@ -1805,6 +1828,7 @@ function renderNotices() {
           ),
         );
       }
+      // A line that used up its data cap: its apps moved, and the person may want to raise it.
       for (const line of allLines()) {
         if (!line.exhausted || !line.cap) continue;
         const other = standIn(line);
@@ -2221,7 +2245,7 @@ function lineControl(app, options, useList) {
       h('span', {
         class: 'cant-move',
         text: 'Can’t be moved',
-        'data-tip': 'Net Switch can’t tell which program this is. It’s often a virtual machine, WSL or Docker.',
+        'data-tip': `Net Switch can’t tell which program this is. It’s often a virtual machine${onLinux() ? ' or a container' : ', WSL or Docker'}.`,
       }),
     ];
   }
@@ -2478,18 +2502,27 @@ function renderApps() {
   renderEmpty(apps.length === 0);
 }
 
-// What the list says instead of apps: routing off, starting or stopping, or no app online.
+// What the list says instead of apps: routing off, paused by a VPN, starting or stopping, or no app online.
+let startingSince = null;
 function renderEmpty(isEmpty) {
   // Stopped for good after failing reads as off: every app uses Windows' connection.
   const status = state.routing.status === 'error' && !routingWanted() ? 'off' : state.routing.status;
+  startingSince = status === 'starting' ? (startingSince ?? Date.now()) : null;
+  const held = heldBy() !== null;
   let signature = '';
   let text = '';
-  if (status === 'off' && routingWanted() && allLines().length === 0) {
+  if (held) {
+    signature = 'held';
+    text = 'Routing is paused. Every app uses your VPN.';
+  } else if (status === 'off' && routingWanted() && allLines().length === 0) {
     signature = 'no line';
     text = 'Net Switch has no line yet. Add one above, and routing starts by itself.';
   } else if (status === 'off') {
     signature = 'off';
-    text = 'Routing is off. Every app uses Windows’ normal connection.';
+    text = `Routing is off. Every app uses ${normalConnection()}.`;
+  } else if (status === 'starting' && Date.now() - startingSince > 10_000) {
+    signature = 'starting slowly';
+    text = 'Still starting. This can take longer while your PC is busy. Your internet works meanwhile.';
   } else if (status === 'starting') {
     signature = 'starting';
     text = 'Starting routing…';
@@ -2503,7 +2536,7 @@ function renderEmpty(isEmpty) {
     els.listMessage.dataset.signature = signature;
   }
   // While routing is off the apps' choices still count, but the list makes way for why nothing moves.
-  els.apps.hidden = status === 'off' || isEmpty;
+  els.apps.hidden = status === 'off' || held || isEmpty;
   const showEmpty = isEmpty && status === 'on';
   els.empty.hidden = !showEmpty;
   if (showEmpty && !els.empty.hasChildNodes()) {
@@ -2664,13 +2697,13 @@ function buildAppsPanel() {
       }),
     );
   } else if (!installed) {
-    body = h('p', { class: 'apps-message', role: 'status', text: 'Looking for apps in the Start menu…' });
+    body = h('p', { class: 'apps-message', role: 'status', text: `Looking for apps in the ${appMenu()}…` });
   } else {
     const shown = installed.filter((app) => !query || app.name.toLowerCase().includes(query));
     body = shown.length
       ? h(
           'ul',
-          { id: 'app-choices', class: 'app-choices', 'aria-label': 'Apps in the Start menu' },
+          { id: 'app-choices', class: 'app-choices', 'aria-label': `Apps in the ${appMenu()}` },
           shown.map((app) => {
             // A sandboxed Linux app goes by its own name; any other by its program path.
             const appTarget = app.identity ?? app.path;
@@ -2740,7 +2773,7 @@ function buildAppsPanel() {
             );
           }),
         )
-      : h('p', { class: 'apps-message', text: query ? 'No app in the Start menu matches that.' : 'No apps were found in the Start menu.' });
+      : h('p', { class: 'apps-message', text: query ? `No app in the ${appMenu()} matches that.` : `No apps were found in the ${appMenu()}.` });
   }
 
   return [
@@ -4412,7 +4445,7 @@ function buildSettingsPanel() {
         { class: 'panel-section' },
         switchRow({
           id: 'setting-autostart',
-          name: 'Start with Windows',
+          name: onLinux() ? 'Start when you sign in' : 'Start with Windows',
           checked: settings.autostart,
           busy: busyAction === 'autostart',
           disabled: busy,
@@ -4560,7 +4593,7 @@ function themeRow(settings) {
   const choices = [
     ['dark', 'Dark'],
     ['light', 'Light'],
-    ['system', 'Like Windows'],
+    ['system', onLinux() ? 'Like your system' : 'Like Windows'],
   ];
   return h(
     'div',

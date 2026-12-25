@@ -11,7 +11,7 @@
 //   --update-state=downloading  hold any signed-update state for visual checks
 //   --update-outcome=rolled-back  choose the result after clicking Update now
 //   --version=1.0.0 --update-version=1.1.0  match the approved design examples
-//   --linux         show package-manager updates
+//   --linux         the window's words on Linux, and package-manager updates
 //   --legacy-updates  preserve the old reference server's manual download flow
 //   --probe-file=<absolute path>  run the local layout/motion probe in this page
 //   --lines=N       start with 1 to 6 lines (3 by default)
@@ -32,7 +32,8 @@
 // POST /api/demo/line { "index": 2, "down": true } takes a line down or brings
 // it back without starting over (1 is the main line), with its event for the tray.
 // POST /api/demo/routing { "stopped": true } stops routing the way repeated
-// failures do; Turn on in the window starts it again.
+// failures do; Turn on in the window starts it again. { "vpn": "Proton VPN" }
+// pauses it the way that VPN's kill switch does.
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -132,6 +133,8 @@ let combine = { on: true, mode: 'auto' };
 let routingOn = true;
 // Set while routing has stopped after failing again and again.
 let routingError = null;
+// The VPN whose kill switch pauses routing, or null.
+let heldBy = null;
 let settings = {};
 let setup = {};
 let events = [];
@@ -211,7 +214,7 @@ function reset(options = {}) {
           stray: app.stray && lines[app.line] && app.line !== 0 ? { lineId: lines[0].id, count: app.stray } : null,
         }));
   routingOn = true;
-  routingError = null;
+  routingError = heldBy = null;
   if (options.update !== undefined) offerUpdate = Boolean(options.update);
   demoVersion = options.version ?? VERSION;
   demoOffer = { ...DEMO_UPDATE, version: options.updateVersion ?? DEMO_UPDATE.version, ...(options.linux ? { packageManager: true } : {}) };
@@ -423,6 +426,7 @@ function state() {
     elevated: true,
     version: demoVersion,
     update: offerUpdate ? demoOffer : null,
+    ...(demoOffer.packageManager ? { system: 'linux' } : {}),
     ...(updateStatus ? { updateStatus } : {}),
     ...(updateCheck ? { updateCheck } : {}),
     ...(updateSkipped ? { skippedUpdate: demoOffer } : {}),
@@ -430,8 +434,9 @@ function state() {
     combine: { on: combine.on, active: combineActive(), mode: combine.mode },
     routing: {
       status: routingError ? 'error' : routingOn ? 'on' : 'off',
-      wanted: routingOn,
+      wanted: routingOn || heldBy !== null,
       error: routingError,
+      ...(heldBy ? { vpnFirewall: { blocked: true, steppedOut: true, blocker: heldBy } } : {}),
       measuring: routingOn,
       proxyPort: null,
       retryAt: null,
@@ -498,8 +503,9 @@ const actions = {
   'GET /api/state': async () => state(),
   'POST /api/routing': async ({ on }) => {
     await sleep(RESTART_MS);
+    if (on && heldBy) throw clientError(routingError);
     routingOn = Boolean(on);
-    routingError = null;
+    routingError = heldBy = null;
     return state();
   },
   'GET /api/installed-apps': async () => {
@@ -737,11 +743,13 @@ const actions = {
     return state();
   },
   // The words are Control's own (internal/control/core.go).
-  'POST /api/demo/routing': async ({ stopped }) => {
-    routingOn = !stopped;
+  'POST /api/demo/routing': async ({ stopped, vpn = null }) => {
+    routingOn = !stopped && !vpn;
+    heldBy = vpn;
     routingError = stopped
       ? 'Routing failed five times in ten minutes, so Net Switch stopped trying. Press Turn on to start it again.\nengine instance exited: engine connection closed'
       : null;
+    if (vpn) routingError = `${vpn}'s kill switch blocks Net Switch. Routing is paused so your VPN keeps working.`;
     return state();
   },
 };
