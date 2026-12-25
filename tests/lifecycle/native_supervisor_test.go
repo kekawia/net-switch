@@ -444,14 +444,24 @@ func nativeSupervisorCases(t *testing.T, ctx context.Context, fixture tunFixture
 			}
 			t.Logf("NATIVE_BACKPRESSURE host_logs_dropped=%d successful_forwarding_checks=%d clean_completion=true", out.Child.HostLogsDropped, out.Child.HostHealthPasses)
 		})
+		t.Run("late-answers-end-it-only-while-the-pc-has-time", func(t *testing.T) {
+			c, held := start(t)
+			waitNativePriority(t, c.pid, true)
+			nativeLateAnswers(t, ctx, fixture, data, c, held)
+		})
 	}
 	modes := []string{"whole-child", "host", "host-and-child"}
 	if faults {
-		modes = []string{"read-pump"}
+		modes = []string{"read-pump", "read-pump-on-a-full-pc"}
 	}
 	for _, mode := range modes {
 		t.Run("control-absent-"+mode, func(t *testing.T) {
 			c, held := start(t)
+			if plain, full := strings.CutSuffix(mode, "-on-a-full-pc"); full {
+				// An engine that answers nothing ends just as fast there.
+				mode = plain
+				keepProcessorsBusy(t)
+			}
 			manager, err := service.Query(service.Engine)
 			if err != nil {
 				t.Fatal(err)
@@ -480,6 +490,7 @@ func nativeSupervisorCases(t *testing.T, ctx context.Context, fixture tunFixture
 			sent := time.Now()
 			if mode == "read-pump" {
 				arm := filepath.Join(data, "fault-native-forwarding")
+				_ = os.Remove(filepath.Join(data, "native-forwarding-hit.json")) // of an earlier case
 				if err := os.WriteFile(arm, []byte("armed"), 0600); err != nil {
 					t.Fatal(err)
 				}

@@ -48,6 +48,10 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 func clientMain(args []string) int {
+	if len(args) > 0 && args[0] == "spin" {
+		spin()
+		return 0
+	}
 	if len(args) > 0 && args[0] == "admission-flood" {
 		if err := idleAdmissionFlood(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
