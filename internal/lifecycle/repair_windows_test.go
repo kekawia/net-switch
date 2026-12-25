@@ -204,6 +204,33 @@ func TestReplaceProgramWhileItRuns(t *testing.T) {
 	}
 }
 
+// 2026-12-25: a virus scanner had the program open that had just been started,
+// and replacing it failed with "Access is denied".
+func TestReplaceProgramWaitsForAVirusScanner(t *testing.T) {
+	dir := t.TempDir()
+	program, next := filepath.Join(dir, "netswitch-desktop.exe"), filepath.Join(dir, "next.exe")
+	writeTree(t, dir, map[string]string{"netswitch-desktop.exe": "the old launcher", "next.exe": "the new launcher"})
+	name, err := windows.UTF16PtrFromString(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceProgramNow(next, program); err == nil {
+		windows.CloseHandle(scanner)
+		t.Fatal("a file somebody has open can be replaced at once now, so nothing has to wait")
+	}
+	time.AfterFunc(300*time.Millisecond, func() { windows.CloseHandle(scanner) })
+	if err := replaceProgram(next, program); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(program); err != nil || string(got) != "the new launcher" {
+		t.Fatalf("got %q: %v", got, err)
+	}
+}
+
 // Control won't start with a record like that, whatever is installed over it.
 func TestCloseFailedUpdate(t *testing.T) {
 	data := t.TempDir()

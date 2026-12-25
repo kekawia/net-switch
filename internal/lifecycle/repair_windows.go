@@ -2,9 +2,11 @@ package lifecycle
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/kekawia/net-switch/internal/service"
 	"golang.org/x/sys/windows"
@@ -84,16 +86,29 @@ func matchTree(src, dst string) error {
 	return nil
 }
 
-// replaceProgram puts src in the place of dst, also while dst runs. Windows
-// keeps a running program's file, but lets it be renamed.
+// replaceProgram puts src in the place of dst, also while dst runs, and while
+// another program has it open for a moment, such as a virus scanner looking at
+// it. Go's own tools wait up to two seconds for those as well (robustio).
 func replaceProgram(src, dst string) error {
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		err := replaceProgramNow(src, dst)
+		held := errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
+		if !held || time.Now().After(deadline) {
+			return err
+		}
+	}
+}
+
+// replaceProgramNow: Windows keeps a running program's file, but lets it be
+// renamed.
+func replaceProgramNow(src, dst string) error {
 	err := copyNoFollowFile(src, dst)
 	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		return err
 	}
 	aside := dst + "." + randomID()[:16] + ".old"
-	if durableRename(dst, aside) != nil {
-		return err
+	if renameErr := durableRename(dst, aside); renameErr != nil {
+		return fmt.Errorf("replace %s: %w; set it aside: %w", filepath.Base(dst), err, renameErr)
 	}
 	if err := copyNoFollowFile(src, dst); err != nil {
 		return errors.Join(err, durableRename(aside, dst))
