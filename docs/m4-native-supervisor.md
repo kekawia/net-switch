@@ -269,11 +269,13 @@ before any PID check. Both Windows architectures require its PASS line.
 Control, the host and the step that cleans up after a dead engine run above
 normal priority from their first instruction. The card's helper does too: turning
 routing on waits for it, and afterwards it only holds two handles. The
-forwarding child runs above normal only while it carries no traffic, so while
-it starts, stops and is ended (`startNativeChild`). With traffic it is at
-normal, because raised it takes processor time from the very apps it serves
-(#163: 0.72 times the speed at 1.3 times the CPU per GB). A priority an
-administrator set is kept.
+forwarding child runs above normal while it carries no traffic, so while it
+starts, stops and is ended (`startNativeChild`). With traffic it is at normal,
+because raised for good it takes processor time from the very apps it serves
+(#163: 0.72 times the speed at 1.3 times the CPU per GB). It goes above normal
+once an overloaded PC keeps it from its work: from the first self-test that
+takes over 100 ms on an overloaded PC, answered or not, until the PC had time to
+spare for ten seconds (`starvation`). A priority an administrator set is kept.
 
 A ready thread that others keep off the processor is only helped by Windows
 after about four seconds. Every step of a start or of a self-test answer that
@@ -282,30 +284,28 @@ changes threads can wait that long, so answers came 4 to 13 seconds late.
 Measured on 2026-12-25 on hosted Windows machines with four processors: four
 `go build -a -p 48` at once, up to 106 compilers, 13 MB/s through the card, for
 four minutes, then two crashes, a frozen child and a change of mind. "Below"
-puts the child one priority class under the compilers. Among equals, no build
-ever ended the engine.
+puts the child one priority class under the compilers until it raises itself.
+Among equals, no build ever ended the engine.
 
-| Child below the compilers | 1.2.4 | Now |
-| --- | --- | --- |
-| Healthy engine ended | in 5 of 6 runs, after 23 to 57 s of load | 11 times in 10 runs of 240 s, each after one half was silent for over 18 s |
-| The same answers judged by 1.2.4's rule | | 45 times |
-| Routing on again after a crash | 12 to 45 s, or not within two minutes | 4.5 to 37 s, the middle one 15 s |
-| Routing off, turned off during a start | 26 and 35 s | 0.6 to 5.6 s |
-| Normal internet after a freeze | 23 s | 14 to 19 s |
+| Child below the compilers | 1.2.4 | Late answers count | It also goes first |
+| --- | --- | --- | --- |
+| Healthy engine ended | in 5 of 6 runs, after 23 to 57 s of load | 11 times in 10 runs of 240 s, each after one half was silent for over 18 s | never in 4 runs |
+| The same answers judged by 1.2.4's rule | | 45 times | |
+| An app's round trip, nine of ten | | 0.6 s (x64), 5.9 s (ARM64) | 46 ms and 34 ms |
+| The slowest one | | 20 s | 2 s |
+| Routing on again after a crash | 12 to 45 s, or not within two minutes | 4.5 to 37 s, the middle one 15 s | 4.4 to 11.4 s |
+| Routing off, turned off during a start | 26 and 35 s | 0.6 to 5.6 s | 0.3 to 7.6 s |
+| Normal internet after a freeze | 23 s | 14 to 19 s | 19 s |
+
+The installed speed comparison (`m6.yml`) fills the processors itself, but
+nothing outranks the child there. Its slowest self-test took 10 ms, so it stayed
+at normal, and two runs per architecture were as fast as before.
 
 Control's renewal of the engine's lease follows the same idea. It gives up on an
 answer after 20 seconds, but on an overloaded PC it waits for the whole 30: in
 one of the first eight runs a single renewal took longer than 20, no new
 connection got its answers in time, and a healthy engine stopped routing when
 the lease was over.
-
-Tried and not shipped: raising the child, with traffic, from the first answer
-that takes over 100 ms on an overloaded PC until ten seconds without overload.
-Below the compilers no engine was ended in two runs, and an app's round trip
-through the card went from 0.6 s and 5.9 s (nine of ten; x64 and ARM64) to 69 ms
-and 35 ms, at worst from 20 s to 1.7 s. Among equals on x64 it went from 93 to 71 ms, and
-the same connections moved 9.9 instead of 4.6 MB/s. It needs the installed
-speed comparison before it can ship: that test fills the processors itself.
 
 ## Outcomes and proofs
 
