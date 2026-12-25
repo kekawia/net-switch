@@ -390,12 +390,16 @@ func (c *Core) State() map[string]any {
 	if wanted && steppedAside(s) { // turned off, nothing waits for the VPN
 		routingState["vpnFirewall"] = s.VPNFirewall
 	}
+	combine := s.Policy.Combine
+	if !routing {
+		combine = js.Truth(c.values["combine"]) // the engine only has what it was started with
+	}
 	features := map[string]any{"reconnect": true, "combine": true, "lines": true, "installedApps": true}
 	state := map[string]any{
 		"mode": c.op.Mode, "elevated": c.elevated, "version": c.op.Version,
 		"update": offer, "updateChecks": updates,
 		"features": features,
-		"combine":  map[string]any{"on": s.Policy.Combine, "active": c.combineActiveLocked(s), "mode": c.values["combineMode"]},
+		"combine":  map[string]any{"on": combine, "active": c.combineActiveLocked(s), "mode": c.values["combineMode"]},
 		"routing":  routingState,
 		"lines":    ll, "candidates": candidates, "apps": appRows,
 		"events": append([]map[string]any{}, c.events...),
