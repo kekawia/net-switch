@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/kekawia/net-switch/internal/engine/platform"
+	"github.com/kekawia/net-switch/internal/lines"
 )
 
 // heldCore is a service whose engine refuses every start because of a VPN's
@@ -163,6 +164,56 @@ func TestAVPNWithAKillSwitchLeavesNoLineBehind(t *testing.T) {
 	read(t, c, cards, vpnReading("Proton VPN", "10.2.0.2", true))
 	if got := lineNames(c); len(got) != 3 {
 		t.Fatalf("a line that worked went away: %v", got)
+	}
+}
+
+// Turn on, or Try again, while a kill switch is on. The answer says what routing
+// waits for, not that something went wrong.
+func TestTurnOnUnderAKillSwitchIsAnswered(t *testing.T) {
+	c, _, _, starts, _ := heldCore(t)
+	state, err := c.Action(context.Background(), "POST", "/api/routing", map[string]any{"on": true})
+	if err != nil || starts() != 1 {
+		t.Fatalf("answer %v after %d starts", err, starts())
+	}
+	if routing := state.(map[string]any)["routing"].(map[string]any); routing["vpnFirewall"] == nil || routing["wanted"] != true {
+		t.Fatalf("the answer doesn't say what routing waits for: %+v", routing)
+	}
+}
+
+// 1.2.4 made a line for every VPN that connected, also for one whose kill
+// switch blocks Net Switch. Routing comes back by itself once that VPN is off,
+// and such a line would then block every app.
+func TestALineFrom124ForAKillSwitchVPNGoesToo(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*lines.Line)
+		want   int
+	}{
+		{"as 1.2.4 made it", func(*lines.Line) {}, 2},
+		{"renamed by its owner", func(l *lines.Line) { l.Label = "Work" }, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, e, clock, _, network := heldCore(t)
+			l := lines.Line{ID: "c3", Alias: "wg", Label: "wg", VPN: true, OnlyChosen: ptr(false), Fallback: ptr(false), Weight: 1}
+			tc.change(&l)
+			if err := c.save(map[string]any{"lines": append(testLines(), l)}); err != nil {
+				t.Fatal(err)
+			}
+			c.vpnAddedAt = map[string]int64{}
+			c.syncLanesLocked()
+			network("Up")
+			_ = c.Routing(context.Background(), true)
+			for range 4 {
+				superviseFor(c, clock, 5)
+				network("Up")
+			}
+			network("Down")
+			e.refuse, e.firewall, e.s.Status, e.s.Error, e.s.VPNFirewall = nil, nil, "off", nil, nil
+			superviseFor(c, clock, 60)
+			if s := e.Snapshot(); s.Status != "on" || len(lineNames(c)) != tc.want || (len(s.Policy.Blocked) == 0) != (tc.want == 2) {
+				t.Fatalf("status %s, lines %v, blocked %v", s.Status, lineNames(c), s.Policy.Blocked)
+			}
+		})
 	}
 }
 

@@ -42,6 +42,9 @@ func (c *Core) Action(ctx context.Context, method, path string, b map[string]any
 	switch path {
 	case "/api/routing":
 		err = c.SwitchRouting(ctx, js.Truth(b["on"]))
+		if err != nil && steppedAside(c.op.Engine.Snapshot()) {
+			err = nil // the state says which VPN's kill switch it waits for
+		}
 	case "/api/app-line":
 		err = c.laneQueue.Do(ctx, func() error { return c.setAppLine(ctx, b) })
 	case "/api/app-places":

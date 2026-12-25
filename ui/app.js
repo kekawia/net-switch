@@ -363,6 +363,11 @@ function isVirtualLine(line) {
   return Boolean(line?.vpn || line?.proxy);
 }
 
+// A VPN or proxy line set to Block apps if it drops: its apps go nowhere else.
+function blocksOnDrop(line) {
+  return isVirtualLine(line) && !line.fallback;
+}
+
 function mainLine() {
   const list = allLines();
   return list.find((line) => line.main) ?? list[0] ?? null;
@@ -1836,7 +1841,7 @@ function renderNotices() {
         const where = other
           ? `Its apps use the ${other.label} until the cap resets ${resetText(line)}.`
           : line.blocked
-            ? `Its apps are paused until the cap resets ${resetText(line)}, because no other line can take over.`
+            ? `Its apps are paused until the cap resets ${resetText(line)}${blocksOnDrop(line) ? '' : ', because no other line can take over'}.`
             : `It’s still in use, because no other line can take over. The cap resets ${resetText(line)}.`;
         const used = notice('cap', `The ${line.label} has used its ${formatData(line.cap.bytes)} for ${periodWord(line.cap)}. ${where}`, [
             h('button', {
@@ -3842,9 +3847,11 @@ function buildCapControls(line, busy, meteredHelp) {
           ? capUsedText(line)
           : drafts.cap
             ? null
-            : line.main
-              ? 'Use your other lines for a while once this one has used a set amount. If none of them works, this one keeps going.'
-              : 'Stop using this line for a while once it has used a set amount.',
+            : blocksOnDrop(line)
+              ? 'Block the apps on this line for a while once it has used a set amount.'
+              : line.main
+                ? 'Use your other lines for a while once this one has used a set amount. If none of them works, this one keeps going.'
+                : 'Stop using this line for a while once it has used a set amount.',
         checked: editing,
         busy: busyAction === 'line-cap-off',
         disabled: busy,

@@ -125,15 +125,24 @@ func (e *Engine) Start(ctx context.Context, r policy.Revision) (policy.Applied, 
 	e.vpnFirewall.Store(nil)
 	e.lastError = nil
 	debug.SetMemoryLimit(512 << 20)
+	// Control gave the start up, because somebody turned routing off meanwhile,
+	// or lost its link. Undoing it leaves routing off, not failed.
+	givenUp := func() bool { return errors.Is(ctx.Err(), context.Canceled) }
 	tun, err := e.deps.OpenTun(ctx)
 	if err != nil {
+		if givenUp() {
+			e.live.Store(&liveState{status: "off"})
+			return policy.Applied{}, err
+		}
 		e.lastError = err
 		e.live.Store(&liveState{status: "error", lastError: Clip(err.Error(), 4096)})
 		return policy.Applied{}, err
 	}
 	e.tun = tun
 	rollback := func(err error) (policy.Applied, error) {
-		e.lastError = err
+		if !givenUp() {
+			e.lastError = err
+		}
 		cleanup := e.stopLocked(context.WithoutCancel(ctx))
 		return policy.Applied{}, errors.Join(err, cleanup)
 	}

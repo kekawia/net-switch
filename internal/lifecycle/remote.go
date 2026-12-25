@@ -162,6 +162,7 @@ func (r *Remote) failWithReasonLocked(err error, reason string) {
 	r.snapshot.Status = "error"
 	r.snapshot.Error = &message
 	r.snapshot.Reason = reason
+	r.snapshot.VPNFirewall = nil // its watch over the kill switch ended with it
 }
 func (r *Remote) disconnect(rpc *RPC, err error) {
 	r.mu.Lock()
@@ -740,6 +741,11 @@ func (r *Remote) stopGracefullyObserved(ctx context.Context, observedRunning *bo
 		if err != nil || status.Stopped {
 			r.mu.Lock()
 			r.snapshot = ce.Snapshot{Status: "off"}
+			if err == nil {
+				// Recovery may still wait to say how that engine ended. Routing
+				// is off because somebody turned it off: that is what stays.
+				r.instance, r.unownedRecovery = "", r.recovery
+			}
 			r.mu.Unlock()
 			return err
 		}

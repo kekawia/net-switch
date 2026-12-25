@@ -65,6 +65,19 @@ func (c *Core) dropHeldVPNsLocked(items []lines.Line) ([]lines.Line, bool) {
 	return left, len(left) != len(items)
 }
 
+// tryVPNLocked gives a VPN's line that nobody ever changed the trial of a new
+// one when the VPN connects. Versions up to 1.2.4 made such a line for every
+// VPN, also for those whose kill switch never let Net Switch route.
+func (c *Core) tryVPNLocked(l lines.Line, items []lines.Line) {
+	if _, tried := c.vpnAddedAt[l.ID]; tried || l.IsOnlyChosen() || l.AllowsFallback() || l.Metered || l.Cap != nil || l.Label != l.Alias {
+		return
+	}
+	l.OnlyChosen = ptr(true)
+	if !c.appsUseLocked(l, items) { // no app was put on it
+		c.vpnAddedAt[l.ID] = c.now()
+	}
+}
+
 // noteNetworkLocked keeps when the PC's connected VPNs or its internet lines
 // last changed.
 func (c *Core) noteNetworkLocked() {

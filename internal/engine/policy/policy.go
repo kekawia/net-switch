@@ -402,7 +402,11 @@ func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, 
 			}
 		}
 	}
-	if p.blocked[lane] {
+	// A used-up data cap closes a line that no other can replace, except the main
+	// one: that would cut all internet. So would closing it to the VPN every app
+	// follows.
+	carries := owner.Tunnel && lane == p.beside
+	if p.blocked[lane] && !carries {
 		return flowapi.Decision{}, false, ErrBlocked
 	}
 	line, ok := p.config.Lanes[lane]
@@ -416,7 +420,7 @@ func (p *Policy) DecideWith(owner platform.Owner, sourcePort uint16, ipv6 bool, 
 			combined = false
 		}
 	}
-	if p.blocked[line] {
+	if p.blocked[line] && !carries {
 		return flowapi.Decision{}, false, ErrBlocked
 	}
 	return flowapi.Decision{Lane: lane, Line: line, Revision: p.revision, Place: matchedPlace}, combined, nil
