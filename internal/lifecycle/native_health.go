@@ -101,7 +101,7 @@ func (h *nativeForwardingHealth) restart() {
 func (h *nativeForwardingHealth) raised() bool {
 	at := h.at()
 	card, question := h.card.starving(at, h.load), h.question.starving(at, h.load)
-	return h.starved.look(card || question, at, h.load()) || !h.loaded
+	return h.starved.look(card || question, at, h.load) || !h.loaded
 }
 
 // round is run once a second. It reaches a verdict on a child that owes an

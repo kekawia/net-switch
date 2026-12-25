@@ -276,7 +276,7 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 				continue
 			case number := <-returned:
 				if probe.cardAnswered(number) && (probe.passes == 1 || probe.passes%10 == 0) {
-					log(fmt.Sprintf("NATIVE_HEALTH instance=%s child_pid=%d passes=%d failures=%d slowest=%.1fms at=%s", instance, p.pid, probe.passes, probe.failures, float64(probe.slowest())/float64(time.Millisecond), time.Now().UTC().Format(time.RFC3339Nano)))
+					log(fmt.Sprintf("NATIVE_HEALTH instance=%s child_pid=%d passes=%d failures=%d slowest=%.1fms raised=%t at=%s", instance, p.pid, probe.passes, probe.failures, float64(probe.slowest())/float64(time.Millisecond), raised, time.Now().UTC().Format(time.RFC3339Nano)))
 				}
 			case state := <-h.state:
 				if result = probe.stateAnswered(state); result != nil {

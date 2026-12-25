@@ -131,10 +131,11 @@ type starvation struct {
 	load  pcLoad
 }
 
-func (s *starvation) look(starving bool, at time.Duration, load pcLoad) bool {
+func (s *starvation) look(starving bool, at time.Duration, load func() pcLoad) bool {
 	if !s.on && starving || s.on && at-s.since >= calmFor {
-		s.on = starving || s.load.overloadedUntil(load)
-		s.since, s.load = at, load
+		now := load()
+		s.on = starving || s.load.overloadedUntil(now)
+		s.since, s.load = at, now
 	}
 	return s.on
 }
