@@ -1076,6 +1076,13 @@ type updateCall struct {
 	result string
 }
 
+// updateChecked is when GitHub was last asked for a newer version, and what
+// came of it, so the window doesn't call a PC up to date without knowing.
+type updateChecked struct {
+	At     int64  `json:"at"`
+	Result string `json:"result"`
+}
+
 func (c *Core) checkUpdateNow(ctx context.Context) string {
 	var offer *updates.Offer
 	var err error
@@ -1095,6 +1102,7 @@ func (c *Core) checkUpdateNow(ctx context.Context) string {
 			c.log("could not check for updates: %s", reason)
 		}
 		c.lastUpdateFailure = reason
+		c.lastCheck = &updateChecked{c.now(), "failed"}
 		return "failed"
 	}
 	if offer != nil && (c.offer == nil || c.offer.Version != offer.Version) {
@@ -1102,8 +1110,9 @@ func (c *Core) checkUpdateNow(ctx context.Context) string {
 	}
 	c.offer = offer
 	c.lastUpdateFailure = ""
+	c.lastCheck = &updateChecked{c.now(), "latest"}
 	if offer != nil {
-		return "available"
+		c.lastCheck.Result = "available"
 	}
-	return "latest"
+	return c.lastCheck.Result
 }

@@ -3,7 +3,7 @@
   "exceptions": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "3984b17911280badbad9cad12d05107527262c965810219919f5af1f63e1cfe8",
+      "sha256": "90ef5e2a1a31d8433bc75e3482f5c66e38b744d6abd11fdb83919a7f6a0106ee",
       "matches": 1,
       "category": "historical-doc",
       "reason": "Historical architecture and retirement documentation"

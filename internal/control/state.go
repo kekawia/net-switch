@@ -406,6 +406,12 @@ func (c *Core) State() map[string]any {
 			"changed":           map[string]any{"cableDefault": metricChanged, "keepBoth": policyChanged},
 		},
 	}
+	if c.lastCheck != nil {
+		state["updateCheck"] = *c.lastCheck
+	}
+	if c.offer != nil && offer == nil {
+		state["skippedUpdate"] = c.offer // hidden with Not now
+	}
 	if c.usageIssue != "" {
 		state["usageError"] = c.usageIssue
 	}

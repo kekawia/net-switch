@@ -18,6 +18,8 @@
 //   --no-apps       no app is using the internet
 //   --many          30 apps
 //   --over-cap      the phone has used up its data cap
+//   --main-over-cap the main line has used up its data cap
+//   --same-name     two apps with the same name, and one nobody can name
 //   --down=N        line N (1 is the main line) has no internet
 //   --long          very long names
 //   --manual        combining with shares set by hand
@@ -93,6 +95,13 @@ const MORE_APPS = [
   'Ubisoft Connect', 'qBittorrent', 'VLC media player', 'Adobe Creative Cloud', 'NVIDIA app', 'Signal',
 ].map((name, index) => ({ name, kb: Math.max(1, 92 - index * 4), line: null }));
 
+// --same-name: two versions of one program, and traffic without a program.
+const SAME_NAME = [
+  { name: 'Claude', kb: 420, line: null, path: 'C:\\Users\\Demo\\AppData\\Local\\Claude\\2.1.3\\claude.exe' },
+  { name: 'Claude', kb: 380, line: 1, path: 'C:\\Users\\Demo\\AppData\\Local\\Claude\\2.1.4\\claude.exe' },
+  { name: 'Unknown app', kb: 210, line: null, path: '', unknown: true },
+];
+
 // The Start menu's apps, for Add an app. Some aren't running.
 const INSTALLED = ['Discord', 'Epic Games Launcher', 'Firefox', 'OBS Studio', 'Slack', 'Spotify', 'Steam', 'Visual Studio Code', 'Zoom'].map(
   (name) => ({ name, path: `C:\\Program Files\\${name}\\${name}.exe`, hasIcon: false }),
@@ -110,6 +119,8 @@ let offerUpdate = Boolean(startOptions.update);
 let demoVersion = VERSION;
 let demoOffer = { ...DEMO_UPDATE };
 let updateStatus = null;
+let updateCheck = null;
+let updateSkipped = false;
 let updateStartedAt = 0;
 let updateOutcome = 'complete';
 let signedUpdates = true;
@@ -136,6 +147,8 @@ function parseArgs(args) {
     else if (name === 'no-apps') options.apps = false;
     else if (name === 'many') options.many = true;
     else if (name === 'over-cap') options.overCap = true;
+    else if (name === 'main-over-cap') options.mainOverCap = true;
+    else if (name === 'same-name') options.sameName = true;
     else if (name === 'no-combine') options.combine = false;
     else if (name === 'manual') options.manual = true;
     else if (name === 'long') options.long = true;
@@ -184,13 +197,14 @@ function reset(options = {}) {
   candidates = ADAPTERS.slice(count, count + 1).map(asCandidate);
   const phone = lines.find((line) => line.kind === 'phone');
   if (options.overCap && phone) phone.used = 10.3 * GB;
+  if (options.mainOverCap) Object.assign(lines[0], { metered: true, cap: { bytes: 10 * GB, period: 'month' }, used: 10.3 * GB });
   if (options.down && lines[options.down - 1]) lines[options.down - 1].down = true;
   combine = { on: options.combine !== false && count > 1, mode: options.manual ? 'manual' : 'auto' };
   if (options.manual && count > 1) lines.forEach((line, index) => (line.weight = index === 0 ? 50 : 50 / (count - 1)));
   apps =
     options.apps === false
       ? []
-      : [...APPS, ...(options.many ? MORE_APPS : [])].map((app, index) => ({
+      : [...APPS, ...(options.many ? MORE_APPS : []), ...(options.sameName ? SAME_NAME : [])].map((app, index) => ({
           ...app,
           name: options.long && index === 1 ? 'Microsoft Edge WebView2 helper for the company sign-in page' : app.name,
           line: app.line === null ? null : (lines[app.line]?.id ?? null),
@@ -351,12 +365,12 @@ function state() {
     if (app.stray && app.stray.until && app.stray.until < now) app.stray = null;
     if (app.stray && connections[app.stray.lineId] !== undefined) connections[app.stray.lineId] += app.stray.count;
     return {
-      key: app.name.toLowerCase(),
-      path: `C:\\Program Files\\${app.name}\\${app.name}.exe`,
+      key: app.path?.toLowerCase() ?? app.name.toLowerCase(),
+      path: app.path ?? `C:\\Program Files\\${app.name}\\${app.name}.exe`,
       name: app.name,
       hasIcon: false,
-      switchable: true,
-      reconnectable: !app.service,
+      switchable: !app.unknown,
+      reconnectable: !app.service && !app.unknown,
       line: app.line,
       rate: { down, up },
       lineDown,
@@ -397,6 +411,8 @@ function state() {
       cap: line.cap,
       usage: { bytes: Math.round(line.used), periodStart: periodStart(line.cap?.period ?? 'month') },
       exhausted: exhausted(line),
+      // Only the main line keeps going without a stand-in.
+      blocked: routingOn && index > 0 && exhausted(line) && target === line.id,
       weight: line.weight,
       share: combine.on ? (split[line.id] ?? 0) : null,
     };
@@ -408,6 +424,8 @@ function state() {
     version: demoVersion,
     update: offerUpdate ? demoOffer : null,
     ...(updateStatus ? { updateStatus } : {}),
+    ...(updateCheck ? { updateCheck } : {}),
+    ...(updateSkipped ? { skippedUpdate: demoOffer } : {}),
     features: { reconnect: true, combine: true, lines: true, installedApps: true, ...(signedUpdates ? { signedUpdates: true } : {}) },
     combine: { on: combine.on, active: combineActive(), mode: combine.mode },
     routing: {
@@ -651,6 +669,7 @@ const actions = {
   },
   'POST /api/update/dismiss': async () => {
     offerUpdate = false;
+    updateSkipped = true;
     return state();
   },
   'POST /api/update/apply': async ({ version }) => {
@@ -680,7 +699,9 @@ const actions = {
     await sleep(QUICK_MS);
     const found = Boolean(startOptions.update) && demoVersion !== demoOffer.version;
     if (found) offerUpdate = true;
-    return { ...state(), check: { result: found ? 'available' : 'latest', version: found ? demoOffer.version : null } };
+    updateSkipped = false;
+    updateCheck = { at: Date.now(), result: found ? 'available' : 'latest' };
+    return { ...state(), check: { result: updateCheck.result, version: found ? demoOffer.version : null } };
   },
   'POST /api/setup/cable-default': async () => {
     await sleep(RESTART_MS);
@@ -718,7 +739,9 @@ const actions = {
   // The words are Control's own (internal/control/core.go).
   'POST /api/demo/routing': async ({ stopped }) => {
     routingOn = !stopped;
-    routingError = stopped ? 'Routing stopped after five failures in ten minutes. Turn routing on to retry.' : null;
+    routingError = stopped
+      ? 'Routing failed five times in ten minutes, so Net Switch stopped trying. Press Turn on to start it again.\nengine instance exited: engine connection closed'
+      : null;
     return state();
   },
 };

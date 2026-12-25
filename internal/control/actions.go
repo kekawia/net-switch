@@ -669,7 +669,7 @@ func (c *Core) changeSettings(ctx context.Context, b map[string]any) error {
 	}
 	if changes["checkForUpdates"] == false {
 		c.mu.Lock()
-		c.offer = nil
+		c.offer, c.lastCheck = nil, nil
 		c.mu.Unlock()
 	}
 	return nil

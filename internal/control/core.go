@@ -191,6 +191,7 @@ type Core struct {
 	autostart                                    any
 	offer                                        *updates.Offer
 	updateCheck                                  *updateCall
+	lastCheck                                    *updateChecked
 	lastUpdateFailure                            string
 	lastStatus                                   string
 	revision                                     uint64

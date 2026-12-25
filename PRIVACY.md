@@ -17,7 +17,8 @@ can open. On Linux it's in `/var/lib/netswitch`, which only root can open.
   addresses you send on another line; and which account on the PC controls Net
   Switch.
 - **Usage:** how much data was used by each line, and by every app that went
-  online while routing was on. These are totals, without times or sites. An app is
+  online while routing was on. These are totals, without times or sites. For data
+  caps it also keeps how much each line used per day, for the last month. An app is
   listed by the path of its file and stays until you [delete it](#how-to-delete-it).
   On Windows, the name of the Wi-Fi network a line was last on is kept too.
 - **Logs:** what its services did, when, and what went wrong. They can contain

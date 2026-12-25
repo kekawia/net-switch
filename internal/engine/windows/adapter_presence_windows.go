@@ -21,15 +21,29 @@ type adapterRow struct {
 // One rule for retirement and creation. An NDIS row can outlive PnP and IP
 // because other applications' TIME_WAIT TCBs retain it. Its status is irrelevant.
 // Only the recorded LUID may be ignored; unknown/replacement rows fail closed.
-func adapterPresent(guid, alias string, luid uint64, rows []adapterRow, pnp func() (bool, error), ip func(uint64, uint16) error) (bool, error) {
+// Uninstalling deletes that record, and somebody who installs again within two
+// minutes still has the row: without a record, the row with our GUID is judged
+// by its own LUID and refused only while something of it still works.
+func adapterPresent(guid, alias string, luid uint64, rows []adapterRow, pnp func() (bool, error), ip func(uint64, uint16) error) (present bool, err error) {
+	unrecorded := luid == 0
 	for _, row := range rows {
-		if strings.EqualFold(row.guid, guid) || row.alias == alias {
-			if luid == 0 || row.luid != luid || !strings.EqualFold(row.guid, guid) {
-				return true, errors.New("foreign or replacement adapter identity")
-			}
+		ours := strings.EqualFold(row.guid, guid)
+		if !ours && row.alias != alias {
+			continue
+		}
+		if ours && luid == 0 {
+			luid = row.luid
+		}
+		if !ours || row.luid != luid {
+			return true, errors.New("foreign or replacement adapter identity")
 		}
 	}
-	present, err := pnp()
+	defer func() {
+		if unrecorded && luid != 0 && present && err == nil {
+			err = errors.New("foreign or replacement adapter identity")
+		}
+	}()
+	present, err = pnp()
 	if err != nil || present {
 		return true, err
 	}
