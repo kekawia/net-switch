@@ -191,6 +191,7 @@ type Core struct {
 	autostart                                    any
 	offer                                        *updates.Offer
 	updateCheck                                  *updateCall
+	lastCheck                                    *updateChecked
 	lastUpdateFailure                            string
 	lastStatus                                   string
 	revision                                     uint64
@@ -203,6 +204,7 @@ type Core struct {
 	failureTimes                                 []int64
 	failureDirty                                 bool
 	lastFailureID                                string
+	lastFailure                                  string // the engine's words when Net Switch gave up
 	// adapterLosses are clean adapter-loss exits in the last ten minutes. The
 	// first three restart at once without touching failureTimes (spec §5.1).
 	adapterLosses []int64
@@ -352,8 +354,8 @@ func New(ctx context.Context, o Options) (*Core, error) {
 			_ = json.Unmarshal(raw["failures"], &c.failureTimes)
 			_ = json.Unmarshal(raw["adapterLosses"], &c.adapterLosses)
 			c.lastFailureID = js.Text(o.Journal.Values()["lastFailureId"])
-			if c.wanted && len(c.failureTimes) >= 5 {
-				o.Engine.Fail(fmt.Errorf("Routing stopped after five failures in ten minutes. Turn routing on to retry."))
+			if c.gaveUpLocked() {
+				o.Engine.Fail(errors.New(gaveUpText))
 				c.lastFailureID = o.Engine.Snapshot().FailureID
 				c.lastStatus = "error"
 			}
@@ -699,6 +701,17 @@ func (c *Core) statusLocked(s engine.Snapshot) {
 	c.log("%s", msg)
 }
 
+const (
+	givesUpAfter = 5 // failures in ten minutes
+	gaveUpText   = "Routing failed five times in ten minutes, so Net Switch stopped trying. Press Turn on to start it again."
+)
+
+// gaveUpLocked reports whether Net Switch stopped starting routing by itself.
+// Only turning it on again, a fresh intent, clears the failures.
+func (c *Core) gaveUpLocked() bool {
+	return c.op.ServiceMode && c.wanted && len(c.failureTimes) >= givesUpAfter
+}
+
 // recordFailureLocked counts one failed attempt: the restart backoff (spec §2:
 // 1, 2, 5, then 30 s in service mode) and, in service mode, the five-in-ten-
 // minutes latch. Callers decide what counts: an instance-ending outcome with a
@@ -716,8 +729,14 @@ func (c *Core) recordFailureLocked() {
 		}
 		c.failureTimes = append(recent, c.now())
 		c.failureDirty = true
-		if len(c.failureTimes) >= 5 {
-			c.op.Engine.Fail(fmt.Errorf("Routing stopped after five failures in ten minutes. Turn routing on to retry."))
+		if len(c.failureTimes) >= givesUpAfter {
+			if last := c.op.Engine.Snapshot().Error; last != nil {
+				c.lastFailure = *last
+			}
+			c.op.Engine.Fail(errors.New(gaveUpText))
+			if len(c.failureTimes) == givesUpAfter {
+				c.noteLocked("stopped", "", "Routing failed five times, so Net Switch is off. Your apps use Windows’ own connection now, without your limits and data caps. Open Net Switch to turn it on again.")
+			}
 		}
 	}
 	c.retryAt = c.now() + d[min(c.retryAttempts, len(d)-1)]
@@ -747,6 +766,23 @@ func (c *Core) noteLocked(kind, id, text string) {
 	if c.op.Event != nil {
 		c.op.Event(e)
 	}
+}
+
+// capEffectLocked says what happens to a line's apps once its data cap is used
+// up. The main line keeps going when no other line can take over (the end of
+// policyLocked), which costs data, so nothing may promise otherwise.
+func (c *Core) capEffectLocked(id string, routing bool) string {
+	if !routing {
+		return "Routing is off, so your PC may still use it."
+	}
+	p := c.policyLocked()
+	switch {
+	case p.Lanes[id] != id:
+		return "Its apps use other lines until the cap resets."
+	case slices.Contains(p.Blocked, id):
+		return "Its apps are paused until the cap resets, because no other line can take over."
+	}
+	return "It’s still in use, because no other line can take over."
 }
 func (c *Core) policyLocked() engine.Policy {
 	items := c.itemsLocked()
@@ -931,7 +967,7 @@ func (c *Core) Start(ctx context.Context) error {
 	return c.startQueue.Do(ctx, func() error {
 		if c.op.ServiceMode {
 			c.mu.Lock()
-			blocked := len(c.failureTimes) >= 5 || c.now() < c.retryAt || c.powerSuspended
+			blocked := c.gaveUpLocked() || c.now() < c.retryAt || c.powerSuspended
 			c.mu.Unlock()
 			if blocked {
 				return nil
@@ -1384,10 +1420,7 @@ func (c *Core) Supervise(ctx context.Context) error {
 		}
 		return nil
 	}
-	ready := (s.Status == "off" || s.Status == "error") && now >= c.retryAt
-	if c.op.ServiceMode && len(c.failureTimes) >= 5 {
-		ready = false
-	}
+	ready := (s.Status == "off" || s.Status == "error") && now >= c.retryAt && !c.gaveUpLocked()
 	c.mu.Unlock()
 	if ready {
 		// A failure or adapter loss observed this tick is durable before the

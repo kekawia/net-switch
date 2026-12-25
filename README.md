@@ -65,9 +65,15 @@ On Linux, see [Linux packages](docs/linux-packages.md).
 
 The installer isn't code-signed yet (see the
 [code signing policy](#code-signing-policy)), so Windows SmartScreen may warn
-you about it. Choose **More info**, then **Run anyway**. If you'd like to check the file
-first, each release lists its SHA-256 hashes in `SHA256SUMS.txt`, and you can
-verify it was built from this repository by GitHub Actions:
+you about it. Choose **More info**, then **Run anyway**. Some Windows 11 PCs have
+**Smart App Control** on, which blocks unsigned programs it doesn't know and
+offers no **Run anyway**. Net Switch can't be installed there until its installer
+is signed, unless you turn that protection off in **Windows Security → App &
+browser control**.
+
+If you'd like to check the file first, each release lists its SHA-256 hashes in
+`SHA256SUMS.txt`, and you can verify it was built from this repository by GitHub
+Actions:
 
 ```
 gh attestation verify NetSwitch-Setup-<version>-x64.exe -R kekawia/net-switch
@@ -102,7 +108,8 @@ gh attestation verify NetSwitch-Setup-<version>-arm64.exe -R kekawia/net-switch
 
 1. Open **Net Switch** from the Start menu. The connection Windows uses for the
    internet becomes your main line.
-2. Your other connections show up as **Add a line**. Add the ones you want.
+2. **Add a line** names the other connections it found, like "Wi-Fi (HomeNet) is
+   ready to add". Press it and add the ones you want.
 3. Press **Turn on** to start routing.
 4. In the app list, pick a line for an app to send it there. The app moves at
    once: its connections on other lines close, and it opens new ones on its new

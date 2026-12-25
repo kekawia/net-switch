@@ -3,7 +3,7 @@
   "exceptions": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "3984b17911280badbad9cad12d05107527262c965810219919f5af1f63e1cfe8",
+      "sha256": "90ef5e2a1a31d8433bc75e3482f5c66e38b744d6abd11fdb83919a7f6a0106ee",
       "matches": 1,
       "category": "historical-doc",
       "reason": "Historical architecture and retirement documentation"
@@ -164,7 +164,7 @@
     },
     {
       "path": "tests/differential/README.md",
-      "sha256": "f087af9c3ed0fd944d7d6256585d2620a101b72d6679aa71b88300bdad8e15c8",
+      "sha256": "7484731ca507b80b293f1e4965782a967f9d9cadfa89e7f2545e87cda7abd992",
       "matches": 1,
       "category": "historical-doc",
       "reason": "Historical architecture and retirement documentation"

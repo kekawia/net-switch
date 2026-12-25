@@ -3,6 +3,7 @@ package control
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/kekawia/net-switch/internal/apppath"
@@ -84,6 +85,19 @@ func TestNativePolicyDecisionEvidence(t *testing.T) {
 					}
 				} else if err != nil || d.Line != tc.decisions[i] || d.Revision != 7 {
 					t.Fatalf("%q: got %+v %v; want physical line %s revision 7", app, d, err, tc.decisions[i])
+				}
+			}
+			// What people are told about a used-up line is what its apps get.
+			for i, id := range []string{"a1", "b2", "c3"} {
+				if !c.exhausted[id] {
+					continue
+				}
+				want := map[string]string{"blocked": "Its apps are paused", id: "It’s still in use"}[tc.decisions[i]]
+				if want == "" {
+					want = "Its apps use other lines"
+				}
+				if got := c.capEffectLocked(id, true); !strings.HasPrefix(got, want) {
+					t.Fatalf("%s used up its cap and its apps go to %q, but people read %q", id, tc.decisions[i], got)
 				}
 			}
 			if _, err := compiled.Decide(platform.Owner{}, 40000, true, 1); !errors.Is(err, policy.ErrIPv6) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kekawia/net-switch/internal/usage"
 )
@@ -101,13 +102,13 @@ func TestUsageMergeNeverMixesArrivalTimedPeaks(t *testing.T) {
 		s.Peaks["a1"], s.PeaksTimed = peak, timed
 		return s
 	}
-	if got := mergeUsage(saved(32388274, false), saved(1_200_000, true), nil); got.Peaks["a1"] != 1_200_000 || !got.PeaksTimed {
+	if got := mergeUsage(saved(32388274, false), saved(1_200_000, true), nil, time.UTC); got.Peaks["a1"] != 1_200_000 || !got.PeaksTimed {
 		t.Fatal("the old file brought back a dropped peak", got.Peaks)
 	}
-	if got := mergeUsage(saved(2_000_000, true), saved(9_000_000, false), nil); got.Peaks["a1"] != 2_000_000 || !got.PeaksTimed {
+	if got := mergeUsage(saved(2_000_000, true), saved(9_000_000, false), nil, time.UTC); got.Peaks["a1"] != 2_000_000 || !got.PeaksTimed {
 		t.Fatal("arrival-timed peaks replaced timed ones", got.Peaks)
 	}
-	if got := mergeUsage(saved(3_000_000, true), saved(1_000_000, true), nil); got.Peaks["a1"] != 3_000_000 {
+	if got := mergeUsage(saved(3_000_000, true), saved(1_000_000, true), nil, time.UTC); got.Peaks["a1"] != 3_000_000 {
 		t.Fatal("timed peaks no longer merge by the higher one", got.Peaks)
 	}
 }
@@ -184,7 +185,7 @@ func TestPeaksIgnoreLANTrafficBurstsAndResetOnWiFiNetworkChange(t *testing.T) {
 	recentSaved.PeaksTimed = true
 	recentSaved.Peaks["b2"] = 3_000_000
 	recentSaved.PeakSSIDs = map[string]string{"b2": "HotelWiFi"}
-	merged := mergeUsage(oldSaved, recentSaved, nil)
+	merged := mergeUsage(oldSaved, recentSaved, nil, time.UTC)
 	if merged.Peaks["b2"] != 3_000_000 || merged.PeakSSIDs["b2"] != "HotelWiFi" {
 		t.Fatalf("mergeUsage mixed peaks across Wi-Fi SSIDs: %+v", merged)
 	}

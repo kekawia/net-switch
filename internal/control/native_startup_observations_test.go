@@ -295,6 +295,9 @@ func (c *startupFileCursor) Publication(name string, want []byte) error {
 	if err != nil {
 		return err
 	}
+	if usage, ok := a.(map[string]any); ok && name == "usage.json" {
+		delete(usage, "days") // the original kept one number per period
+	}
 	b, err := orderedTraceJSON(want)
 	if err != nil {
 		return err

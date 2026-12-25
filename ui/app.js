@@ -84,6 +84,8 @@ let ready = false;
 // The side panel: { kind: 'line', id }, { kind: 'proxy-form', id }, { kind: 'settings' }, { kind: 'apps' },
 // { kind: 'add-line' } or { kind: 'app', key }, or null.
 let panel = null;
+// The app whose panel the tray asked for, until it is open.
+let wantedApp = null;
 // The place being typed in an app's panel: { site, port, line }.
 let placeDraft = null;
 // The apps in the Start menu, for choosing a line before an app has run:
@@ -100,8 +102,6 @@ const drafts = { label: null, cap: null, probeTargets: null, limit: null };
 let proxyDraft = null;
 let proxyTest = null;
 let advancedOpen = false;
-// What the last Check now found: { result, version }, or null before one.
-let lastUpdateCheck = null;
 // Shares being set by hand, by line id, until the server has them.
 let shareDraft = null;
 let sendingShares = false;
@@ -154,6 +154,11 @@ function initWebViewSession() {
     let msg = event && event.data;
     if (typeof msg === 'string') {
       try { msg = JSON.parse(msg); } catch { return; }
+    }
+    if (msg?.type === 'netswitch-focus-app') {
+      wantedApp = msg.path;
+      openWantedApp();
+      return;
     }
     if (!msg || msg.type !== 'netswitch-session' || typeof msg.token !== 'string' || !msg.token) return;
     if (webViewFallback) { clearTimeout(webViewFallback); webViewFallback = null; }
@@ -954,7 +959,7 @@ function updateCard(card, line, index) {
     bar.style.setProperty('--used', String(fraction));
     bar.dataset.level = line.exhausted || fraction >= 1 ? 'full' : 'ok';
     setText(usage, capShort(line));
-    usage.dataset.tip = usageText(line);
+    usage.dataset.tip = [usageText(line), line.exhausted ? lineNote(line) : ''].filter(Boolean).join('. ');
   } else if (!usage.hidden) {
     setText(usage, usageText(line));
     delete usage.dataset.tip;
@@ -1034,11 +1039,17 @@ function canAddProxy() {
   return state.mode !== 'proxy' && allLines().length < 8;
 }
 
+// "Wi-Fi (HomeNet) is ready to add." for what was found on this PC.
+function readyText(candidates) {
+  const names = candidates.map((item) => (item.ssid ? `${item.label} (${item.ssid})` : item.label));
+  return `${listText(names)} ${names.length === 1 ? 'is' : 'are'} ready to add.`;
+}
+
 // The dashed tile after the cards. With only one line it fills the row and
-// says how to get another.
+// says which connection is ready, or how to get another.
 function renderAddCard(lineCount) {
   const candidates = state.candidates ?? [];
-  const show = candidates.length > 0 || lineCount === 1 || canAddProxy();
+  const show = candidates.length > 0 || lineCount <= 1 || canAddProxy();
   if (!show) {
     addCard?.remove();
     addCard = null;
@@ -1054,17 +1065,21 @@ function renderAddCard(lineCount) {
     });
   }
   if (addCard.parentNode !== els.lines || addCard.nextSibling) els.lines.append(addCard);
-  const wide = lineCount === 1;
-  const signature = String(wide);
+  const wide = lineCount <= 1;
+  const found = candidates.length ? readyText(candidates) : null;
+  const signature = JSON.stringify([wide, found]);
   if (addCard.dataset.signature === signature) return;
   addCard.dataset.signature = signature;
   addCard.toggleAttribute('data-wide', wide);
+  addCard.toggleAttribute('data-found', Boolean(found));
+  // Beside other cards there is only room for the words over it.
+  setAttr(addCard, 'data-tip', wide ? null : found);
   const parts = [h('span', { class: 'ico', 'data-icon': 'add', 'aria-hidden': 'true' }), h('span', { text: 'Add a line' })];
   if (wide) {
     parts.push(
       h('span', {
         class: 'add-line-text',
-        text: 'Plug in a Wi-Fi stick or another network cable, or connect a phone with USB tethering. It shows up here.',
+        text: found ?? 'Plug in a Wi-Fi stick or another network cable, or connect a phone with USB tethering. It shows up here.',
       }),
     );
   }
@@ -1141,7 +1156,7 @@ function buildAddLinePanel() {
     );
   }
   return [
-    panelHead('Add a line', routingOn() && candidates.length ? 'Routing restarts for a moment' : null, 'add'),
+    panelHead('Add a line', null, 'add'),
     h('div', { class: 'panel-body' }, panelError(), sections),
   ];
 }
@@ -1522,6 +1537,70 @@ function notice(kind, text, actions = [], details = null) {
   );
 }
 
+function closeButton(onclick) {
+  return h(
+    'button',
+    { class: 'icon-button', type: 'button', 'aria-label': 'Close this message', 'data-tip': 'Close', onclick },
+    h('span', { class: 'ico', 'data-icon': 'close', 'aria-hidden': 'true' }),
+  );
+}
+
+// What Net Switch advises about Windows' settings, or changed there. Each can
+// be closed at the top of the window and stays in Settings.
+const closedAdvice = new Set(JSON.parse(localStorage.getItem('closed-advice') ?? '[]'));
+
+function saveClosedAdvice() {
+  localStorage.setItem('closed-advice', JSON.stringify([...closedAdvice]));
+}
+
+function windowsAdvice() {
+  const { setup } = state;
+  const main = mainLine();
+  const changed = [];
+  if (setup.changed.cableDefault) changed.push(`the ${main?.label ?? 'main line'} is the default connection`);
+  if (setup.changed.keepBoth) changed.push('Wi-Fi stays connected while a cable is plugged in');
+  const keepBoth = () => api('/api/setup/keep-both', {});
+  return [
+    setup.wifiBlocked && {
+      id: 'wifi-blocked',
+      kind: 'setup',
+      text: `Windows is set to block Wi-Fi while a cable is plugged in, so ${wifiName()} can’t connect.`,
+      action: () => actionButton('Allow Wi-Fi with the cable', 'Changing…', 'keep-both', keepBoth),
+    },
+    setup.cableNotDefault && main && {
+      id: 'cable-default',
+      kind: 'setup',
+      text: `When routing is off, Windows sends your internet through another line, not the ${main.label}.`,
+      action: () =>
+        actionButton(`Make the ${main.label} the default`, 'Changing…', 'cable-default', () => api('/api/setup/cable-default', {})),
+    },
+    setup.keepBothConnected && {
+      id: 'keep-both',
+      kind: 'setup',
+      text: `Windows may disconnect ${wifiName()} while a cable is plugged in, mostly after a restart.`,
+      action: () => actionButton('Keep both connected', 'Changing…', 'keep-both', keepBoth),
+    },
+    changed.length > 0 && {
+      id: `changed:${Number(setup.changed.cableDefault)}${Number(setup.changed.keepBoth)}`,
+      kind: 'done',
+      text: `Net Switch changed Windows settings: ${changed.join(', and ')}.`,
+      action: () => actionButton('Undo', 'Undoing…', 'undo', () => api('/api/setup/undo', {})),
+    },
+  ].filter(Boolean);
+}
+
+// The advice nobody closed. A change that was undone shows again when it is
+// made again; the rest stays closed, or every drop of a line would bring it back.
+function openAdvice() {
+  const advice = windowsAdvice();
+  for (const id of closedAdvice) {
+    if (!id.startsWith('changed:') || advice.some((item) => item.id === id)) continue;
+    closedAdvice.delete(id);
+    saveClosedAdvice();
+  }
+  return advice.filter((item) => !closedAdvice.has(item.id));
+}
+
 function actionButton(label, busyLabel, name, task, { quiet = false, primary = false } = {}) {
   let look = 'button';
   if (quiet) look = 'button button-quiet';
@@ -1662,7 +1741,7 @@ function renderNotices() {
     if (update) list.push(update);
   }
   if (state && !unreachable && !outdated) {
-    const { routing, setup } = state;
+    const { routing } = state;
     if (routing.status === 'error' && routing.error) {
       const [first, ...rest] = routing.error.split('\n');
       // Once Net Switch has stopped trying, Turn on in the top bar is the retry.
@@ -1729,8 +1808,13 @@ function renderNotices() {
       for (const line of allLines()) {
         if (!line.exhausted || !line.cap) continue;
         const other = standIn(line);
-        const where = other ? ` Its apps use the ${other.label} until the cap resets ${resetText(line)}.` : ` It is used again ${resetText(line)}.`;
-        const used = notice('cap', `The ${line.label} has used its ${formatData(line.cap.bytes)} for ${periodWord(line.cap)}.${where}`, [
+        // The main line keeps going when nothing can take over, which costs data.
+        const where = other
+          ? `Its apps use the ${other.label} until the cap resets ${resetText(line)}.`
+          : line.blocked
+            ? `Its apps are paused until the cap resets ${resetText(line)}, because no other line can take over.`
+            : `It’s still in use, because no other line can take over. The cap resets ${resetText(line)}.`;
+        const used = notice('cap', `The ${line.label} has used its ${formatData(line.cap.bytes)} for ${periodWord(line.cap)}. ${where}`, [
             h('button', {
               class: 'button',
               type: 'button',
@@ -1748,39 +1832,13 @@ function renderNotices() {
         list.push(used);
       }
     }
-    const main = mainLine();
-    if (setup.wifiBlocked) {
-      list.push(
-        notice('setup', `Windows is set to block Wi-Fi while a cable is plugged in, so ${wifiName()} can’t connect.`, [
-          actionButton('Allow Wi-Fi with the cable', 'Changing…', 'keep-both', () => api('/api/setup/keep-both', {})),
-        ]),
-      );
-    }
-    if (setup.cableNotDefault && main) {
-      list.push(
-        notice('setup', `When routing is off, Windows sends your internet through another line, not the ${main.label}.`, [
-          actionButton(`Make the ${main.label} the default`, 'Changing…', 'cable-default', () =>
-            api('/api/setup/cable-default', {}),
-          ),
-        ]),
-      );
-    }
-    if (setup.keepBothConnected) {
-      list.push(
-        notice('setup', `Windows may disconnect ${wifiName()} while a cable is plugged in, mostly after a restart.`, [
-          actionButton('Keep both connected', 'Changing…', 'keep-both', () => api('/api/setup/keep-both', {})),
-        ]),
-      );
-    }
-    const changed = [];
-    if (setup.changed.cableDefault) changed.push(`the ${main?.label ?? 'main line'} is the default connection`);
-    if (setup.changed.keepBoth) changed.push('Wi-Fi stays connected while a cable is plugged in');
-    if (changed.length) {
-      list.push(
-        notice('done', `Net Switch changed Windows settings: ${changed.join(', and ')}.`, [
-          actionButton('Undo', 'Undoing…', 'undo', () => api('/api/setup/undo', {})),
-        ]),
-      );
+    for (const { id, kind, text, action } of openAdvice()) {
+      const close = closeButton(() => {
+        closedAdvice.add(id);
+        saveClosedAdvice();
+        render();
+      });
+      list.push(notice(kind, text, [action(), close]));
     }
     if (state.usageError) {
       list.push(
@@ -1797,7 +1855,14 @@ function renderNotices() {
   const routingErrorShown =
     Boolean(state && !unreachable && !outdated && state.routing?.status === 'error' && state.routing?.error) &&
     (failedAction === 'routing-on' || failedAction === 'retry' || failedAction === 'restart');
-  if (actionError && !panel && !routingErrorShown) list.push(notice('error', actionError));
+  if (actionError && !panel && !routingErrorShown) {
+    const close = closeButton(() => {
+      actionError = null;
+      failedAction = null;
+      render();
+    });
+    list.push(notice('error', actionError, [close]));
+  }
 
   const signature = JSON.stringify([list.map((item) => item.dataset.noticeKey ?? item.textContent), busyAction]);
   if (els.notices.dataset.signature !== signature) {
@@ -2151,7 +2216,15 @@ function routeBlockedFor(app) {
 // can't close connections for, such as a Windows service, can't be cut off:
 // it keeps the button's room, so the choices line up with the other rows.
 function lineControl(app, options, useList) {
-  if (!app.switchable) return [h('span', { class: 'cant-move', text: 'Can’t be moved' })];
+  if (!app.switchable) {
+    return [
+      h('span', {
+        class: 'cant-move',
+        text: 'Can’t be moved',
+        'data-tip': 'Net Switch can’t tell which program this is. It’s often a virtual machine, WSL or Docker.',
+      }),
+    ];
+  }
   const trouble = chosenLineTrouble(app);
   const canCut = Boolean(app.reconnectable);
   const choices = useList
@@ -2225,6 +2298,21 @@ function placeLabel(place) {
   return [place.site || 'Any site', portText(place)].filter(Boolean).join(' · ');
 }
 
+// The folder an app's file is in, as short as it can be to tell the app from
+// others with its name: "2.1.4" or "Beta\bin". Empty when no other has the name.
+function tellingFolder(app) {
+  const separator = app.path?.includes('/') ? '/' : '\\';
+  const folders = (item) => item.path.split(separator).slice(0, -1);
+  const others = state.apps.filter((item) => item.key !== app.key && item.name === app.name && item.path).map(folders);
+  if (!app.path || !others.length) return '';
+  const own = folders(app);
+  for (let count = 1; count <= own.length; count += 1) {
+    const end = own.slice(-count).join(separator);
+    if (!others.some((other) => other.slice(-count).join(separator) === end)) return end;
+  }
+  return '';
+}
+
 function updateRow(row, app, options, useList) {
   const { parts } = row;
   const iconSignature = `${app.hasIcon}|${app.name}`;
@@ -2233,6 +2321,7 @@ function updateRow(row, app, options, useList) {
     row.signature.icon = iconSignature;
   }
   setText(parts.name, app.name);
+  setAttr(parts.open, 'data-tip', app.path || null);
   parts.open.disabled = !hasPanel(app);
   if (app.blocked) row.node.dataset.blocked = '';
   else delete row.node.dataset.blocked;
@@ -2242,20 +2331,23 @@ function updateRow(row, app, options, useList) {
   const skipsVpn = Boolean(main?.vpn && main.onlyChosen === false && pinned && !pinned.vpn);
   parts.badge.hidden = !skipsVpn;
 
-  // Under the name: its speed limit, where its places go, and UDP a proxy line
-  // refused. A cut-off app has no speed to limit.
+  // Under the name: its folder when another app has the same name, its speed
+  // limit, where its places go, and UDP a proxy line refused. A cut-off app has
+  // no speed to limit.
+  const folder = tellingFolder(app);
   const limited = Boolean(app.limit?.on) && !app.blocked;
   const pausedLimit = Boolean(app.limit) && !app.limit.on && !app.blocked;
   const limit = limited ? `Limited to ${limitText(app.limit)}` : pausedLimit ? `Limit paused (${limitText(app.limit)})` : '';
   const places = placesSummary(app);
   const udpDrop = Number(app.unsupportedUdp) || 0;
   const udpText = udpDrop > 0 ? `${udpDrop} UDP refused · TCP-only proxy` : '';
-  const subSignature = JSON.stringify([limit, places, udpText]);
+  const subSignature = JSON.stringify([folder, limit, places, udpText]);
   if (row.signature.sub !== subSignature) {
+    const lead = [folder && `Folder ${folder}`, limit].filter(Boolean).join(' · ');
     const rest = [places?.text, udpText].filter(Boolean).join(' · ');
-    parts.sub.hidden = !limit && !rest;
+    parts.sub.hidden = !lead && !rest;
     parts.sub.replaceChildren(
-      limit && rest ? `${limit} · ` : limit,
+      lead && rest ? `${lead} · ` : lead,
       ...(places?.colors ?? []).map((color) => h('span', { class: 'place-dot', 'data-color': String(color), 'aria-hidden': 'true' })),
       rest,
     );
@@ -2392,7 +2484,10 @@ function renderEmpty(isEmpty) {
   const status = state.routing.status === 'error' && !routingWanted() ? 'off' : state.routing.status;
   let signature = '';
   let text = '';
-  if (status === 'off') {
+  if (status === 'off' && routingWanted() && allLines().length === 0) {
+    signature = 'no line';
+    text = 'Net Switch has no line yet. Add one above, and routing starts by itself.';
+  } else if (status === 'off') {
     signature = 'off';
     text = 'Routing is off. Every app uses Windows’ normal connection.';
   } else if (status === 'starting') {
@@ -2463,6 +2558,15 @@ function openAppPanel(key) {
   render();
 }
 
+// The tray's Change button asks for an app's panel, sometimes before the
+// window has its first reading.
+function openWantedApp() {
+  if (!wantedApp || !state) return;
+  const app = knownApp(wantedApp);
+  wantedApp = null;
+  if (app && hasPanel(app)) openAppPanel(app.key);
+}
+
 // Opens an app's panel with its download limit ready to type in.
 function openLimit(app) {
   openAppPanel(app.key);
@@ -2480,9 +2584,10 @@ function openAppsPanel() {
   loadInstalled();
 }
 
-// Asked once per window; the server keeps the list for a few minutes.
+// Asked each time the panel opens, since a program may have been installed
+// meanwhile. The list from before stays on screen until the new one is there.
 async function loadInstalled() {
-  if (loadingInstalled || installed) return;
+  if (loadingInstalled) return;
   loadingInstalled = true;
   installedError = null;
   render();
@@ -2490,7 +2595,7 @@ async function loadInstalled() {
     const answer = await api('/api/installed-apps');
     installed = Array.isArray(answer) ? answer : (answer?.apps ?? []);
   } catch (error) {
-    installedError = error.message;
+    if (!installed) installedError = error.message;
   } finally {
     loadingInstalled = false;
     render();
@@ -3011,7 +3116,7 @@ function buildAppPanel(app) {
   );
 
   // Under its name: what it does right now, kept up to date in place (renderPanel).
-  const head = panelHead(app.name, null, appIcon(app));
+  const head = panelHead(app.name, app.path || null, appIcon(app));
   head.querySelector('.panel-title').append(h('p', { class: 'panel-detail', 'data-live': 'rate', hidden: true }));
   return [head, h('div', { class: 'panel-body' }, panelError(), lineSection, buildLimitSection(app, busy), placesSection)];
 }
@@ -3041,7 +3146,7 @@ function panelHead(title, detail, icon = null, color = null) {
     'header',
     { class: 'panel-head' },
     picture,
-    h('div', { class: 'panel-title' }, h('h2', { id: 'panel-title', text: title }), detail ? h('p', { class: 'panel-detail', text: detail }) : null),
+    h('div', { class: 'panel-title' }, h('h2', { id: 'panel-title', text: title }), detail ? h('p', { class: 'panel-detail', 'data-tip-cut': '', text: detail }) : null),
     h(
       'button',
       {
@@ -3700,7 +3805,13 @@ function buildCapControls(line, busy, meteredHelp) {
         id: 'line-cap',
         name: 'Data cap',
         // How much is used so far, kept current while the panel is open.
-        help: line.cap ? capUsedText(line) : drafts.cap ? null : 'Stop using this line for a while once it has used a set amount.',
+        help: line.cap
+          ? capUsedText(line)
+          : drafts.cap
+            ? null
+            : line.main
+              ? 'Use your other lines for a while once this one has used a set amount. If none of them works, this one keeps going.'
+              : 'Stop using this line for a while once it has used a set amount.',
         checked: editing,
         busy: busyAction === 'line-cap-off',
         disabled: busy,
@@ -3812,7 +3923,7 @@ function buildCapControls(line, busy, meteredHelp) {
   return data;
 }
 
-function buildRemoveConfirm(line, index, main, restartNote, busy) {
+function buildRemoveConfirm(line, index, main, busy) {
   const nextDefault = line.id === main?.id ? (primaryPhysLine()?.id !== line.id ? primaryPhysLine() : allLines().find((item) => item.id !== line.id)) : main;
   const goes = nextDefault
     ? line.id === main?.id
@@ -3822,7 +3933,7 @@ function buildRemoveConfirm(line, index, main, restartNote, busy) {
   return h(
     'div',
     { class: 'confirm' },
-    h('p', { text: `Stop using ${isVirtualLine(line) ? line.label : `the ${line.label}`}? ${goes}${restartNote}`.trim() }),
+    h('p', { text: `Stop using ${isVirtualLine(line) ? line.label : `the ${line.label}`}? ${goes}`.trim() }),
     h(
       'div',
       { class: 'confirm-actions' },
@@ -3857,7 +3968,6 @@ function buildLinePanel(line) {
   const main = mainLine();
   const phys = primaryPhysLine();
   const busy = Boolean(busyAction);
-  const restartNote = routingOn() ? ' Routing restarts for a moment.' : '';
   const where = line.vpn
     ? `${line.alias} · ${lineUp(line) ? 'Connected' : 'Disconnected'}`
     : lineWhereText(line);
@@ -4012,7 +4122,7 @@ function buildLinePanel(line) {
             'section',
             { class: 'panel-section' },
             confirmingRemove
-              ? buildRemoveConfirm(line, index, main, restartNote, busy)
+              ? buildRemoveConfirm(line, index, main, busy)
               : h(
                   'div',
                   { class: 'setting' },
@@ -4050,7 +4160,7 @@ function buildLinePanel(line) {
           'section',
           { class: 'panel-section' },
           confirmingRemove
-            ? buildRemoveConfirm(line, index, main, restartNote, busy)
+            ? buildRemoveConfirm(line, index, main, busy)
             : h(
                 'div',
                 { class: 'setting' },
@@ -4104,7 +4214,7 @@ function buildLinePanel(line) {
               h('p', {
                 class: 'setting-help',
                 id: 'make-main-help',
-                text: `Apps you haven’t put on a line use ${isVirtualLine(main) ? main.label : `the ${main.label}`} now.${restartNote}`,
+                text: `Apps you haven’t put on a line use ${isVirtualLine(main) ? main.label : `the ${main.label}`} now.`,
               }),
             ),
             h('button', {
@@ -4147,7 +4257,7 @@ function buildLinePanel(line) {
   sections.push(h('section', { class: 'panel-section' }, data));
 
   const remove = confirmingRemove
-    ? buildRemoveConfirm(line, index, main, restartNote, busy)
+    ? buildRemoveConfirm(line, index, main, busy)
     : h(
         'div',
         { class: 'setting' },
@@ -4237,20 +4347,36 @@ function updateChecksValue() {
   return typeof value === 'boolean' ? value : null;
 }
 
+// "today at 14:32" or "on December 20".
+function whenText(at) {
+  const date = new Date(at);
+  if (date.toDateString() === new Date().toDateString()) {
+    return `today at ${date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+  }
+  return `on ${date.toLocaleDateString([], { month: 'long', day: 'numeric' })}`;
+}
+
+// What is known about newer versions, and since when.
+function updateCheckText() {
+  const offer = state.update ?? state.skippedUpdate;
+  const { at, result } = state.updateCheck ?? {};
+  if (busyAction === 'update-check') return 'Checking…';
+  if (updateBusy()) return 'Updating…';
+  if (offer) {
+    const how = offer.packageManager ? ' Update with your package manager.' : '';
+    return `Net Switch ${offer.version} is out.${state.update ? '' : ' You chose Not now.'}${how}`;
+  }
+  if (result === 'failed') return 'Couldn’t reach GitHub. Check your connection and try again.';
+  return result === 'latest' ? `Up to date, checked ${whenText(at)}` : 'Not checked yet';
+}
+
 // Check now, and what it found. A newer release can be installed right here;
 // the notice in the window offers it too.
 function updateCheckRow() {
   const checking = busyAction === 'update-check';
-  const found = lastUpdateCheck;
-  let text = 'Up to date';
-  if (checking) text = 'Checking…';
-  else if (updateBusy()) text = 'Updating…';
-  else if (state.update) text = `Net Switch ${state.update.version} is out.${state.update.packageManager ? ' Update with your package manager.' : ''}`;
-  else if (found?.result === 'failed') text = 'Couldn’t reach GitHub. Check your connection and try again.';
-  const update =
-    !checking && !updateBusy() && state.update && !state.update.packageManager
-      ? availableUpdateAction(state.update)
-      : null;
+  const text = updateCheckText();
+  const offer = state.update ?? state.skippedUpdate;
+  const update = !checking && !updateBusy() && offer && !offer.packageManager ? availableUpdateAction(offer) : null;
   return h(
     'div',
     // What the last check found belongs to the switch above it.
@@ -4268,11 +4394,7 @@ function updateCheckRow() {
         'aria-disabled': busyAction || updateBusy() ? 'true' : null,
         onclick: () => {
           if (busyAction || updateBusy()) return;
-          run('update-check', async () => {
-            const answer = await api('/api/update/check', {});
-            lastUpdateCheck = answer.check ?? null;
-            return answer;
-          });
+          run('update-check', () => api('/api/update/check', {}));
         },
       }),
     ),
@@ -4316,6 +4438,20 @@ function buildSettingsPanel() {
           onToggle: () => run('update-checks', () => api('/api/settings', { checkForUpdates: !checks })),
         }),
         updateCheckRow(),
+      ),
+    );
+  }
+
+  const advice = windowsAdvice();
+  if (advice.length) {
+    sections.push(
+      h(
+        'section',
+        { class: 'panel-section' },
+        h('h3', { class: 'field-label', text: 'Windows settings' }),
+        advice.map(({ text, action }) =>
+          h('div', { class: 'setting' }, h('div', { class: 'setting-text' }, h('p', { class: 'setting-help', text })), action()),
+        ),
       ),
     );
   }
@@ -4543,7 +4679,7 @@ function panelView(line, app) {
       return {
         signature: JSON.stringify([
           'apps',
-          installed?.length ?? null,
+          installed?.map((app) => [app.identity ?? app.path, app.name, Boolean(app.hasIcon)]) ?? null,
           installedError,
           appQuery,
           pickedApp,
@@ -4569,7 +4705,18 @@ function panelView(line, app) {
       };
     default:
       return {
-        signature: JSON.stringify(['settings', state.settings, state.updateChecks, state.mode, state.version, state.update?.version ?? null, lastUpdateCheck, busyAction, actionError, failedAction]),
+        signature: JSON.stringify([
+          'settings',
+          state.settings,
+          state.updateChecks,
+          state.mode,
+          state.version,
+          updateCheckText(),
+          windowsAdvice().map((item) => item.text),
+          busyAction,
+          actionError,
+          failedAction,
+        ]),
         build: buildSettingsPanel,
       };
   }
@@ -4722,6 +4869,7 @@ async function poll() {
   // A reading that was under way when Net Switch quit must not redraw over the closed screen.
   if (closed) return;
   render();
+  openWantedApp();
   if (!outdated) {
     pollTimer = setTimeout(poll, 1000);
     return;

@@ -50,6 +50,13 @@ func replayNativeUsageSuffix(t *testing.T, c *Core, e *nativeStartupEngine, cloc
 	combined := trace.Name == "combiningNoOpenLine"
 	blockedFlows := trace.Name == "capBlockedAndMainException" || combined
 	populated := movedTrace || blockedFlows
+	// The original promised other lines even when every line was used up.
+	corrected := map[string]string{}
+	if !movedTrace {
+		const promised = " has used its data cap. Its apps use other lines until the cap resets."
+		corrected["Ethernet"+promised] = "Ethernet has used its data cap. It’s still in use, because no other line can take over."
+		corrected["Wi-Fi"+promised] = "Wi-Fi has used its data cap. Its apps are paused until the cap resets, because no other line can take over."
+	}
 	selectedID := "phone-flow"
 	if blockedFlows {
 		selectedID = "blocked-flow"
@@ -405,6 +412,9 @@ func replayNativeUsageSuffix(t *testing.T, c *Core, e *nativeStartupEngine, cloc
 					}
 					ids[oldID], reverse[newID] = newID, oldID
 					value["id"] = newID
+					if text := corrected[value["text"].(string)]; text != "" {
+						value["text"] = text
+					}
 					if !reflect.DeepEqual(value, actual) {
 						t.Fatal("cap event", value, actual)
 					}
@@ -482,8 +492,9 @@ func replayNativeUsageSuffix(t *testing.T, c *Core, e *nativeStartupEngine, cloc
 			}
 			pos = end
 		case "http":
-			// Translate only previously established event IDs, never timestamps,
-			// counters, text, ordering or unrelated resource identities.
+			// Translate only previously established event IDs and the corrected
+			// cap texts, never timestamps, counters, ordering or unrelated
+			// resource identities.
 			for i := range cmp.entries {
 				if cmp.entries[i].Seq < pos {
 					continue
@@ -491,6 +502,9 @@ func replayNativeUsageSuffix(t *testing.T, c *Core, e *nativeStartupEngine, cloc
 				value, err := rewriteTraceStrings(cmp.entries[i].Value, func(s string) string {
 					if mapped := ids[s]; mapped != "" {
 						return mapped
+					}
+					if text := corrected[s]; text != "" {
+						return text
 					}
 					return s
 				})

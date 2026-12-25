@@ -122,7 +122,7 @@ func (c *Core) loadUsage() {
 	if rec != nil {
 		c.usageRecovery = rec
 		if !rec.Full && primaryErr == nil {
-			rec.Saved = mergeUsage(primary, rec.Saved, rec.First)
+			rec.Saved = mergeUsage(primary, rec.Saved, rec.First, c.op.Location)
 			rec.Full, rec.First = true, nil
 		}
 		c.usage.Saved = rec.Saved
@@ -195,7 +195,7 @@ func (c *Core) resumeUsageRecovery() error {
 	}
 	c.mu.Lock()
 	if rec != nil {
-		c.usage.Saved = mergeUsage(rec.Saved, c.usage.Saved, c.usageRecovery.First)
+		c.usage.Saved = mergeUsage(rec.Saved, c.usage.Saved, c.usageRecovery.First, c.op.Location)
 		rec.Saved = c.usage.Saved
 		c.usageRecovery = rec
 	}
@@ -244,7 +244,14 @@ func addUsage(a, b uint64) uint64 {
 
 // Both inputs are owned snapshots. Recent counters retain their high-water
 // marks; only the overlapping first generation is subtracted from the sum.
-func mergeUsage(old, recent usage.Saved, first *usage.Routed) usage.Saved {
+func mergeUsage(old, recent usage.Saved, first *usage.Routed, location *time.Location) usage.Saved {
+	// Before the totals are merged: a record without days takes them from there.
+	for id := range old.Lines {
+		days := recent.DaysOf(id, location)
+		for day, bytes := range old.DaysOf(id, location) {
+			days[day] += bytes
+		}
+	}
 	for id, entry := range old.Lines {
 		now, exists := recent.Lines[id]
 		if !exists || entry.PeriodStart > now.PeriodStart {
@@ -341,7 +348,7 @@ func (c *Core) saveUsage(retry bool) error {
 		primary, err := c.readPrimaryUsage()
 		if err == nil {
 			c.mu.Lock()
-			c.usage.Saved = mergeUsage(primary, c.usage.Saved, rec.First)
+			c.usage.Saved = mergeUsage(primary, c.usage.Saved, rec.First, c.op.Location)
 			rec.Full, rec.First = true, nil
 			c.mu.Unlock()
 			progress = true

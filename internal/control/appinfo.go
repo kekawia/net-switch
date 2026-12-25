@@ -99,7 +99,9 @@ func (c *Core) InstalledApps(ctx context.Context) (any, error) {
 		}
 		c.installedCached = list
 		c.installedCachedSession = session
-		c.installedExpires = c.now() + 5*60000
+		// Long enough for a burst of requests, too short to miss a program
+		// somebody installs and then looks for.
+		c.installedExpires = c.now() + 15000
 	}
 	b, err := js.Marshal(c.installedCached)
 	c.installedMu.Unlock()

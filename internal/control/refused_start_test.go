@@ -3,8 +3,9 @@ package control
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
+
+	"github.com/kekawia/net-switch/internal/control/engine"
 )
 
 // Spec §2: every failed start attempt counts toward the backoff (1, 2, 5, then
@@ -50,9 +51,18 @@ func TestRefusedStartsBackOffAndLatch(t *testing.T) {
 			t.Fatalf("refusal %d was not counted: %v", i+2, c.failureTimes)
 		}
 	}
-	s := e.Snapshot()
-	if s.Status != "error" || s.Error == nil || !strings.Contains(*s.Error, "five failures") {
-		t.Fatalf("fifth refusal did not latch: %+v", s)
+	// The window says so, with the engine's words behind Details, and offers
+	// Turn on. The engine kept running and answers with a status of its own, which
+	// took the sentence away again within five seconds until 1.2.4.
+	routing := func() map[string]any { return c.State()["routing"].(map[string]any) }
+	want := gaveUpText + "\n" + e.refuse.Error()
+	for _, answer := range []engine.Snapshot{e.Snapshot(), {Status: "error", Error: ptr("native: refused")}, {Status: "off"}} {
+		e.mu.Lock()
+		e.s = answer
+		e.mu.Unlock()
+		if r := routing(); r["status"] != "error" || r["wanted"] != false || r["retryAt"] != nil || *r["error"].(*string) != want {
+			t.Fatalf("after giving up, with the engine at %q: %v, %q", answer.Status, r, *r["error"].(*string))
+		}
 	}
 	clock.advance(10 * 60000)
 	for poll := 0; poll < 3; poll++ {
@@ -61,6 +71,9 @@ func TestRefusedStartsBackOffAndLatch(t *testing.T) {
 	if starts() != 5 {
 		t.Fatal("latched routing retried on its own", starts())
 	}
+	if len(c.events) != 1 || c.events[0]["kind"] != "stopped" {
+		t.Fatal("giving up needs one notification", c.events)
+	}
 	// Turning routing on again is a fresh intent with a full budget.
 	e.refuse = nil
 	if err := c.Routing(ctx, true); err != nil {
@@ -68,6 +81,24 @@ func TestRefusedStartsBackOffAndLatch(t *testing.T) {
 	}
 	if starts() != 6 || e.Snapshot().Status != "on" || len(c.failureTimes) != 0 {
 		t.Fatalf("fresh intent after the latch: starts=%d status=%s failures=%v", starts(), e.Snapshot().Status, c.failureTimes)
+	}
+	if r := routing(); r["status"] != "on" || r["wanted"] != true || r["error"].(*string) != nil {
+		t.Fatalf("turned on again: %v", r)
+	}
+}
+
+// People read a sentence first; the program's own words stay behind Details.
+func TestRoutingErrorStartsWithASentence(t *testing.T) {
+	c, e, _, _ := testCore(t, map[string]any{"lines": testLines()})
+	for problem, want := range map[string]string{
+		"context canceled":                "Routing stopped because something went wrong.\ncontext canceled",
+		"Open: The system can't find it.": "Routing stopped because something went wrong.\nOpen: The system can't find it.",
+		"This PC’s security rules stop Net Switch.\nsocket: permission denied": "This PC’s security rules stop Net Switch.\nsocket: permission denied",
+	} {
+		e.Fail(errors.New(problem))
+		if got := *c.State()["routing"].(map[string]any)["error"].(*string); got != want {
+			t.Errorf("%q shows as %q", problem, got)
+		}
 	}
 }
 

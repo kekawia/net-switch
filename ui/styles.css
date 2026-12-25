@@ -1062,6 +1062,11 @@ body[data-stale] .notices {
   text-wrap: pretty;
 }
 
+/* A connection is there and only needs a click. */
+.add-line[data-found] .add-line-text {
+  color: var(--ink);
+}
+
 /* ------------------------------------------------------------ notices */
 
 /* Notices open and close by height, so what is below slides instead of
@@ -1884,6 +1889,8 @@ body[data-stale] .notices {
   box-shadow: 0 4px 12px var(--shadow);
   color: var(--ink);
   font-size: 13px;
+  /* A file's path has no spaces to break at. */
+  overflow-wrap: anywhere;
   pointer-events: none;
   opacity: 0;
   /* Grows out of the control it names; showTip sets the point. */

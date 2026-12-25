@@ -63,8 +63,15 @@ type Counter struct {
 	TX float64 `json:"tx"`
 }
 type Saved struct {
-	Lines map[string]Entry   `json:"lines"`
-	Peaks map[string]float64 `json:"peaks"`
+	// Lines holds what each line used since its cap's period began, or since the
+	// first of the month without a cap.
+	Lines map[string]Entry `json:"lines"`
+	// Days holds each line's bytes per day, by local date, as far back as a
+	// period can reach. Lines is summed up from it, so a cap that is changed or
+	// switched off and on again still knows what was used before. Android counts
+	// its data cycles the same way.
+	Days  map[string]map[string]float64 `json:"days,omitempty"`
+	Peaks map[string]float64            `json:"peaks"`
 	// Routed holds the engine's exact per-app and per-line bytes (spec §5.10).
 	// It is absent while the temporary adapter is the engine, so that record
 	// keeps its 0.3.x shape. Caps keep counting the whole adapter.
@@ -87,7 +94,51 @@ func New(location *time.Location) *Usage {
 	return &Usage{Saved: Saved{Lines: map[string]Entry{}, Peaks: map[string]float64{}}, Counters: map[string]Counter{}, PeakAt: map[string]int64{}, Location: location}
 }
 func finite(n float64) bool { return !math.IsNaN(n) && !math.IsInf(n, 0) }
+
+// keptDays reaches back over the longest period, a month of 31 days.
+const keptDays = 32
+
+func localDate(at int64, location *time.Location) string {
+	return time.UnixMilli(at).In(location).Format(time.DateOnly)
+}
+
+// DaysOf returns a line's bytes per day, to read and to add to. A record from
+// 1.2.4 or before only knows its period's total, which goes on the day that
+// period began.
+func (s *Saved) DaysOf(id string, location *time.Location) map[string]float64 {
+	days := s.Days[id]
+	if days == nil {
+		days = map[string]float64{}
+		if entry := s.Lines[id]; entry.Bytes > 0 {
+			days[localDate(int64(entry.PeriodStart), location)] = entry.Bytes
+		}
+		if s.Days == nil {
+			s.Days = map[string]map[string]float64{}
+		}
+		s.Days[id] = days
+	}
+	return days
+}
+
 func (u *Usage) Load(saved map[string]any) {
+	if items, ok := saved["days"].(map[string]any); ok {
+		for id, v := range items {
+			days, _ := v.(map[string]any)
+			for day, v := range days {
+				bytes, ok := v.(float64)
+				if _, err := time.Parse(time.DateOnly, day); err != nil || !ok || !finite(bytes) || bytes <= 0 {
+					continue
+				}
+				if u.Days == nil {
+					u.Days = map[string]map[string]float64{}
+				}
+				if u.Days[id] == nil {
+					u.Days[id] = map[string]float64{}
+				}
+				u.Days[id][day] = bytes
+			}
+		}
+	}
 	if items, ok := saved["lines"].(map[string]any); ok {
 		for id, v := range items {
 			m, ok := v.(map[string]any)
@@ -166,6 +217,11 @@ func (u *Usage) KeepOnly(ids []string) {
 			delete(u.Lines, id)
 		}
 	}
+	for id := range u.Days {
+		if !keep[id] {
+			delete(u.Days, id)
+		}
+	}
 	for id := range u.Peaks {
 		if !keep[id] {
 			delete(u.Peaks, id)
@@ -191,12 +247,9 @@ func (u *Usage) KeepOnly(ids []string) {
 	}
 }
 func (u *Usage) Ingest(items []lines.Line, counterOf func(lines.Line) *Counter, rateOf func(lines.Line) *float64, now int64) {
+	today := localDate(now, u.Location)
 	for _, line := range items {
-		start := float64(PeriodStart(line.Cap, now, u.Location))
-		entry, exists := u.Lines[line.ID]
-		if !exists || entry.PeriodStart != start {
-			entry = Entry{0, start}
-		}
+		days := u.DaysOf(line.ID, u.Location)
 		counter := counterOf(line)
 		if counter != nil {
 			if before, ok := u.Counters[line.ID]; ok {
@@ -207,9 +260,22 @@ func (u *Usage) Ingest(items []lines.Line, counterOf func(lines.Line) *Counter, 
 				if tx < 0 {
 					tx = counter.TX
 				}
-				entry.Bytes += rx + tx
+				if rx+tx > 0 {
+					days[today] += rx + tx
+				}
 			}
 			u.Counters[line.ID] = *counter
+		}
+		start := PeriodStart(line.Cap, now, u.Location)
+		first, oldest := localDate(start, u.Location), localDate(now-keptDays*24*60*60000, u.Location)
+		entry := Entry{PeriodStart: float64(start)}
+		for day, bytes := range days {
+			// A day after today comes from a clock that was set back.
+			if day >= first && day <= today {
+				entry.Bytes += bytes
+			} else if day < oldest {
+				delete(days, day)
+			}
 		}
 		u.Lines[line.ID] = entry
 		if rateOf != nil {

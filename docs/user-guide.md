@@ -64,6 +64,9 @@ The list below shows each app that is using the internet, busiest first, with
 its speeds and its line. The order holds still while your mouse is over the
 list, so a row never moves away as you reach for it.
 
+Point at an app's name to see where its file is. When two apps have the same
+name, their folders are shown under it.
+
 "App" means one program file: all of Chrome, not one tab. Windows background
 services share one program, so they show as one row. You can give that row a
 line, but its open connections stay where they are, and it can't be cut off,
@@ -80,8 +83,9 @@ built-in Wi-Fi, a USB Wi-Fi adapter, or a phone with USB tethering.
 - **The main line** is the first one. Apps you haven't given a line use it. On
   the first run it is the connection Windows uses for the internet, cable or
   not.
-- **Add a line** appears when another connection is available. Adding,
-  removing or reordering lines restarts routing for a moment.
+- **Add a line** says which other connections are ready, like "Wi-Fi (HomeNet)
+  is ready to add". Press it to add one. You can add, remove and reorder lines
+  while routing is on.
 - **Click a line** to rename it, make it the main line, mark it as metered,
   keep it for the apps you choose, give it a data cap, or remove it. Removing a
   line puts its apps back on the main line, or on **Shared** while combining.
@@ -290,9 +294,11 @@ The checks use addresses rather than names, so a check never depends on
 looking up a name through another line. If those addresses are blocked where
 you are, change them under **Settings → Advanced → Test sites**.
 
-If routing stops by itself or can't start, Net Switch starts it again after 5
-seconds, then 15, 30, and every minute after that. **Turn off** always wins:
-nothing restarts routing you turned off.
+If routing stops by itself or can't start, Net Switch starts it again after 1
+second, then 2, 5 and 30. After five failures in ten minutes it stops trying and
+shows a notification: your apps use Windows' own connection, without your limits
+and data caps, until you press **Turn on**. **Turn off** always wins: nothing
+restarts routing you turned off.
 
 ## Phone data and caps
 
@@ -311,8 +317,11 @@ Three settings on a line help with a phone's data plan:
   use your other lines, and its checks stop so they use no more of it. If no
   other line can take its apps, their new connections are refused until the
   cap resets. The main line is the exception: with no other line up it keeps
-  working, since refusing it would cut your whole internet. The count includes
-  everything on that adapter, not only Net Switch's traffic.
+  working, since refusing it would cut your whole internet, and the window says
+  that it's still in use. The count includes everything on that adapter, not only
+  Net Switch's traffic. You can change the cap, or switch it off and on again,
+  without losing the count: Net Switch keeps how much each line used per day for
+  the last month.
 
 ## The tray icon
 
@@ -328,7 +337,7 @@ down stays faint, and all the cells turn gray while routing is off.
     **+1 more line** opens the window;
   - the **Combine lines** switch;
   - the three busiest apps. With up to four choices, pick an app's line right
-    there; with more, **Change** opens the window;
+    there; with more, **Change** opens that app in the window;
   - **Turn on** or **Turn off** for routing, and **Quit**.
 
   Click the icon again, press Esc or click elsewhere to close it. The window
@@ -336,10 +345,11 @@ down stays faint, and all the cells turn gray while routing is off.
 - **Right-click it** for **Open Net Switch**, **Show line notifications** and
   **Quit Net Switch**.
 
-When a line goes down, comes back, uses up its data cap or can be used again,
-Windows shows a notification. Clicking it opens Net Switch. A line that keeps
-dropping and coming back notifies at most every 30 seconds, with its latest
-news. To stop them, untick **Show line notifications**.
+When a line goes down, comes back, uses up its data cap or can be used again, or
+when Net Switch gives up on routing after five failures, Windows shows a
+notification. Clicking it opens Net Switch. A line that keeps dropping and coming
+back notifies at most every 30 seconds, with its latest news. To stop them,
+untick **Show line notifications**.
 
 If the icon first appears under the ^ arrow, drag it onto the taskbar once.
 
@@ -354,6 +364,9 @@ Net Switch may offer two changes, each with its own button:
   a cable is plugged in. Without it, Windows may drop the Wi-Fi adapter. If
   Windows is already set to block Wi-Fi with a cable, the button says **Allow
   Wi-Fi with the cable**.
+
+Close the message if you don't want the change now. It stays in **Settings**,
+under **Windows settings**, and so does **Undo**.
 
 Before changing anything, Net Switch saves how it was. **Undo** in the window
 puts it back. So does uninstalling, which asks first (see
@@ -512,6 +525,9 @@ window's **Settings**.
 - One connection always uses one line (see [Combining](#combining-your-lines)).
 - Traffic to devices on your own networks (router pages, printers, other PCs)
   isn't routed or listed per app. The line meters include it.
+- Virtual machines, WSL and Docker can't have a line of their own. Windows
+  doesn't tell Net Switch which program their traffic belongs to, so it shows up
+  as **Unknown app** and goes where apps without a line go.
 - Speeds are sampled once a second, so very short connections are undercounted.
 - Net Switch is built and tested on Windows 11 x64 with one Ethernet adapter and
   one USB Wi-Fi adapter. Other setups (Windows 10, VPN software, phone
@@ -520,8 +536,8 @@ window's **Settings**.
 
 ## Troubleshooting
 
-- **The window says routing couldn't start.** Press **Details** in the message
-  to see why. Net Switch also tries again by itself (see
+- **The window says routing stopped.** Press **Details** in the message to see
+  why. Net Switch also tries again by itself, up to five times (see
   [When a line drops](#when-a-line-drops)). If it keeps failing, make a
   [problem report](#problem-reports).
 - **A message says any program can change the C: drive.** See

@@ -581,6 +581,14 @@ func TestUpdateOfferAndSettingsAndNotifier(t *testing.T) {
 	if UpdateOffer(map[string]any{"update": nil}) != nil {
 		t.Fatal("accepted nil update")
 	}
+	for phase, running := range map[string]bool{"": false, "current": false, "available": false, "failed": false, "downloading": true, "applying": true, "rolling-back": true} {
+		if got := UpdateRunning(map[string]any{"updateStatus": map[string]any{"phase": phase}}); got != running {
+			t.Errorf("an update at %q runs: %v", phase, got)
+		}
+	}
+	if UpdateRunning(map[string]any{}) {
+		t.Error("an update runs without a status")
+	}
 
 	dir := t.TempDir()
 	damaged := filepath.Join(dir, "damaged.json")
@@ -613,6 +621,7 @@ func TestUpdateOfferAndSettingsAndNotifier(t *testing.T) {
 	e7 := evt("e7", "up", "p2x1", "Wi-Fi stick is back.")
 	e8 := evt("e8", "down", "ph01", "Phone is down: it isn\u2019t connected.")
 	e9 := evt("e9", "cap-reset", "ph01", "Phone can be used again: its data cap has reset.")
+	e10 := evt("e10", "stopped", "", "Routing failed five times, so Net Switch is off.")
 
 	steps := map[int]struct {
 		enabled bool
@@ -627,6 +636,7 @@ func TestUpdateOfferAndSettingsAndNotifier(t *testing.T) {
 		50: {false, []LineEvent{e1, e2, e3, e4, e5, e6, e7, e8}},
 		60: {true, []LineEvent{e1, e2, e3, e4, e5, e6, e7, e8}},
 		70: {true, []LineEvent{e1, e2, e3, e4, e5, e6, e7, e8, e9}},
+		75: {true, []LineEvent{e1, e2, e3, e4, e5, e6, e7, e8, e9, e10}},
 	}
 	var notifier EventNotifier
 	start := time.Date(2026, 10, 17, 0, 0, 0, 0, time.UTC)
@@ -658,6 +668,7 @@ func TestUpdateOfferAndSettingsAndNotifier(t *testing.T) {
 		{9, "e4", "Line down", true},
 		{39, "e7", "Line back", false},
 		{70, "e9", "Data cap reset", false},
+		{75, "e10", "Net Switch is off", true},
 	}
 	if !reflect.DeepEqual(shown, want) {
 		t.Fatalf("notifier shown=%+v want %+v", shown, want)

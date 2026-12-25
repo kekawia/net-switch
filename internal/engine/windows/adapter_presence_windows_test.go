@@ -91,15 +91,19 @@ func TestAdapterPresenceUsesPnPAndBothIPFamilies(t *testing.T) {
 		{"v6-error", 7, nil, false, nil, windows.ERROR_NOT_FOUND, windows.ERROR_ACCESS_DENIED, true},
 		{"replacement-guid", 7, []adapterRow{{wintun.DefaultGUID, "NetSwitch", 8}}, false, nil, windows.ERROR_NOT_FOUND, windows.ERROR_NOT_FOUND, true},
 		{"replacement-alias", 7, []adapterRow{{"foreign", "NetSwitch", 7}}, false, nil, windows.ERROR_NOT_FOUND, windows.ERROR_NOT_FOUND, true},
-		{"unknown-luid", 0, []adapterRow{{wintun.DefaultGUID, "NetSwitch", 7}}, false, nil, windows.ERROR_NOT_FOUND, windows.ERROR_NOT_FOUND, true},
 		{"fresh-install", 0, nil, false, nil, windows.ERROR_NOT_FOUND, windows.ERROR_NOT_FOUND, false},
+		{"installed-again-row-lingers", 0, []adapterRow{{wintun.DefaultGUID, "NetSwitch", 7}}, false, nil, windows.ERROR_NOT_FOUND, windows.ERROR_NOT_FOUND, false},
+		{"unrecorded-device", 0, []adapterRow{{wintun.DefaultGUID, "NetSwitch", 7}}, true, nil, windows.ERROR_NOT_FOUND, windows.ERROR_NOT_FOUND, true},
+		{"unrecorded-ip", 0, []adapterRow{{wintun.DefaultGUID, "NetSwitch", 7}}, false, nil, nil, windows.ERROR_NOT_FOUND, true},
+		{"unrecorded-twice", 0, []adapterRow{{wintun.DefaultGUID, "NetSwitch", 7}, {wintun.DefaultGUID, "NetSwitch", 8}}, false, nil, windows.ERROR_NOT_FOUND, windows.ERROR_NOT_FOUND, true},
+		{"unrecorded-foreign-alias", 0, []adapterRow{{"foreign", "NetSwitch", 7}}, false, nil, windows.ERROR_NOT_FOUND, windows.ERROR_NOT_FOUND, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			present, err := adapterPresent(wintun.DefaultGUID, "NetSwitch", tc.luid, tc.rows,
 				func() (bool, error) { return tc.pnp, tc.pnpErr }, func(luid uint64, family uint16) error {
 					calls++
-					if luid != tc.luid {
+					if luid != 7 {
 						t.Fatal("wrong interface identity")
 					}
 					if family == windows.AF_INET {
@@ -109,6 +113,9 @@ func TestAdapterPresenceUsesPnPAndBothIPFamilies(t *testing.T) {
 				})
 			if present != tc.want || (!present && err != nil) {
 				t.Fatal(present, err)
+			}
+			if tc.luid == 0 && present && err == nil {
+				t.Fatal("a working adapter nobody recorded was taken over")
 			}
 			if !present && tc.luid != 0 && calls != 2 {
 				t.Fatal("did not confirm both families", calls)

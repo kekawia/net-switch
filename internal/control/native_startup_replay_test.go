@@ -277,6 +277,14 @@ func (c *nativeTraceComparator) Observe(seq int, kind string, actual json.RawMes
 	if err != nil {
 		return fail(err)
 	}
+	if answer, ok := a.(map[string]any); ok && kind == "api" {
+		if body, ok := answer["body"].(map[string]any); ok {
+			// The original couldn't say when it last looked for updates, nor
+			// which one somebody had hidden.
+			delete(body, "updateCheck")
+			delete(body, "skippedUpdate")
+		}
+	}
 	b, err := orderedTraceJSON(want.Value)
 	if err != nil {
 		return fail(err)

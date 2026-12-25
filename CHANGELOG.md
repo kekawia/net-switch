@@ -28,6 +28,23 @@ change behavior.
 - **The installer leaves other files alone.** If you installed Net Switch in a
   folder with other files, only administrators could change those from then on.
   It now offers you another folder.
+- **The window names the connection that's ready.** With a cable and Wi-Fi both
+  connected, it asked new people to plug in a Wi-Fi stick or another cable. Now it
+  says "Wi-Fi (HomeNet) is ready to add".
+- **A used-up data cap says what really happens.** When your main line has used
+  its cap and no other line can take over, it stays in use, or your whole internet
+  would stop. The window and the notification said its apps use other lines.
+- **Changing a data cap keeps the count.** Switching a daily cap off and on, or
+  moving the day a monthly one starts over, set the count back to zero.
+- **You hear about it when Net Switch gives up on routing.** After five failed
+  starts it stops trying, and your apps use Windows' own connection, without your
+  limits and caps. You now get a notification, and the window keeps saying so.
+- **Smaller things in the window.** Two apps with the same name show their
+  folders. Messages about Windows settings can be closed and stay in **Settings**.
+  **Settings** says when it last looked for updates instead of "Up to date"
+  without knowing. **Change** in the tray panel opens that app. **Add an app** finds
+  programs you installed since Net Switch started. When routing fails you read a
+  sentence first, with the technical words under **Details**.
 - **There's a [privacy page](PRIVACY.md).** It says what Net Switch keeps on your
   PC, what it sends, and how to delete everything.
 

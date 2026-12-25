@@ -37,13 +37,14 @@ func (c *Core) Poll(ctx context.Context) error {
 		}
 		return &m.counter
 	}, nil, now)
-	next := c.usage.Exhausted(items, now)
+	before := c.exhausted
+	c.exhausted = c.usage.Exhausted(items, now)
 	for _, l := range items {
-		if next[l.ID] && !c.exhausted[l.ID] {
-			c.noteLocked("exhausted", l.ID, l.Label+" has used its data cap. Its apps use other lines until the cap resets.")
+		if c.exhausted[l.ID] && !before[l.ID] {
+			c.noteLocked("exhausted", l.ID, l.Label+" has used its data cap. "+c.capEffectLocked(l.ID, s.Status == "on"))
 			c.closePending[l.ID] = true
 			c.log("%s reached its data cap", l.Label)
-		} else if !next[l.ID] && c.exhausted[l.ID] {
+		} else if !c.exhausted[l.ID] && before[l.ID] {
 			c.noteLocked("cap-reset", l.ID, l.Label+" can be used again: its data cap has reset.")
 			delete(c.closePending, l.ID)
 			if ln := c.lanes[l.ID]; ln != nil && ln.health.Up != nil && *ln.health.Up {
@@ -52,7 +53,6 @@ func (c *Core) Poll(ctx context.Context) error {
 			c.log("%s's data cap reset", l.Label)
 		}
 	}
-	c.exhausted = next
 	if now-c.outsideAt > 5000 {
 		c.outside.Reset()
 	}
@@ -1076,6 +1076,13 @@ type updateCall struct {
 	result string
 }
 
+// updateChecked is when GitHub was last asked for a newer version, and what
+// came of it, so the window doesn't call a PC up to date without knowing.
+type updateChecked struct {
+	At     int64  `json:"at"`
+	Result string `json:"result"`
+}
+
 func (c *Core) checkUpdateNow(ctx context.Context) string {
 	var offer *updates.Offer
 	var err error
@@ -1095,6 +1102,7 @@ func (c *Core) checkUpdateNow(ctx context.Context) string {
 			c.log("could not check for updates: %s", reason)
 		}
 		c.lastUpdateFailure = reason
+		c.lastCheck = &updateChecked{c.now(), "failed"}
 		return "failed"
 	}
 	if offer != nil && (c.offer == nil || c.offer.Version != offer.Version) {
@@ -1102,8 +1110,9 @@ func (c *Core) checkUpdateNow(ctx context.Context) string {
 	}
 	c.offer = offer
 	c.lastUpdateFailure = ""
+	c.lastCheck = &updateChecked{c.now(), "latest"}
 	if offer != nil {
-		return "available"
+		c.lastCheck.Result = "available"
 	}
-	return "latest"
+	return c.lastCheck.Result
 }
