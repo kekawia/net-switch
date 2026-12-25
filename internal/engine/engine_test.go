@@ -114,6 +114,35 @@ func TestStartRollbackAndDisconnectLifetime(t *testing.T) {
 	}
 }
 
+// Turned off while routing was still starting: the start is undone, and the
+// window must not say meanwhile that something went wrong.
+func TestAStartThatWasGivenUpIsNoError(t *testing.T) {
+	config := policy.Config{Lines: []platform.Line{{ID: "A"}}}
+	r := policy.Revision{N: 1, Hash: policy.Hash(config), Config: config}
+	for _, withCard := range []bool{false, true} {
+		ctx, giveUp := context.WithCancel(context.Background())
+		open := func(ctx context.Context) (platform.TunDevice, error) {
+			giveUp()
+			if !withCard {
+				return nil, ctx.Err()
+			}
+			return testfake.NewTun(), nil
+		}
+		e := New(context.Background(), Dependencies{OpenTun: open, Routes: &givenUpRoutes{}, Dialer: testfake.Dialer{}, Owners: &testfake.Owners{}}, flows.Defaults(), nil)
+		if _, err := e.Start(ctx, r); !errors.Is(err, context.Canceled) {
+			t.Fatal("the start wasn't given up:", err)
+		}
+		if state, _ := e.LiveState(); state != "off" || e.LastError() != "" {
+			t.Errorf("with a card %t: %s %q", withCard, state, e.LastError())
+		}
+	}
+}
+
+// givenUpRoutes notices the end of a start, as the real ones do.
+type givenUpRoutes struct{ testfake.Routes }
+
+func (*givenUpRoutes) Prepare(ctx context.Context, _ []platform.Line) error { return ctx.Err() }
+
 func TestNativeErrorStatusSurvivesStopUntilTheNextStart(t *testing.T) {
 	routes := &testfake.Routes{Fail: "capture"}
 	e := New(context.Background(), Dependencies{OpenTun: func(context.Context) (platform.TunDevice, error) { return testfake.NewTun(), nil }, Routes: routes, Dialer: testfake.Dialer{}, Owners: &testfake.Owners{}}, flows.Defaults(), nil)

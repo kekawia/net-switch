@@ -328,7 +328,7 @@ if (wv) {
 		t.Fatalf("win.Open: %v", err)
 	}
 
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(browserStart)
 	got401 := false
 	gotRefreshed := false
 	for !got401 || !gotRefreshed {
@@ -441,7 +441,7 @@ func TestWindowWaitsForOlderWindowInWebView2(t *testing.T) {
 	case <-oldAsked:
 	case r := <-oldFallback:
 		t.Fatalf("the older window fell back: %s", r)
-	case <-time.After(20 * time.Second):
+	case <-time.After(browserStart):
 		t.Fatalf("the older window never asked for its page: %s", startStage(old))
 	}
 
@@ -458,13 +458,19 @@ func TestWindowWaitsForOlderWindowInWebView2(t *testing.T) {
 	case <-asked:
 	case r := <-fallback:
 		t.Fatalf("the newer window gave up after the older one closed: %s", r)
-	case <-time.After(20 * time.Second):
+	case <-time.After(browserStart):
 		t.Fatalf("the newer window never asked for its page: %s", startStage(win))
 	}
 	exitWatch := watchWebViewBrowserExit(t, win)
 	defer exitWatch.close(t)
 	exitWatch.waitForController(t)
 }
+
+// browserStart is how long WebView2's own program may take to start and ask for
+// the page. On a machine whose processors other tests fill, 20 s was too short
+// twice (2026-12-16 and 12-25, "browser ready = false"). A proxy search, which
+// cost real windows 21 s, is looked for by its switch, not by the time.
+const browserStart = time.Minute
 
 // startStage says how far WebView2 got, for a test that gave up on its page.
 func startStage(win *WebView2Window) (stage string) {

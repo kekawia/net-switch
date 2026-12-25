@@ -170,7 +170,7 @@ func sayCannotStart(failed error) {
 			showWarning("Net Switch isn't running, and only the Windows account that set it up can start it.", windows.MB_OK|front)
 			return
 		}
-		text := "Net Switch can't open, because its background service doesn't start. Until it does, your apps use the normal internet connection.\n\n"
+		text := "Net Switch can't open, because its background service doesn't start. Until it does, your apps use Windows' normal connection.\n\n"
 		if !service.StillStarting(failed) {
 			text += "Details: " + failed.Error() + "\n\n"
 		}

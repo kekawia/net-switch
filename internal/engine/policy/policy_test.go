@@ -266,6 +266,8 @@ func TestWhatAVPNCannotCarryGoesOutNextToIt(t *testing.T) {
 	chosen.Lines = []platform.Line{{ID: "cable"}, {ID: "vpn", VPN: true, LeftOut: base.Lines[0].LeftOut}, {ID: "wifi"}}
 	carried := base
 	carried.AppLines = map[string]string{"wireguard": "wifi"}
+	capped := base
+	capped.Blocked, capped.AppLines = []string{"cable"}, map[string]string{"updater": "cable"}
 	server6 := Destination{AddrPort: netip.MustParseAddrPort("[2001:db8::7]:51820")}
 	for _, test := range []struct {
 		name   string
@@ -280,6 +282,8 @@ func TestWhatAVPNCannotCarryGoesOutNextToIt(t *testing.T) {
 		{"nor while the VPN is down", down, tunnel, 51820, server, "cable"},
 		{"they take over with the main line", moved, tunnel, 51820, server, "wifi"},
 		{"they stay on the line somebody put the VPN on", carried, tunnel, 51820, server, "wifi"},
+		{"a used-up data cap doesn't cut the VPN off", capped, tunnel, 51820, server, "cable"},
+		{"but it does the apps on that line", capped, platform.Owner{AppID: "updater"}, 50000, elsewhere, ErrBlocked.Error()},
 		{"other apps get nowhere near its server", down, browser, 50000, server, ErrBlocked.Error()},
 		{"an app reaches what the VPN leaves out", base, browser, 50000, leftOut, "cable"},
 		{"also while the VPN is down", down, browser, 50000, leftOut, "cable"},

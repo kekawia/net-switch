@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -257,6 +259,32 @@ func trustedImageDirectory(path string) error {
 		}
 	}
 	return nil
+}
+
+// RemoveImages removes what the workers of a Control that has ended ran from:
+// their folders, and their rules in Windows' firewall. Control doesn't wait for
+// its last workers when it stops. The next one cleans up after it, but after an
+// uninstall there is none.
+func RemoveImages(ctx context.Context) error {
+	root, err := imageRoot()
+	if err != nil {
+		return err
+	}
+	for {
+		imageRecovery.Lock()
+		err := recoverWorkerImages()
+		imageRecovery.Unlock()
+		left, _ := filepath.Glob(filepath.Join(root, imagePrefix+"*"))
+		if len(left) == 0 {
+			return err
+		}
+		// A worker ends a moment after the service that started it.
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, fmt.Errorf("still there: %s", strings.Join(left, ", ")))
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func recoverWorkerImages() error {

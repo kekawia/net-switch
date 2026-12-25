@@ -745,7 +745,7 @@ func (c *Core) recordFailureLocked() {
 			}
 			c.op.Engine.Fail(errors.New(gaveUpText))
 			if len(c.failureTimes) == givesUpAfter {
-				c.noteLocked("stopped", "", "Routing failed five times, so Net Switch is off. Your apps use "+c.words("Windows’ own connection", "your normal connection")+" now, without your limits and data caps. Open Net Switch to turn it on again.")
+				c.noteLocked("stopped", "", "Routing failed five times, so Net Switch is off. Your apps use "+c.words("Windows’ normal connection", "your normal connection")+" now, without your limits and data caps. Open Net Switch to turn it on again.")
 			}
 		}
 	}
@@ -789,6 +789,8 @@ func (c *Core) capEffectLocked(id string, routing bool) string {
 	switch {
 	case p.Lanes[id] != id:
 		return "Its apps use other lines until the cap resets."
+	case slices.ContainsFunc(p.Lines, func(l lines.Line) bool { return l.ID == id && !l.AllowsFallback() }):
+		return "Its apps are paused until the cap resets."
 	case slices.Contains(p.Blocked, id):
 		return "Its apps are paused until the cap resets, because no other line can take over."
 	}
@@ -1766,6 +1768,9 @@ func (c *Core) followAdapters() error {
 					ln.missingReads++
 				}
 				addr := vpnFound != nil && vpnFound["connected"] == true
+				if addr {
+					c.tryVPNLocked(items[i], items)
+				}
 				hadAddr := ln.health.HadAddress != nil && *ln.health.HadAddress
 				if ln.health.Up == nil || hadAddr != addr || (!addr && *ln.health.Up) {
 					ln.health.LastPollAt = nil

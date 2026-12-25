@@ -2100,7 +2100,7 @@ func (f *firstInstall) failed(cause error) error {
 func (f *firstInstall) undo() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := service.Uninstall(ctx); err != nil {
+	if err := uninstallServices(ctx); err != nil {
 		return err
 	}
 	for _, name := range []string{"current", "netswitch-desktop.exe", "assets", "updates", filepath.Base(f.versionDir)} {

@@ -52,8 +52,9 @@ Each card also shows:
 
 - its health: the round trip of its last internet check, **Online** before the
   first check (or while routing is off), or what's wrong: **No internet**,
-  **No address**, **No route**, or **Checking…** while a line that just came
-  back waits for a check to pass;
+  **No address**, **No route**, **Disconnected** for a VPN or proxy that is off,
+  **Cap reached**, or **Checking…** while a line that just came back waits for a
+  check to pass;
 - which line its apps are using while it is down;
 - **Main** on the main line, **Metered** on a line that costs data, and the
   data it has used.
@@ -87,14 +88,18 @@ lines](#vpn-and-proxy-lines)).
   the first run it is the connection Windows uses for the internet, cable or
   not.
 - **Add a line** says which other connections are ready, like "Wi-Fi (HomeNet)
-  is ready to add". Press it to add one. You can add, remove and reorder lines
-  while routing is on.
+  is ready to add". Press it to add one. You can add and remove lines, and choose
+  another main line, while routing is on.
 - **Click a line** to rename it, make it the main line, mark it as metered,
-  keep it for the apps you choose, give it a data cap, or remove it. Removing a
-  line puts its apps back on the main line, or on **Shared** while combining.
+  keep it for the apps you choose, give it a data cap once it's metered, or
+  remove it. Removing a line puts its apps back on the main line, or on
+  **Shared** while combining.
 
 The order of your lines matters when one drops: its apps move to the next line
-in that order that works (see [When a line drops](#when-a-line-drops)).
+in that order that works (see [When a line drops](#when-a-line-drops)). The line
+you last made the main one comes first, then the one before it, then the others
+as you added them. To put a line second, make it the main line, then make your
+old main line the main one again.
 
 If Windows renames an adapter (after a driver update, or a USB adapter in
 another port), Net Switch follows it. A line whose adapter is missing may just
@@ -270,10 +275,10 @@ is missing, two checks in a row (about two seconds), so one bad reading from
 Windows doesn't move anything.
 
 While routing is on with two lines or more, Net Switch also checks each line's
-internet through that line. Every 15 seconds it opens a connection to `1.1.1.1`
-or `8.8.8.8` and closes it again, a few hundred bytes. Only when that fails does
-it run a small HTTPS test (about 6 KB) to confirm, every 5 seconds until the
-line passes. A line that is connected but reaches nothing (a phone with mobile
+internet through that line. Every 15 seconds it opens a connection to `1.1.1.1`,
+`8.8.8.8` or `9.9.9.9`, in turns, and closes it again, a few hundred bytes. Only
+when that fails does it run a small HTTPS test (about 6 KB) to confirm, every 5
+seconds until the line passes. A line that is connected but reaches nothing (a phone with mobile
 data off, a router whose own internet is down) counts as down after three
 failed tests in a row, and as back after two passes. A line whose address has
 just come back counts as back only once a test passes: a phone or router often
@@ -299,8 +304,8 @@ you are, change them under **Settings → Advanced → Test sites**.
 
 If routing stops by itself or can't start, Net Switch starts it again after 1
 second, then 2, 5 and 30. After five failures in ten minutes it stops trying and
-shows a notification: your apps use Windows' own connection, without your limits
-and data caps, until you press **Turn on**. **Turn off** always wins: nothing
+shows a notification: your apps use Windows' normal connection, without your
+limits and data caps, until you press **Turn on**. **Turn off** always wins: nothing
 restarts routing you turned off.
 
 ## Phone data and caps
@@ -523,6 +528,10 @@ An installed copy uses four places:
 | `%ProgramData%\Net Switch` | Routing settings, usage, Windows undo records, service logs (see [Problem reports](#problem-reports)) and update recovery records (administrators only) |
 | `%ProgramData%\Net Switch Engine Ownership` | The routing engine's lock and its notes about Net Switch's own network adapter (administrators only) |
 
+While it runs, there are also two folders called `NetSwitchWorker-…` in
+`%ProgramData%`: small parts of Net Switch that read your network with fewer
+rights run from there. Uninstalling removes them.
+
 Settings from older versions, with a cable and a second connection, become two
 lines the first time a newer version starts, with every app keeping its line.
 
@@ -536,10 +545,13 @@ with Windows. It asks two things first: whether to undo the Windows settings Net
 Switch changed, and whether to delete your lines, app choices and usage as well.
 
 - **No** to deleting keeps the two folders in `%ProgramData%`. Install Net
-  Switch again and everything is as you left it. An uninstall that asks nothing,
-  like `winget uninstall`, keeps them too.
+  Switch again, press **Turn on**, and everything is as you left it. An uninstall
+  that asks nothing, like `winget uninstall`, keeps them too.
 - **Yes** deletes both folders. If undoing the Windows settings fails, they stay
   anyway, so that installing Net Switch again can still undo them.
+
+The Wintun network driver stays in Windows, because other VPN programs may use it
+too.
 
 Versions up to 1.2.4 delete the first folder without asking. Your per-user files
 in `%LOCALAPPDATA%\Net Switch` always stay. Delete that folder if you don't want
@@ -612,7 +624,7 @@ window's **Settings**.
   as administrator and run:
 
   ```powershell
-  Stop-Service NetSwitch, NetSwitchEngine
+  Stop-Service NetSwitch
   ```
 
   Routing stops and every app uses Windows' normal connection again. Net Switch
