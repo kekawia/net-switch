@@ -233,6 +233,7 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 		defer watch.Stop()
 		returned := make(chan uint64)
 		go probe.receive(run, returned)
+		traffic := false
 		var pause powerPause
 		events := service.Events(ctx)
 		service.SupervisionProgress()
@@ -271,6 +272,12 @@ func nativeEngineService(ctx context.Context, ready func(), c Config, report fun
 				if result = probe.stateAnswered(state); result != nil {
 					log(result.Error())
 					break watching
+				}
+				if probe.loaded != traffic {
+					traffic = probe.loaded
+					if err := p.prioritize(traffic); err != nil {
+						log("native child priority: " + err.Error())
+					}
 				}
 			case <-watch.C:
 				if pause.expired(nativeAwake()) {
