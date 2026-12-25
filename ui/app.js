@@ -1084,7 +1084,10 @@ function renderAddCard(lineCount) {
   }
   if (addCard.parentNode !== els.lines || addCard.nextSibling) els.lines.append(addCard);
   const wide = lineCount <= 1;
-  const found = candidates.length ? readyText(candidates) : null;
+  // A VPN that only leads to certain places, or keeps Net Switch out, is in the
+  // panel's list but nothing to wait for.
+  const ready = candidates.filter((item) => !item.vpn || (item.hasDefaultRoute && !heldBy()));
+  const found = ready.length ? readyText(ready) : null;
   const signature = JSON.stringify([wide, found]);
   if (addCard.dataset.signature === signature) return;
   addCard.dataset.signature = signature;
@@ -1118,21 +1121,22 @@ function buildAddLinePanel() {
   const found = candidates.length
     ? candidates.map((candidate) => {
         const adding = busyAction === `add:${candidate.alias}`;
-        const where = [candidate.alias, candidate.ssid].filter(Boolean).join(' · ');
+        const alias = candidate.alias === candidate.label ? null : candidate.alias;
+        const where = [candidate.vpn ? 'VPN' : null, alias, candidate.ssid].filter(Boolean).join(' · ');
         return h(
           'div',
           { class: 'candidate' },
           h(
             'span',
             { class: 'tile neutral', 'aria-hidden': 'true' },
-            h('span', { class: 'ico', 'data-icon': lineIcon(candidate.kind) }),
+            h('span', { class: 'ico', 'data-icon': lineIcon(candidate.kind, candidate) }),
           ),
-          h('span', { class: 'candidate-name' }, h('strong', { text: candidate.label }), h('span', { text: where })),
+          h('span', { class: 'candidate-name' }, h('strong', { text: candidate.label }), where ? h('span', { text: where }) : null),
           h('button', {
             class: 'button button-primary',
             type: 'button',
             text: adding ? 'Adding…' : 'Add',
-            'aria-label': `Add ${candidate.label} (${where})`,
+            'aria-label': where ? `Add ${candidate.label} (${where})` : `Add ${candidate.label}`,
             'aria-disabled': busy ? 'true' : null,
             'data-focus': `add:${candidate.alias}`,
             onclick: async () => {
@@ -1802,14 +1806,18 @@ function renderNotices() {
     if (routing.status === 'on') {
       for (const line of allLines()) {
         if (!isVirtualLine(line) || !line.blocked || line.exhausted) continue;
-        if (!line.main && blockedAppsCount(line) === 0) continue;
+        // The notification's own words (internal/control/vpn_proxy.go).
+        let what = `${line.label} is off.`;
+        if (line.proxy) what = `${line.label} isn’t working.`;
+        else if (line.problem === 'no internet') what = `${line.label} doesn’t reach the internet.`;
+        const who = line.onlyChosen === false ? 'your apps' : 'the apps on it';
         const fallbackTarget =
           allLines().find((item) => !isVirtualLine(item) && lineUp(item) && !item.strict && !item.exhausted) ??
           primaryPhysLine();
         list.push(
           notice(
             'error',
-            `${line.label} is off. Apps on it are blocked so nothing leaks.`,
+            `${what} Net Switch is blocking ${who} so nothing leaks.`,
             fallbackTarget && fallbackTarget.id !== line.id
               ? [
                   actionButton(`Use ${fallbackTarget.label}`, 'Switching…', `fallback:${line.id}`, () =>
