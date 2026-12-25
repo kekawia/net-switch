@@ -80,11 +80,11 @@ func nativeLateAnswers(t *testing.T, ctx context.Context, fixture tunFixture, da
 	said := ""
 	b, err := os.ReadFile(filepath.Join(data, "NetSwitchEngine.log"))
 	for _, line := range strings.Split(string(b), "\n") {
-		if strings.Contains(line, "tests through the card: newest answered one sent") {
-			said = line
+		if _, tests, ok := strings.Cut(line, "tests through the card: "); ok {
+			said, _, _ = strings.Cut(tests, "; private questions")
 		}
 	}
-	if err != nil || said == "" || strings.Contains(said, ", 0 answered too late") {
+	if err != nil || !strings.HasPrefix(said, "newest answered one sent") || strings.Contains(said, " 0 answered too late") {
 		t.Fatal("the log does not say that the answers came late", said, err)
 	}
 	t.Logf("NATIVE_LATE_ANSWERS survived=30s longest_round_trip=%s ended_and_direct_after=%s log=%q", longest, recovery.elapsed(), said)
