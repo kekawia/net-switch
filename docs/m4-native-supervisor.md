@@ -287,17 +287,23 @@ ever ended the engine.
 
 | Child below the compilers | 1.2.4 | Now |
 | --- | --- | --- |
-| Healthy engine ended | in 5 of 6 runs, after 23 to 57 s of load | 5 times in 6 runs of 240 s, each after one half was silent for over 18 s |
-| The same answers judged by 1.2.4's rule | | 26 times |
-| Routing on again after a crash | 12 to 45 s, or not within two minutes | 4.5 to 19 s |
-| Routing off, turned off during a start | 26 and 35 s | 1.4 and 5.2 s |
-| Normal internet after a freeze | 23 s | 19 s |
+| Healthy engine ended | in 5 of 6 runs, after 23 to 57 s of load | 11 times in 10 runs of 240 s, each after one half was silent for over 18 s |
+| The same answers judged by 1.2.4's rule | | 45 times |
+| Routing on again after a crash | 12 to 45 s, or not within two minutes | 4.5 to 37 s, the middle one 15 s |
+| Routing off, turned off during a start | 26 and 35 s | 0.6 to 5.6 s |
+| Normal internet after a freeze | 23 s | 14 to 19 s |
+
+Control's renewal of the engine's lease follows the same idea. It gives up on an
+answer after 20 seconds, but on an overloaded PC it waits for the whole 30: in
+one of the first eight runs a single renewal took longer than 20, no new
+connection got its answers in time, and a healthy engine stopped routing when
+the lease was over.
 
 Tried and not shipped: raising the child, with traffic, from the first answer
 that takes over 100 ms on an overloaded PC until ten seconds without overload.
-Below the compilers no engine was ended, and an app's round trip through the
-card went from 0.6 s and 5.9 s (nine of ten; x64 and ARM64) to 69 ms and 35 ms,
-at worst from 20 s to 1.7 s. Among equals on x64 it went from 93 to 71 ms, and
+Below the compilers no engine was ended in two runs, and an app's round trip
+through the card went from 0.6 s and 5.9 s (nine of ten; x64 and ARM64) to 69 ms
+and 35 ms, at worst from 20 s to 1.7 s. Among equals on x64 it went from 93 to 71 ms, and
 the same connections moved 9.9 instead of 4.6 MB/s. It needs the installed
 speed comparison before it can ship: that test fills the processors itself.
 
