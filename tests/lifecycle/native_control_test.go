@@ -424,7 +424,7 @@ func TestNativeControlCutover(t *testing.T) {
 				// is the fifth in ten minutes with the child crash above: the
 				// latch must hold (spec §2) until the owner turns routing on.
 				latched := waitRouting(t, c, "five failures latch routing off", 45*time.Second, func(s status) bool {
-					return s.Routing == "error" && s.Error != nil && strings.Contains(*s.Error, "five failures")
+					return s.Routing == "error" && s.Error != nil && strings.Contains(*s.Error, "failed five times")
 				})
 				time.Sleep(35 * time.Second) // past the 30 s backoff step a fifth failure would get
 				if s := getStatus(t, c); s.Routing != "error" || s.Instance != latched.Instance {
