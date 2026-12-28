@@ -131,11 +131,11 @@ const lookupCounters = ['count', 'misses', 'ambiguous', 'tcpHolds', 'tcpHeldFoun
   'tcpKeyed', 'tcpKeyedMisses'];
 const lookupHistograms = ['buckets', 'snapshotBuckets', 'processBuckets', 'refreshBuckets', 'tcpReadBuckets'];
 
-async function engineOwnerLookup() {
+async function engineStats() {
   try {
     const reply = await server.api('engine-command', { method: 'stats' });
-    return (reply.engine ?? reply).ownerLookup ?? {};
-  } catch (error) { return { error: String(error) }; }
+    return reply.engine ?? reply;
+  } catch (error) { return { ownerLookup: { error: String(error) } }; }
 }
 
 function lookupSnapshot(lookup) {
@@ -157,6 +157,39 @@ function lookupDelta(before, after) {
     delta[key] = changed;
   }
   return delta;
+}
+
+// Quick reuses of one port through the engine, each held to 100 ms. A slow one
+// has to say whose it is: about 200 ms is one lost packet that was sent again,
+// and the engine, the gateway and Windows all do that. So it keeps the resent
+// segments of both stacks, both clocks, the owner lookups and the gateway's
+// trace of that connection. The engine's counters are cumulative, so taking
+// them after the loop still covers the slow one.
+async function timedReuse(args) {
+  const before = await engineStats();
+  const samples = await client('reuse', { target: responder.virtual, maxMs: 100, diagnostics: harness.diagnosticClient, ...args });
+  const after = await engineStats();
+  const slow = samples.find((sample) => sample.outcome !== 'closed' || sample.ms >= 100);
+  const seen = slow?.diagnostics;
+  for (const sample of samples) delete sample.diagnostics;
+  const [lookupBefore, lookupAfter] = [before.ownerLookup ?? {}, after.ownerLookup ?? {}];
+  const ownerLookup = { after: lookupSnapshot(lookupAfter), delta: lookupDelta(lookupBefore, lookupAfter) };
+  if (slow) {
+    const resent = (stats) => ({ segments: stats.tcpRetransmits, timeouts: stats.tcpRTOs });
+    const events = seen?.gateway?.events?.filter((event) => event.at >= slow.startedAt * 1000) ?? [];
+    const clock = ({ periodMs, ticks, maxGapMs, gaps = [] } = {}) => ({ periodMs, ticks, maxGapMs, totalGaps: gaps.length,
+      slowGaps: gaps.filter((gap) => gap.to >= (slow.startedAt - 1000) * 1000 && gap.from <= (slow.startedAt + slow.ms + 1000) * 1000) });
+    console.log(`FREEZE_GATE_SLOW_SAMPLE ${JSON.stringify({
+      attempt: slow.attempt, outcome: slow.outcome, ms: slow.ms,
+      bindRetries: slow.bindRetries, startedAt: slow.startedAt, phases: slow.phases,
+      engineResent: { before: resent(before), after: resent(after) },
+      gatewayResent: { before: events[0]?.counters, after: events.at(-1)?.counters },
+      ownerLookup: { before: lookupSnapshot(lookupBefore), ...ownerLookup },
+      clientHeartbeat: clock(seen?.clientHeartbeat), gatewayHeartbeat: clock(seen?.gateway?.heartbeat),
+      gatewayTrace: seen?.stats?.tcpTrace?.filter((row) => row.at >= (slow.startedAt - 5) * 1000),
+    })}`);
+  }
+  return { samples, slow, ownerLookup };
 }
 
 // Evidence for a flow that got no reply: engine stats (lookups, dialer, Wintun
@@ -638,8 +671,7 @@ try {
   if (!reuseReady) report.results.push({ name: 'freeze gate', label: 'baseline-defect', status: 'blocked', reason: 'Native or fixed-tuple TestISP reuse prerequisite failed; no engine conclusion is possible.' });
   for (const gap of reuseReady ? [0, 10, 100, 500] : []) {
     await observe(`freeze gate: ${gap} ms port reuse`, 'baseline-defect', async () => {
-      const samples = await client('reuse', { target: responder.virtual, count: gap ? 10 : 1000, warmup: true, gap });
-      const failure = samples.find((sample) => sample.outcome !== 'closed' || sample.ms >= 100);
+      const { samples, slow: failure } = await timedReuse({ count: gap ? 10 : 1000, warmup: true, gap });
       // The warm-up already proved a fresh connection on this tuple. Attempt
       // one is now a reuse too, so its stall is the same baseline defect.
       if (failure?.outcome === 'timeout') {
@@ -665,35 +697,12 @@ try {
     // The verified transfer is already the warm-up on this exact tuple. Keep
     // the first timed attempt immediately after it to test large-transfer reuse.
     console.log(`REUSE WARMUP (verified 100 MB transfer) ${JSON.stringify({ port: large[0].port, peerPort: large[0].peerPort, ms: large[0].ms })}`);
-    const before = await engineOwnerLookup();
-    // Same evidence options as the TestISP baseline: keep sampling past the
-    // first slow attempt, and capture the client heartbeat and gateway trace
-    // there. The engine counters are cumulative, so taking them after the loop
-    // still shows whether the slow sample sat behind an owner-lookup hold.
-    const samples = await client('reuse', { target: responder.virtual, count: 1000, reusePort: large[0].port,
-      maxMs: 100, diagnostics: harness.diagnosticClient, continueAfterSlow: true });
-    const after = await engineOwnerLookup();
+    // Unlike the short gates it samples on past a slow attempt.
+    const { samples, slow, ownerLookup } = await timedReuse({ count: 1000, reusePort: large[0].port, continueAfterSlow: true });
     const heartbeat = await client('heartbeat').catch((error) => ({ error: String(error) }));
-    const firstSlow = samples.find((sample) => sample.outcome !== 'closed' || sample.ms >= 100);
-    const gateway = firstSlow?.diagnostics;
-    for (const sample of samples) delete sample.diagnostics;
-    if (firstSlow) {
-      const gaps = gateway?.clientHeartbeat?.gaps ?? [];
-      console.log(`FREEZE_GATE_SLOW_SAMPLE ${JSON.stringify({
-        attempt: firstSlow.attempt, outcome: firstSlow.outcome, ms: firstSlow.ms,
-        bindRetries: firstSlow.bindRetries, startedAt: firstSlow.startedAt, phases: firstSlow.phases,
-        ownerLookup: { before: lookupSnapshot(before), after: lookupSnapshot(after), delta: lookupDelta(before, after) },
-        clientHeartbeat: { periodMs: gateway?.clientHeartbeat?.periodMs, ticks: gateway?.clientHeartbeat?.ticks,
-          maxGapMs: gateway?.clientHeartbeat?.maxGapMs, totalGaps: gaps.length,
-          slowGaps: gaps.filter((gap) => gap.to >= (firstSlow.startedAt - 1000) * 1000
-            && gap.from <= (firstSlow.startedAt + firstSlow.ms + 1000) * 1000) },
-        gatewayTrace: gateway?.stats?.tcpTrace?.slice(-32),
-      })}`);
-    }
     console.log(`FREEZE_GATE_SUMMARY ${JSON.stringify({ count: samples.length,
       maxMs: samples.length ? Math.max(...samples.map((sample) => sample.ms)) : null,
-      slowAttempt: firstSlow?.attempt ?? null,
-      ownerLookup: { after: lookupSnapshot(after), delta: lookupDelta(before, after) },
+      slowAttempt: slow?.attempt ?? null, ownerLookup,
       clientHeartbeat: { error: heartbeat.error, maxGapMs: heartbeat.maxGapMs, ticks: heartbeat.ticks,
         gaps: heartbeat.gaps?.length } })}`);
     if (samples.some((sample) => sample.outcome === 'timeout')) throw new BaselineDefect('Port stalls after a verified 100 MB transfer', samples);

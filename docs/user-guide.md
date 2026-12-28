@@ -465,12 +465,15 @@ From then on, any program can swap the files of other programs, so Net Switch
 can't be installed, and if it already was, it won't open. You can still
 uninstall it, but with versions 1.0 to 1.2.3 you have to close the drive first.
 
-If the installer shows you a **Fix it for me** button, press that. It changes
-back the drive or folder it names, which takes a moment, and leaves everything
-in it as it is. When other programs could change Net Switch's settings too, it
-says so, and Net Switch starts with new ones.
+Since version 1.3.1, the installer can fix this for you. Download the
+[newest one](https://github.com/kekawia/net-switch/releases/latest), run it and
+press **Fix it for me**. It changes back the drive or folder it names, which
+takes a moment, and leaves everything in it as it is. When other programs could
+change Net Switch's settings too, it says so, and Net Switch starts with new
+ones.
 
-To close the drive yourself:
+If it doesn't show that button, or you'd rather do it yourself, close the drive
+like this:
 
 1. Right-click the Start button and choose **Terminal (Admin)** on Windows 11,
    or **Windows PowerShell (Admin)** on Windows 10. Answer **Yes** when Windows

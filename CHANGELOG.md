@@ -4,7 +4,15 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
-## [Unreleased]
+## [1.3.1] - 2026-12-28
+
+If the installer stopped because any program can change your C: drive or a
+Windows folder, try this one: it can now fix that for you.
+
+To update, use **Update now** in Net Switch, or download the installer below
+and run it: `x64` for Intel and AMD PCs, `arm64` for ARM64 PCs on Windows 11.
+If Net Switch is open while you run the installer, its window and tray icon
+change over the next time you sign in to Windows.
 
 - **The installer can fix a Windows folder for you.** On some PCs, the C: drive,
   `C:\ProgramData` or `C:\Program Files` belongs to a person's account or is open
@@ -12,8 +20,20 @@ change behavior.
   Switch can't be installed there safely, and until now you had to type in six
   commands or pick another folder. Now there's a **Fix it for me** button, which
   takes a moment and leaves everything in the folder as it is.
+- **It helps when that happens later, too.** Net Switch won't open while one of
+  these folders is open to every program. Its message now sends you to the
+  installer, which fixes the folder and keeps your settings, unless other
+  programs could change them as well.
 - **Update now says when such a folder is in the way.** It only told you to try
   again, which never helped.
+
+Nothing changes on Linux in this version.
+
+The installers still aren't code-signed (see the
+[code signing policy](README.md#code-signing-policy)), so Windows SmartScreen
+may warn you: choose **More info**, then **Run anyway**. Windows 11's **Smart App
+Control** has no such choice; the [README](README.md#download) says what to do
+there.
 
 ## [1.3.0] - 2026-12-26
 
