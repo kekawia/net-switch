@@ -25,7 +25,9 @@ can open. On Linux it's in `/var/lib/netswitch`, which only root can open.
   the names of your account and your PC, program paths, the names of your lines
   and networks, and IP addresses. Each log file starts over at 5 MB, and only the
   one before it is kept. On Linux the log also goes to the system's journal. On
-  Windows a service's errors also go to Windows' event log.
+  Windows a service's errors also go to Windows' event log. If you press **Fix it
+  for me** in the installer, that log also says who could change the folder before,
+  by the ID of each account.
 - **Proxy logins:** the user name and password of proxies you added. On Windows
   they're encrypted. On Linux they aren't, but only root can read the file. Net
   Switch never sees a VPN's password. On Windows, when WireGuard tells it the

@@ -458,13 +458,19 @@ the installer says so and offers one that is:
 <!-- The installer and the window open the page at this heading: keep its name. -->
 ### When the C: drive was opened up
 
-Windows keeps the C: drive itself closed to ordinary programs. Some tools and
-guides open it to everybody ("take ownership", "full control"). From then on,
-any program can swap the files of other programs, so Net Switch can't be
-installed, and if it already was, it won't open. You can still uninstall it,
-but with versions 1.0 to 1.2.3 you have to close the drive first.
+Windows keeps the C: drive itself closed to ordinary programs, and the folders
+`C:\ProgramData` and `C:\Program Files` too. Some tools and guides open them to
+everybody, or give them to your own account ("take ownership", "full control").
+From then on, any program can swap the files of other programs, so Net Switch
+can't be installed, and if it already was, it won't open. You can still
+uninstall it, but with versions 1.0 to 1.2.3 you have to close the drive first.
 
-To close the drive again:
+If the installer shows you a **Fix it for me** button, press that. It changes
+back the drive or folder it names, which takes a moment, and leaves everything
+in it as it is. When other programs could change Net Switch's settings too, it
+says so, and Net Switch starts with new ones.
+
+To close the drive yourself:
 
 1. Right-click the Start button and choose **Terminal (Admin)** on Windows 11,
    or **Windows PowerShell (Admin)** on Windows 10. Answer **Yes** when Windows
@@ -513,9 +519,9 @@ icacls C:\ProgramData /setowner "*S-1-5-18"
 Net Switch keeps its settings in there. If other programs could change those
 too, Net Switch starts with new ones.
 
-**If the message names another folder or drive** and Net Switch is installed
-there, it was opened up afterwards. Uninstall Net Switch, then install it in
-the folder the installer suggests.
+**If the message names `C:\Program Files`, or another folder or drive**, and Net
+Switch is installed there, it was opened up afterwards. Uninstall Net Switch and
+keep your settings, then install it in the folder the installer suggests.
 
 ## Where Net Switch keeps its files
 
@@ -610,7 +616,7 @@ window's **Settings**.
   why. Net Switch also tries again by itself, up to five times (see
   [When a line drops](#when-a-line-drops)). If it keeps failing, make a
   [problem report](#problem-reports).
-- **A message says any program can change the C: drive.** See
+- **A message says any program can change the C: drive**, or a folder on it. See
   [When the C: drive was opened up](#when-the-c-drive-was-opened-up).
 - **Nothing opens when I start Net Switch.** Its background service may still
   be starting; the window opens by itself once it answers. If the service can't

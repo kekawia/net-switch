@@ -11,6 +11,7 @@ import (
 	"time"
 
 	assets "github.com/kekawia/net-switch"
+	"github.com/kekawia/net-switch/internal/control"
 	"github.com/kekawia/net-switch/internal/service"
 	"github.com/kekawia/net-switch/internal/updates"
 	"github.com/kekawia/net-switch/internal/wintrust"
@@ -78,7 +79,18 @@ func (u *controlUpdater) Dismiss(operation string) error {
 	return nil
 }
 
+// Start begins an update. A folder that was opened up while Net Switch ran is
+// named in words, because trying again would never help.
 func (u *controlUpdater) Start(ctx context.Context, version string) error {
+	err := u.start(ctx, version)
+	var refused *wintrust.Refusal
+	if errors.As(err, &refused) {
+		return &control.ClientError{Message: inWords(refused) + " Download the installer and run it: it can put that right, and it updates Net Switch too."}
+	}
+	return err
+}
+
+func (u *controlUpdater) start(ctx context.Context, version string) error {
 	if !Administrator() {
 		return errors.New("staging an update requires an administrator")
 	}

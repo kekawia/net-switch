@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,9 +17,13 @@ type fakeUpdateBackend struct {
 	status     *updates.Status
 	starts     []string
 	dismissals []string
+	refuse     error
 }
 
 func (f *fakeUpdateBackend) Start(_ context.Context, version string) error {
+	if f.refuse != nil {
+		return f.refuse
+	}
 	f.starts = append(f.starts, version)
 	f.status = &updates.Status{Operation: "operation", Phase: "downloading", Version: version}
 	return nil
@@ -64,6 +69,17 @@ func TestUpdateApplyHTTPAuthenticatesAndAcceptsOnlyTheOfferedVersion(t *testing.
 	if len(backend.starts) != 0 {
 		t.Fatal("refused request started an update")
 	}
+	// Only a reason that is meant for the person reaches the window.
+	for refuse, says := range map[error]string{
+		errors.New(`journal C:\secret: access denied`):             "Couldn’t start the update. Try again.",
+		&ClientError{Message: "Download the installer and run it."}: "Download the installer and run it.",
+	} {
+		backend.refuse = refuse
+		if w := request("/api/update/apply", "test-token", "", `{"version":"1.1.0"}`); w.Code != 400 || !strings.Contains(w.Body.String(), says) || strings.Contains(w.Body.String(), "secret") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	backend.refuse = nil
 	w := request("/api/update/apply", "test-token", "", `{"version":"1.1.0","installer":"C:/untrusted.exe","url":"https://example.com/untrusted.exe"}`)
 	if w.Code != 200 || len(backend.starts) != 1 || backend.starts[0] != "1.1.0" {
 		t.Fatal(w.Code, w.Body.String(), backend.starts)

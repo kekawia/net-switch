@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kekawia/net-switch/internal/control"
 	"github.com/kekawia/net-switch/internal/wintrust"
 	"golang.org/x/sys/windows"
 )
@@ -15,6 +16,10 @@ import (
 // somebody change them. A second drive is open from the day it is formatted.
 func TestInWords(t *testing.T) {
 	windowsDrive := filepath.VolumeName(DefaultData()) + `\`
+	programs, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const changed = " Windows doesn't come that way, so a tool or a guide probably changed it."
 	for _, test := range []struct {
 		refused wintrust.Refusal
@@ -24,12 +29,59 @@ func TestInWords(t *testing.T) {
 		{wintrust.Refusal{Path: `X:\`, Fault: wintrust.Open}, `Any program on this PC can change the X: drive itself, so a harmful one could replace Net Switch's files.`},
 		{wintrust.Refusal{Path: windowsDrive, Fault: wintrust.Open}, `Any program on this PC can change the ` + filepath.VolumeName(windowsDrive) + ` drive itself, so a harmful one could replace Net Switch's files.` + changed},
 		{wintrust.Refusal{Path: filepath.Dir(DefaultData()), Fault: wintrust.Open}, `Any program on this PC can change ` + filepath.Dir(DefaultData()) + `, so a harmful one could replace Net Switch's files.` + changed},
+		{wintrust.Refusal{Path: programs, Fault: wintrust.Open}, `Any program on this PC can change ` + programs + `, so a harmful one could replace Net Switch's files.` + changed},
 		{wintrust.Refusal{Path: `X:\`, Fault: wintrust.NoRights}, `The X: drive can't protect files, because it's formatted as exFAT or FAT32, so a harmful program could replace Net Switch's files.`},
 		{wintrust.Refusal{Path: `X:\Moved`, Fault: wintrust.Link}, `X:\Moved is a link to another folder, and Net Switch needs a real one.`},
 	} {
 		if got := inWords(&test.refused); got != test.want {
 			t.Errorf("%s:\n got %s\nwant %s", test.refused.Path, got, test.want)
 		}
+	}
+}
+
+// Setup gives a folder back to the account that Windows gave it to, so this
+// machine's own folders say who that is. It never touches any other folder.
+func TestWindowsOwner(t *testing.T) {
+	programs, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Dir(DefaultData())
+	for _, dir := range []string{data, programs, filepath.VolumeName(data) + `\`} {
+		sd, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner, _, err := sd.Owner()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := windowsOwner(strings.ToLower(dir)); got != owner.String() {
+			t.Errorf("%s would go to %q, and here it belongs to %s", dir, got, owner)
+		}
+	}
+	for _, dir := range []string{DefaultData(), filepath.Join(programs, "Net Switch"), filepath.VolumeName(data) + `\Program`, `X:\`, t.TempDir()} {
+		if got := windowsOwner(dir); got != "" {
+			t.Errorf("%s would go to %s", dir, got)
+		}
+	}
+	const want = `Any program can change it. How to fix it: run the installer yourself and choose "Fix it for me", or see ` + folderHelp
+	if got := (&folderProblem{words: "Any program can change it.", canFix: true}).Error(); got != want {
+		t.Errorf("a quiet install says %s", got)
+	}
+}
+
+// Update now names a folder that was opened up while Net Switch ran. The folder
+// this machine keeps the test's files in belongs to a person, so it will do.
+func TestUpdateNamesTheFolderInTheWay(t *testing.T) {
+	if !Administrator() {
+		t.Skip("only an administrator gets as far as looking at the folder")
+	}
+	u := &controlUpdater{ctx: t.Context(), config: Config{Data: filepath.Join(t.TempDir(), "Net Switch")}}
+	err := u.Start(t.Context(), "99.0.0")
+	var words *control.ClientError
+	if !errors.As(err, &words) || !strings.HasPrefix(words.Message, "Any program on this PC can change ") || !strings.HasSuffix(words.Message, " Download the installer and run it: it can put that right, and it updates Net Switch too.") {
+		t.Fatalf("the window would say: %v", err)
 	}
 }
 
@@ -106,7 +158,7 @@ func TestCheckFolder(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	got, err := os.ReadFile(answer)
-	want := "PROBLEM=Any program on this PC can change " + open + ", so a harmful one could replace Net Switch's files.\nINSTEAD=" + usual + "\nHELP=" + folderHelp + "\n"
+	want := "PROBLEM=Any program on this PC can change " + open + ", so a harmful one could replace Net Switch's files.\nFIX=\nINSTEAD=" + usual + "\nHELP=" + folderHelp + "\n"
 	if err != nil || string(got) != want {
 		t.Fatalf("got %q (%v), want %q", got, err, want)
 	}

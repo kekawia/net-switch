@@ -99,30 +99,13 @@ func Above(dir string) error {
 // check judges name by the rights on path. The two differ only for a folder
 // that doesn't exist yet, which takes its rights from the one it is made in.
 func check(path, name string, as role) error {
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return err
-	}
-	h, err := windows.CreateFile(p, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
-		windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	h, sd, err := open(path, 0)
 	if err != nil {
 		return err
 	}
 	defer windows.CloseHandle(h)
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		return err
-	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return linkRefused(path)
-	}
-	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
-		return err
-	}
-	if as == above && isDriveTop(h) {
-		as = driveTop
+	if as == above {
+		as = roleAbove(h)
 	}
 	err = judge(name, sd, as)
 	var refused *Refusal
@@ -130,6 +113,35 @@ func check(path, name string, as role) error {
 		refused.Fault = NoRights
 	}
 	return err
+}
+
+// open opens a file or folder itself, never what a link points to, and reads
+// who owns it and who may do what with it.
+func open(path string, access uint32) (windows.Handle, *windows.SECURITY_DESCRIPTOR, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	h, err := windows.CreateFile(p, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|access,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return 0, nil, err
+	}
+	var info windows.ByHandleFileInformation
+	err = windows.GetFileInformationByHandle(h, &info)
+	if err == nil && info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		err = linkRefused(path)
+	}
+	var sd *windows.SECURITY_DESCRIPTOR
+	if err == nil {
+		sd, err = windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	}
+	if err != nil {
+		windows.CloseHandle(h)
+		return 0, nil, err
+	}
+	return h, sd, nil
 }
 
 // judge reports whether anybody without administrator rights could change name,
@@ -145,45 +157,71 @@ func judge(name string, sd *windows.SECURITY_DESCRIPTOR, as role) error {
 	if err != nil || acl == nil {
 		return &Refusal{Path: name, Fault: Open, why: "installation has no trusted access list"}
 	}
-	dangerous := windows.ACCESS_MASK(windows.GENERIC_ALL | windows.GENERIC_WRITE | windows.WRITE_DAC | windows.WRITE_OWNER | windows.DELETE | 0x40) // FILE_DELETE_CHILD
-	switch as {
-	case ours:
-		dangerous |= windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_EA | windows.FILE_WRITE_ATTRIBUTES
-	case driveTop:
-		// Renaming or deleting a folder takes DELETE on it or FILE_DELETE_CHILD
-		// on the one above, and a drive's top folder can be neither renamed nor
-		// deleted. Windows gives everyone Modify, which includes DELETE, on a
-		// second drive, and some Windows media do so on C:\ too.
-		dangerous &^= windows.DELETE
-	}
 	for i := uint32(0); i < uint32(acl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(acl, i, &ace); err != nil {
 			return err
 		}
-		applies := ace.Header.AceFlags&windows.INHERIT_ONLY_ACE == 0
-		if as == newFolder {
-			applies = ace.Header.AceFlags&windows.CONTAINER_INHERIT_ACE != 0
+		if as.refuses(ace) {
+			return &Refusal{Path: name, Fault: Open, why: "installation is writable or replaceable by a non-administrator"}
 		}
-		if !applies || ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE {
-			continue
-		}
-		if ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE {
-			sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-			if ace.Mask&dangerous == 0 || trusted(sid) ||
-				as == newFolder && sid.IsWellKnown(windows.WinCreatorOwnerSid) ||
-				as == driveTop && appCapability(sid) {
-				continue
-			}
-		}
-		return &Refusal{Path: name, Fault: Open, why: "installation is writable or replaceable by a non-administrator"}
 	}
 	return nil
 }
 
+// dangerous are the rights with which somebody could change what has this role,
+// or put something else in its place.
+func (as role) dangerous() windows.ACCESS_MASK {
+	const deleteChild = 0x40 // FILE_DELETE_CHILD
+	rights := windows.ACCESS_MASK(windows.GENERIC_ALL | windows.GENERIC_WRITE | windows.WRITE_DAC | windows.WRITE_OWNER | windows.DELETE | deleteChild)
+	switch as {
+	case ours:
+		rights |= windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_EA | windows.FILE_WRITE_ATTRIBUTES
+	case driveTop:
+		// Renaming or deleting a folder takes DELETE on it or FILE_DELETE_CHILD
+		// on the one above, and a drive's top folder can be neither renamed nor
+		// deleted. Windows gives everyone Modify, which includes DELETE, on a
+		// second drive, and some Windows media do so on C:\ too.
+		rights &^= windows.DELETE
+	}
+	return rights
+}
+
+// refuses reports whether an entry gives such rights to anybody who isn't an
+// administrator, or is of a kind this can't read.
+func (as role) refuses(ace *windows.ACCESS_ALLOWED_ACE) bool {
+	applies := ace.Header.AceFlags&windows.INHERIT_ONLY_ACE == 0
+	if as == newFolder {
+		applies = ace.Header.AceFlags&windows.CONTAINER_INHERIT_ACE != 0
+	}
+	if !applies || ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE {
+		return false
+	}
+	if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+		return true
+	}
+	sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+	switch {
+	case ace.Mask&as.dangerous() == 0 || trusted(sid):
+		return false
+	case sid.IsWellKnown(windows.WinCreatorOwnerRightsSid):
+		// Whoever owns it, which was judged before. Some "Take Ownership" menu
+		// entries for Explorer leave this one behind.
+		return false
+	case as == newFolder && sid.IsWellKnown(windows.WinCreatorOwnerSid):
+		return false
+	case as == driveTop && appCapability(sid):
+		return false
+	}
+	return true
+}
+
+// TrustedInstaller is the account Windows keeps its own files under. It owns
+// C:\ and C:\Program Files on a PC as Windows made it.
+const TrustedInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+
 func trusted(sid *windows.SID) bool {
-	return sid != nil && (sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) || sid.IsWellKnown(windows.WinLocalSystemSid) ||
-		sid.String() == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464") // TrustedInstaller
+	return sid != nil && (sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) || sid.IsWellKnown(windows.WinLocalSystemSid) || sid.String() == TrustedInstaller)
 }
 
 // appCapability recognises what a packaged app declares it needs. Windows lets
@@ -192,6 +230,14 @@ func trusted(sid *windows.SID) bool {
 // C:\ (isolatedWin32-volumeRootMinimal), on some PCs with full control.
 func appCapability(sid *windows.SID) bool {
 	return strings.HasPrefix(sid.String(), "S-1-15-3-")
+}
+
+// roleAbove is the role of an opened folder over ours.
+func roleAbove(h windows.Handle) role {
+	if isDriveTop(h) {
+		return driveTop
+	}
+	return above
 }
 
 // isDriveTop asks Windows for the final path, because a drive letter made with

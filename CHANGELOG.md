@@ -4,6 +4,17 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
+## [Unreleased]
+
+- **The installer can fix a Windows folder for you.** On some PCs, the C: drive,
+  `C:\ProgramData` or `C:\Program Files` belongs to a person's account or is open
+  to every program, because another installer, a tool or a guide changed it. Net
+  Switch can't be installed there safely, and until now you had to type in six
+  commands or pick another folder. Now there's a **Fix it for me** button, which
+  takes a moment and leaves everything in the folder as it is.
+- **Update now says when such a folder is in the way.** It only told you to try
+  again, which never helped.
+
 ## [1.3.0] - 2026-12-26
 
 Net Switch now works where it didn't before: in new time zones, on busy PCs, next

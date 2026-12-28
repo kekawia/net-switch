@@ -43,6 +43,17 @@ func reportWarning(name string, err error) {
 	fmt.Fprintln(os.Stderr, name+":", err)
 }
 
+// ReportChange notes something that was changed about Windows itself, where
+// whoever looks after the PC would look for it.
+func ReportChange(name, what string) {
+	log, err := eventlog.Open(name)
+	if err != nil {
+		return
+	}
+	defer log.Close()
+	_ = log.Info(3, what)
+}
+
 func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, updates chan<- svc.Status) (bool, uint32) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
