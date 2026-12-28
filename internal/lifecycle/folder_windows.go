@@ -26,10 +26,13 @@ type folderProblem struct {
 	words   string
 	instead string // the nearest folder that will do; none when the drive that holds the services' data was opened up
 	inUse   bool   // a version of Net Switch is in the folder already
+	canFix  bool   // one of Windows' own folders was changed, and setup can change it back
 }
 
 func (p *folderProblem) Error() string {
 	switch {
+	case p.canFix:
+		return p.words + ` How to fix it: run the installer yourself and choose "Fix it for me", or see ` + folderHelp
 	case p.instead == "":
 		return p.words + " How to fix it: " + folderHelp
 	case p.inUse:
@@ -45,7 +48,7 @@ func checkInstallFolder(appDir, dataDir string) error {
 	var refused *wintrust.Refusal
 	switch {
 	case errors.As(err, &refused):
-		return &folderProblem{inWords(refused), safeFolder(appDir, dataDir), holdsNetSwitch(appDir)}
+		return &folderProblem{inWords(refused), safeFolder(appDir, dataDir), holdsNetSwitch(appDir), canFix(refused)}
 	case err == nil && wouldLockFiles(appDir):
 		return &folderProblem{words: appDir + " has other files in it, and with Net Switch there only administrators could change them.", instead: safeFolder(appDir, dataDir)}
 	}
@@ -84,8 +87,51 @@ func CheckFolder(appDir, dataDir, outPath string) error {
 	if !errors.As(err, &problem) {
 		return err
 	}
-	answer := fmt.Sprintf("PROBLEM=%s\nINSTEAD=%s\nHELP=%s\n", problem.words, problem.instead, folderHelp)
+	fix := ""
+	if problem.canFix {
+		fix = "Setup can change that back for you. Your files and programs stay exactly as they are."
+	}
+	answer := fmt.Sprintf("PROBLEM=%s\nFIX=%s\nINSTEAD=%s\nHELP=%s\n", problem.words, fix, problem.instead, folderHelp)
 	return errors.Join(err, writeNoFollowUserFile(outPath, []byte(answer)))
+}
+
+// FixFolder changes back the folder of Windows' own that CheckFolder refused.
+// Setup asks the person first, one folder at a time.
+func FixFolder(appDir, dataDir string) error {
+	if !Administrator() {
+		return errors.New("fixing a folder requires an administrator")
+	}
+	var refused *wintrust.Refusal
+	if err := safeToRunFrom(appDir, dataDir); !errors.As(err, &refused) || windowsOwner(refused.Path) == "" {
+		return err
+	}
+	was, err := wintrust.Secure(refused.Path, windowsOwner(refused.Path))
+	if err != nil {
+		return fmt.Errorf("Windows didn't let Setup change %s: %w", refused.Path, err)
+	}
+	// Setup keeps no log unless it is told to, and this is Windows' own folder.
+	service.ReportChange(service.Control, fmt.Sprintf("Setup took %s back from accounts without administrator rights, as the person installing asked. Its rights before: %s", refused.Path, was))
+	return nil
+}
+
+// canFix reports whether FixFolder can change a refused folder back.
+func canFix(refused *wintrust.Refusal) bool {
+	owner := windowsOwner(refused.Path)
+	return owner != "" && refused.Fault == wintrust.Open && wintrust.CanSecure(refused.Path, owner)
+}
+
+// windowsOwner is the account that Windows gives one of its own folders to, for
+// the ones that Net Switch's files and data are in. It is empty for all others.
+func windowsOwner(dir string) string {
+	data := filepath.Dir(DefaultData())
+	if strings.EqualFold(dir, data) {
+		return "S-1-5-18" // SYSTEM
+	}
+	programs, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if strings.EqualFold(dir, filepath.VolumeName(data)+`\`) || err == nil && strings.EqualFold(dir, programs) {
+		return wintrust.TrustedInstaller
+	}
+	return ""
 }
 
 func safeToRunFrom(appDir, dataDir string) error {
@@ -128,7 +174,7 @@ func inWords(refused *wintrust.Refusal) string {
 		place = "the " + filepath.VolumeName(place) + " drive itself"
 	}
 	words := "Any program on this PC can change " + place + ", so a harmful one could replace Net Switch's files."
-	if strings.HasPrefix(strings.ToLower(DefaultData()), strings.ToLower(refused.Path)) {
+	if windowsOwner(refused.Path) != "" {
 		words += " Windows doesn't come that way, so a tool or a guide probably changed it."
 	}
 	return words
@@ -148,6 +194,10 @@ func ShowCannotOpen(args []string, err error) {
 	}
 	if ownFile(refused.Path) {
 		showWarning("Net Switch can't open, because the permissions of its folder were changed. Run the Net Switch installer again to repair it.", windows.MB_OK)
+		return
+	}
+	if canFix(refused) {
+		offerPage("Net Switch can't open. "+inWords(refused)+"\n\nThe Net Switch installer can change that back for you. Open the download page?", downloadPage, 0)
 		return
 	}
 	offerPage("Net Switch can't open. "+inWords(refused)+"\n\nOpen the page that shows how to fix it?", folderHelp, 0)

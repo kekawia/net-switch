@@ -458,13 +458,18 @@ the installer says so and offers one that is:
 <!-- The installer and the window open the page at this heading: keep its name. -->
 ### When the C: drive was opened up
 
-Windows keeps the C: drive itself closed to ordinary programs. Some tools and
-guides open it to everybody ("take ownership", "full control"). From then on,
-any program can swap the files of other programs, so Net Switch can't be
-installed, and if it already was, it won't open. You can still uninstall it,
-but with versions 1.0 to 1.2.3 you have to close the drive first.
+Windows keeps the C: drive itself closed to ordinary programs, and the folders
+`C:\ProgramData` and `C:\Program Files` too. Some tools and guides open them to
+everybody, or give them to your own account ("take ownership", "full control").
+From then on, any program can swap the files of other programs, so Net Switch
+can't be installed, and if it already was, it won't open. You can still
+uninstall it, but with versions 1.0 to 1.2.3 you have to close the drive first.
 
-To close the drive again:
+If the installer shows you a **Fix it for me** button, press that. It changes
+back the drive or folder it names, which takes a moment, and leaves everything
+in it as it is.
+
+To close the drive yourself:
 
 1. Right-click the Start button and choose **Terminal (Admin)** on Windows 11,
    or **Windows PowerShell (Admin)** on Windows 10. Answer **Yes** when Windows
@@ -475,7 +480,7 @@ To close the drive again:
    ```powershell
    icacls C:\ /grant "*S-1-5-32-544:(OI)(CI)(F)" "*S-1-5-18:(OI)(CI)(F)"
    icacls C:\ /grant:r "*S-1-5-32-545:(OI)(CI)(RX)"
-   icacls C:\ /remove:g "*S-1-5-11" "*S-1-1-0"
+   icacls C:\ /remove:g "*S-1-5-11" "*S-1-1-0" "*S-1-3-4"
    icacls C:\ /grant "*S-1-5-11:(OI)(CI)(IO)(M)" "*S-1-5-11:(AD)"
    icacls C:\ /remove:g "$env:USERNAME"
    icacls C:\ /setowner "*S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
@@ -505,7 +510,7 @@ again:
 icacls C:\ProgramData /grant "*S-1-5-32-544:(OI)(CI)(F)" "*S-1-5-18:(OI)(CI)(F)" "*S-1-3-0:(OI)(CI)(IO)(F)"
 icacls C:\ProgramData /grant:r "*S-1-5-32-545:(OI)(CI)(RX)"
 icacls C:\ProgramData /grant "*S-1-5-32-545:(CI)(WD,AD,WEA,WA)"
-icacls C:\ProgramData /remove:g "*S-1-5-11" "*S-1-1-0"
+icacls C:\ProgramData /remove:g "*S-1-5-11" "*S-1-1-0" "*S-1-3-4"
 icacls C:\ProgramData /remove:g "$env:USERNAME"
 icacls C:\ProgramData /setowner "*S-1-5-18"
 ```

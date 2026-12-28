@@ -231,11 +231,32 @@ begin
       Result := Copy(Lines[I], Length(Name) + 2, Length(Lines[I]));
 end;
 
+{ Changes back the folder of Windows' own that was just refused, or says why it
+  couldn't. Net Switch notes in Windows' event log what the folder had before. }
+function FixFolder(const Help: String): Boolean;
+var
+  ErrFile, ErrMsg: String;
+  ExitCode: Integer;
+begin
+  ErrFile := ExpandConstant('{tmp}\fix-folder.txt');
+  DeleteFile(ErrFile);
+  ExitCode := -1;
+  Result := Exec(ExpandConstant('{tmp}\stage\netswitchctl.exe'),
+    'fix-folder --app-dir "' + WizardDirValue + '" --error-out "' + ErrFile + '"',
+    ExpandConstant('{tmp}\stage'), SW_HIDE, ewWaitUntilTerminated, ExitCode) and (ExitCode = 0);
+  ErrMsg := ReadFirstTrimmedLine(ErrFile);
+  Log(Format('netswitchctl fix-folder exit code: %d %s', [ExitCode, ErrMsg]));
+  if not Result then
+    if TaskDialogMsgBox('Setup couldn''t fix it', ErrMsg, mbError, MB_YESNO,
+      ['Show me how to do it myself', 'Not now'], 0) = IDYES then
+      ShellExecAsOriginalUser('open', Help, '', '', SW_SHOWNORMAL, ewNoWait, ExitCode);
+end;
+
 { Asks netswitchctl whether Net Switch can run safely from the chosen folder.
   Anything but a clear no goes on, because installing checks it again. }
 function FolderWillDo(const CanPickAnother: Boolean): Boolean;
 var
-  AnswerFile, Problem, Instead: String;
+  AnswerFile, Problem, Fix, Instead: String;
   Lines: TArrayOfString;
   ExitCode: Integer;
 begin
@@ -252,9 +273,18 @@ begin
     Exit;
 
   Problem := AnswerFor(Lines, 'PROBLEM');
+  Fix := AnswerFor(Lines, 'FIX');
   Instead := AnswerFor(Lines, 'INSTEAD');
   Log('Folder refused: ' + Problem);
-  if Instead = '' then begin
+  if Fix <> '' then begin
+    Result := False;
+    case TaskDialogMsgBox('Net Switch can''t be installed on this PC yet', Problem + #13#10#13#10 + Fix,
+      mbInformation, MB_YESNOCANCEL, ['Fix it for me', 'Show me how to do it myself', 'Not now'], 0) of
+      { Another folder may need the same, and that is another question. }
+      IDYES: Result := FixFolder(AnswerFor(Lines, 'HELP')) and FolderWillDo(CanPickAnother);
+      IDNO: ShellExecAsOriginalUser('open', AnswerFor(Lines, 'HELP'), '', '', SW_SHOWNORMAL, ewNoWait, ExitCode);
+    end;
+  end else if Instead = '' then begin
     Result := False;
     if TaskDialogMsgBox('Net Switch can''t be installed on this PC yet', Problem,
       mbError, MB_YESNO, ['Show me how to fix it', 'Not now'], 0) = IDYES then
