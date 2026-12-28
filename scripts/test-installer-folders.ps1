@@ -145,13 +145,18 @@ Assert-Repaired 'case6-repair-current.log' 'most of it was deleted while it ran'
 $drive = $env:SystemDrive + '\'
 $asWindowsMadeIt = 'D:' + ((Get-Acl -LiteralPath $drive).Sddl -replace '^.*?D:' -replace 'S:.*$')
 $openDrive = { [NetSwitchSuite.Rights]::Set($drive, $asWindowsMadeIt + '(A;OICI;FA;;;BU)') }
+# Net Switch gives its first line a random ID, so new settings would show.
+$firstLine = { (Get-Content -LiteralPath (Join-Path $machineData 'settings.json') -Raw | ConvertFrom-Json).lines[0].id }
+Start-Process -FilePath (Join-Path $appDir 'netswitch-desktop.exe')
+$line = Wait-Until 'Net Switch saves its first line' 60 $firstLine
+Get-Process -Name 'netswitch-desktop' | Stop-Process -Force
 & $openDrive
 try {
   Assert-Refused $setup101 'case6-c-open.log' @() "Any program on this PC can change the $env:SystemDrive drive itself, so a harmful one could replace Net Switch's files. Windows doesn't come that way, so a tool or a guide probably changed it. How to fix it: run the installer yourself and choose `"Fix it for me`", or see https://"
   Start-Process -FilePath (Join-Path $appDir 'netswitch-desktop.exe')
   Answer-Message 'Net Switch' 'The Net Switch installer can change that back for you. Open the download page?' 'No' -Preselected 'Yes'
   Install-FixingFolders $setup101 '1.0.1' 'case6-fix-upgrade.log' $drive -Upgrade
-  if (Get-ChildItem -LiteralPath $env:ProgramData -Force -Filter 'Net Switch.untrusted-*') { throw 'Case 6: the settings were put aside, although only the drive was open' }
+  if ((& $firstLine) -ne $line) { throw 'Case 6: the settings were lost, although only the drive was open' }
 
   # Without the installer it still has to go.
   & $openDrive
