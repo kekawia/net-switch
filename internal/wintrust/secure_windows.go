@@ -43,7 +43,7 @@ func CanSecure(dir, owner string) bool {
 	}
 	defer windows.CloseHandle(h)
 	_, err = secured(dir, sd, roleAbove(h), owner)
-	return err == nil && keepsRights(h)
+	return err == nil
 }
 
 // secured returns sd without what judge refuses in it. When that isn't enough,
@@ -87,6 +87,11 @@ func secured(name string, sd *windows.SECURITY_DESCRIPTOR, as role, owner string
 	binary.LittleEndian.PutUint16(list[4:], count)
 	aligned := make([]uint64, len(list)/8+1)
 	copy(unsafe.Slice((*byte)(unsafe.Pointer(&aligned[0])), len(list)), list)
+	// Windows notes this address in fixed, where Go can't see it. Unpinned, a
+	// short list may be on the stack, and Go moves that.
+	var pin runtime.Pinner
+	pin.Pin(&aligned[0])
+	defer pin.Unpin()
 
 	fixed, err := sd.ToAbsolute()
 	if err != nil {
@@ -109,8 +114,7 @@ func secured(name string, sd *windows.SECURITY_DESCRIPTOR, as role, owner string
 		return nil, err
 	}
 	whole, err := fixed.ToSelfRelative()
-	runtime.KeepAlive(aligned) // Windows wrote these two into fixed, unseen by Go
-	runtime.KeepAlive(sid)
+	runtime.KeepAlive(sid) // which fixed points to as well
 	if err != nil {
 		return nil, err
 	}

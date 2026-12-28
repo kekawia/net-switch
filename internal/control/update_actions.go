@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 
 	js "github.com/kekawia/net-switch/internal/jsvalue"
 )
@@ -94,6 +95,9 @@ func (c *Core) updateAction(ctx context.Context, path string, body map[string]an
 		}
 		if err := c.op.Updater.Start(ctx, version); err != nil {
 			c.log("start update: %v", err)
+			if errors.As(err, new(*ClientError)) {
+				return nil, err // says what to do already
+			}
 			return nil, bad("Couldn’t start the update. Try again.")
 		}
 	case "/api/update/status-dismiss":

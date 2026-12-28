@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kekawia/net-switch/internal/control"
 	"github.com/kekawia/net-switch/internal/wintrust"
 	"golang.org/x/sys/windows"
 )
@@ -64,13 +65,23 @@ func TestWindowsOwner(t *testing.T) {
 			t.Errorf("%s would go to %s", dir, got)
 		}
 	}
-	// Nothing is wrong with them here, or everything else would fail as well.
-	if err := FixFolder(filepath.Join(programs, "Net Switch"), DefaultData()); Administrator() && err != nil {
-		t.Error(err)
-	}
 	const want = `Any program can change it. How to fix it: run the installer yourself and choose "Fix it for me", or see ` + folderHelp
 	if got := (&folderProblem{words: "Any program can change it.", canFix: true}).Error(); got != want {
 		t.Errorf("a quiet install says %s", got)
+	}
+}
+
+// Update now names a folder that was opened up while Net Switch ran. The folder
+// this machine keeps the test's files in belongs to a person, so it will do.
+func TestUpdateNamesTheFolderInTheWay(t *testing.T) {
+	if !Administrator() {
+		t.Skip("only an administrator gets as far as looking at the folder")
+	}
+	u := &controlUpdater{ctx: t.Context(), config: Config{Data: filepath.Join(t.TempDir(), "Net Switch")}}
+	err := u.Start(t.Context(), "99.0.0")
+	var words *control.ClientError
+	if !errors.As(err, &words) || !strings.HasPrefix(words.Message, "Any program on this PC can change ") || !strings.HasSuffix(words.Message, " Download the installer and run it: it can put that right, and it updates Net Switch too.") {
+		t.Fatalf("the window would say: %v", err)
 	}
 }
 

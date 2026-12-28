@@ -42,6 +42,7 @@ func TestSecured(t *testing.T) {
 		{"everything handed down from an opened C:\\", above, system,
 			"O:SYG:SYD:AI(D;OICIID;DC;;;BG)(A;OICIID;FA;;;WD)(A;OICIID;FA;;;SY)",
 			"O:SYG:SYD:PAI(D;OICI;DC;;;BG)(A;OICIIO;FA;;;WD)(A;;0x1201bf;;;WD)(A;OICI;FA;;;SY)"},
+		{"nothing but one entry", above, system, "O:SYG:SYD:PAI(A;;FA;;;WD)", "O:SYG:SYD:PAI(A;;0x1201bf;;;WD)"},
 		{"nothing wrong", above, system, programData, programData},
 
 		{"no list, which lets everybody do everything", above, system, "O:SYG:SYD:NO_ACCESS_CONTROL", ""},
@@ -84,17 +85,19 @@ func TestSecure(t *testing.T) {
 		t.Fatal(err)
 	}
 	me := user.User.Sid.String()
-	for name, list := range map[string]string{
-		"its owner":                 programDataList,
-		"its owner's own entry":     programDataList + takeOwnership,
-		"an entry for the person":   programDataList + "(A;OICI;FA;;;" + me + ")",
-		"an entry for everybody":    programDataList + "(A;OICI;FA;;;WD)",
-		"nothing but that entry":    "D:PAI(A;OICI;FA;;;WD)",
-		"rights from further above": "D:AI(A;OICIID;FA;;;WD)(A;OICIID;FA;;;SY)",
+	for name, sddl := range map[string]string{
+		"its owner":                 "O:" + me + programDataList,
+		"its owner's own entry":     "O:" + me + programDataList + takeOwnership,
+		"an entry for the person":   "O:" + me + programDataList + "(A;OICI;FA;;;" + me + ")",
+		"an entry for everybody":    "O:" + me + programDataList + "(A;OICI;FA;;;WD)",
+		"nothing but that entry":    "O:" + me + "D:PAI(A;OICI;FA;;;WD)",
+		"rights from further above": "O:" + me + "D:AI(A;OICIID;FA;;;WD)(A;OICIID;FA;;;SY)",
+		// As in Program Files, where administrators can't change that by right.
+		"Windows owns it, and administrators may not change it": "O:SYD:PAI(A;OICI;0x1301bf;;;BA)(A;OICI;0x1301bf;;;WD)",
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			setRights(t, dir, "O:"+me+list)
+			setRights(t, dir, sddl)
 			was := rights(t, dir)
 			before := filepath.Join(dir, "before")
 			if err := os.WriteFile(before, nil, 0644); err != nil {

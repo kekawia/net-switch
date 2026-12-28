@@ -10,6 +10,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// ErrStoreOpened means that accounts without administrator rights could have
+// changed something in our own store.
+var ErrStoreOpened = errors.New("machine-store ownership or permissions changed")
+
 // VerifyDirectory authenticates an already provisioned machine store without
 // changing its ACLs or moving it. Services call this while another service may
 // have live files and a working directory inside the tree. Provisioning uses
@@ -62,7 +66,7 @@ func VerifyDirectory(path string) error {
 			return err
 		}
 		if !trustedMachineSecurity(sd) {
-			return fmt.Errorf("machine-store ownership or permissions changed: %s", name)
+			return fmt.Errorf("%w: %s", ErrStoreOpened, name)
 		}
 		if root {
 			if !directory {

@@ -96,6 +96,13 @@ Updates come from your package manager.
   Before changing either one, Net Switch saves how it was in
   `%ProgramData%\Net Switch\windows-undo.json`. **Undo** in the window puts it
   back, and so does uninstalling, which asks first.
+- **Only when you press Fix it for me in the installer:** who owns the C: drive,
+  `C:\ProgramData` or `C:\Program Files`, and who may delete or take over that one
+  folder. It offers this when another program or person changed them (see
+  [When the C: drive was opened up](docs/user-guide.md#when-the-c-drive-was-opened-up)).
+  Nothing inside the folder changes. How it was before is noted in Windows' event
+  log (**Application**, source `NetSwitch`, event 3), and neither **Undo** nor
+  uninstalling goes back to it.
 
 `%ProgramData%\Net Switch` holds your routing settings, usage, the undo
 record, the services' logs and update records. Only administrators and SYSTEM

@@ -9,9 +9,11 @@ change behavior.
 - **The installer can fix a Windows folder for you.** On some PCs, the C: drive,
   `C:\ProgramData` or `C:\Program Files` belongs to a person's account or is open
   to every program, because another installer, a tool or a guide changed it. Net
-  Switch can't be installed safely then, and the installer used to send you to a
-  page with six commands. Now it has a **Fix it for me** button. That takes a
-  moment and leaves everything in the folder as it is.
+  Switch can't be installed there safely, and until now you had to type in six
+  commands or pick another folder. Now there's a **Fix it for me** button, which
+  takes a moment and leaves everything in the folder as it is.
+- **Update now says when such a folder is in the way.** It only told you to try
+  again, which never helped.
 
 ## [1.3.0] - 2026-12-26
 

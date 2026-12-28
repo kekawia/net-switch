@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	win "github.com/kekawia/net-switch/internal/platform/windows"
 	"github.com/kekawia/net-switch/internal/service"
 	"github.com/kekawia/net-switch/internal/wintrust"
 	"golang.org/x/sys/windows"
@@ -88,7 +89,10 @@ func CheckFolder(appDir, dataDir, outPath string) error {
 		return err
 	}
 	fix := ""
-	if problem.canFix {
+	switch {
+	case problem.canFix && settingsOpened(dataDir):
+		fix = "Setup can change that back for you. Your files and other programs stay exactly as they are, but you'll have to set up Net Switch again, because other programs could have changed its settings."
+	case problem.canFix:
 		fix = "Setup can change that back for you. Your files and programs stay exactly as they are."
 	}
 	answer := fmt.Sprintf("PROBLEM=%s\nFIX=%s\nINSTEAD=%s\nHELP=%s\n", problem.words, fix, problem.instead, folderHelp)
@@ -112,6 +116,18 @@ func FixFolder(appDir, dataDir string) error {
 	// Setup keeps no log unless it is told to, and this is Windows' own folder.
 	service.ReportChange(service.Control, fmt.Sprintf("Setup took %s back from accounts without administrator rights, as the person installing asked. Its rights before: %s", refused.Path, was))
 	return nil
+}
+
+// settingsOpened reports whether the settings of the version that is installed
+// were opened up along with the folder over them. Installing never takes those
+// over: it puts them aside and starts with new ones.
+func settingsOpened(dataDir string) bool {
+	defer uninstalling()() // leaves the folders above out of it
+	resolved, err := ResolveStore(dataDir)
+	if err == nil {
+		err = CheckDirectory(resolved)
+	}
+	return errors.Is(err, win.ErrStoreOpened)
 }
 
 // canFix reports whether FixFolder can change a refused folder back.
@@ -224,7 +240,7 @@ func sayCannotStart(failed error) {
 		if !service.StillStarting(failed) {
 			text += "Details: " + failed.Error() + "\n\n"
 		}
-		offerPage(text+"Running the Net Switch installer again usually repairs it, and your lines and settings stay. Open the download page?", downloadPage, front)
+		offerPage(text+"Running the Net Switch installer again usually repairs it and keeps your lines and settings. Open the download page?", downloadPage, front)
 	}()
 }
 

@@ -45,22 +45,37 @@ function Invoke-QuietUninstall {
   Wait-Until "$appDir goes with it" 25 { -not (Test-Path -LiteralPath $appDir) } | Out-Null
 }
 
-# Goes through Setup by hand and lets it fix the folders it names. A quiet
-# install never offers that, so nothing else in this suite would see it.
-function Install-FixingFolders([string] $Exe, [string] $Version, [string] $LogName, [int] $Fixes) {
+# Goes through Setup by hand, lets it fix the folders it names, and waits for the
+# window its last page opens. A quiet install never offers that, so nothing else
+# in this suite would see it.
+function Install-FixingFolders([string] $Exe, [string] $Version, [string] $LogName, [string[]] $Folders, [switch] $Upgrade) {
   $logPath = Join-Path $diagDir $LogName
   $setup = "Setup - Net Switch $Version"
+  $start = Get-Date
   Start-Process -FilePath $Exe -ArgumentList "`"/LOG=$logPath`""
   Press-Button $setup 'Next'
-  foreach ($count in 1..$Fixes) {
+  # An upgrade has no page to pick a folder on, so Setup asks after Install.
+  if ($Upgrade) { Press-Button $setup 'Install' }
+  foreach ($count in 1..$Folders.Count) {
     Press-Button 'Setup' 'Fix it for me'
-    Wait-Until "Setup fixes folder $count of $Fixes" 30 {
+    Wait-Until "Setup fixes folder $count of $($Folders.Count)" 30 {
       @(Select-String -LiteralPath $logPath -SimpleMatch 'netswitchctl fix-folder exit code: 0').Count -eq $count
     } | Out-Null
   }
-  Press-Button $setup 'Next' # past the shortcuts
-  Press-Button $setup 'Install'
+  if (-not $Upgrade) {
+    Press-Button $setup 'Next' # past the shortcuts
+    Press-Button $setup 'Install'
+  }
   Press-Button $setup 'Finish' -Seconds 120
+  Assert-Installed 'after Setup fixed the folders'
+  $ctl = Join-Path $appDir "app-$Version\netswitchctl.exe"
+  Wait-Until 'Net Switch opens from the last page' 60 { (& $ctl status | ConvertFrom-Json).desktopPID -gt 0 } | Out-Null
+  # What each folder had before is noted where whoever looks after the PC would
+  # look. Nothing registers the source, so only the event's own text says it.
+  $noted = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 3; StartTime = $start } | Where-Object ProviderName -eq 'NetSwitch' | ForEach-Object { $_.Properties.Value -join ' ' })
+  foreach ($folder in $Folders) {
+    if (-not ($noted -like "Setup took $folder back from *Its rights before: O:*")) { throw "Case 6: Windows' event log doesn't say what $folder had before: $($noted -join '; ')" }
+  }
 }
 function Press-Button([string] $Title, [string] $Label, [int] $Seconds = 60) {
   Wait-Until "'$Label' to press in '$Title'" $Seconds { [NetSwitchSuite.Screen]::Press($Title, $Label) } | Out-Null
@@ -125,12 +140,21 @@ Remove-Item -LiteralPath $engine, (Join-Path $appDir 'current') -Force
 Assert-Repaired 'case6-repair-current.log' 'most of it was deleted while it ran'
 
 # A tool or a guide opens up the whole C: drive while Net Switch is installed.
-# Its services won't run from there any more, and it still has to go.
+# Its services won't run from there any more. Its message sends people to the
+# installer, which changes the drive back and keeps their settings.
 $drive = $env:SystemDrive + '\'
 $asWindowsMadeIt = 'D:' + ((Get-Acl -LiteralPath $drive).Sddl -replace '^.*?D:' -replace 'S:.*$')
-[NetSwitchSuite.Rights]::Set($drive, $asWindowsMadeIt + '(A;OICI;FA;;;BU)')
+$openDrive = { [NetSwitchSuite.Rights]::Set($drive, $asWindowsMadeIt + '(A;OICI;FA;;;BU)') }
+& $openDrive
 try {
   Assert-Refused $setup101 'case6-c-open.log' @() "Any program on this PC can change the $env:SystemDrive drive itself, so a harmful one could replace Net Switch's files. Windows doesn't come that way, so a tool or a guide probably changed it. How to fix it: run the installer yourself and choose `"Fix it for me`", or see https://"
+  Start-Process -FilePath (Join-Path $appDir 'netswitch-desktop.exe')
+  Answer-Message 'Net Switch' 'The Net Switch installer can change that back for you. Open the download page?' 'No' -Preselected 'Yes'
+  Install-FixingFolders $setup101 '1.0.1' 'case6-fix-upgrade.log' $drive -Upgrade
+  if (Get-ChildItem -LiteralPath $env:ProgramData -Force -Filter 'Net Switch.untrusted-*') { throw 'Case 6: the settings were put aside, although only the drive was open' }
+
+  # Without the installer it still has to go.
+  & $openDrive
   $null = Open-Blocked 'C: is open'
   Invoke-UninstallerByHand -LogName 'case6-c-open-uninstall.log' | Out-Null
   Assert-Gone 'with C: open'
@@ -138,18 +162,18 @@ try {
     if (Test-Path -LiteralPath $folder) { throw "Case 6: $folder survived uninstalling with C: open" }
   }
 
-  # Somebody took ProgramData over as well. Setup changes both back when it is
-  # told to, one after the other, and leaves everything in them alone.
-  & takeown.exe /f $env:ProgramData | Out-Null
+  # A first install, and now the drive and ProgramData belong to a person too.
+  # Setup changes both back when it is told to, one after the other, and leaves
+  # everything in them alone.
+  foreach ($folder in $env:ProgramData, $drive) { & takeown.exe /f $folder | Out-Null }
   $inside = @{}
   foreach ($item in Get-ChildItem -LiteralPath $drive, $env:ProgramData -Force) {
     if ($item.FullName -eq $env:ProgramData -or $item.Name -like 'Net Switch*') { continue }
-    $acl = Get-Acl -LiteralPath $item.FullName -ErrorAction SilentlyContinue
-    if ($acl) { $inside[$item.FullName] = $acl.Sddl } # a few are closed even to administrators
+    # Windows keeps a few of them closed or in use, even for administrators.
+    try { $inside[$item.FullName] = (Get-Acl -LiteralPath $item.FullName).Sddl } catch { }
   }
-  Install-FixingFolders $setup100 '1.0.0' 'case6-fix-folders.log' -Fixes 2
-  Assert-Installed 'after Setup fixed the folders'
-  Wait-Until 'Net Switch opens from the last page' 60 { (& (Join-Path $version 'netswitchctl.exe') status | ConvertFrom-Json).desktopPID -gt 0 } | Out-Null
+  if (-not $inside[$env:SystemRoot]) { throw "Case 6: the rights of what is on $drive can't be read" }
+  Install-FixingFolders $setup100 '1.0.0' 'case6-fix-folders.log' $env:ProgramData, $drive
   foreach ($folder in @{ Path = $env:ProgramData; Owner = 'NT AUTHORITY\SYSTEM' }, @{ Path = $drive; Owner = 'NT SERVICE\TrustedInstaller' }) {
     $owner = (Get-Acl -LiteralPath $folder.Path).Owner
     if ($owner -ne $folder.Owner) { throw "Case 6: Setup left $($folder.Path) with $owner" }
@@ -160,5 +184,6 @@ try {
   Assert-Gone 'after Setup fixed the folders'
 } finally {
   [NetSwitchSuite.Rights]::Set($drive, $asWindowsMadeIt)
-  & icacls.exe $env:ProgramData /setowner '*S-1-5-18' | Out-Null
+  & icacls.exe $drive /setowner 'NT SERVICE\TrustedInstaller' | Out-Null
+  & icacls.exe $env:ProgramData /setowner 'NT AUTHORITY\SYSTEM' | Out-Null
 }

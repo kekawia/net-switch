@@ -231,6 +231,21 @@ begin
       Result := Copy(Lines[I], Length(Name) + 2, Length(Lines[I]));
 end;
 
+procedure ShowPage(const Address: String);
+var
+  ExitCode: Integer;
+begin
+  ShellExecAsOriginalUser('open', Address, '', '', SW_SHOWNORMAL, ewNoWait, ExitCode);
+end;
+
+{ Goes on with another folder. If that exists already, Setup asks about it on
+  the next click. }
+function UseFolder(const Folder: String): Boolean;
+begin
+  WizardForm.DirEdit.Text := Folder;
+  Result := not DirExists(Folder);
+end;
+
 { Changes back the folder of Windows' own that was just refused, or says why it
   couldn't. Net Switch notes in Windows' event log what the folder had before. }
 function FixFolder(const Help: String): Boolean;
@@ -249,16 +264,17 @@ begin
   if not Result then
     if TaskDialogMsgBox('Setup couldn''t fix it', ErrMsg,
       mbError, MB_YESNO, ['Show me how to do it myself', 'Not now'], 0) = IDYES then
-      ShellExecAsOriginalUser('open', Help, '', '', SW_SHOWNORMAL, ewNoWait, ExitCode);
+      ShowPage(Help);
 end;
 
 { Asks netswitchctl whether Net Switch can run safely from the chosen folder.
   Anything but a clear no goes on, because installing checks it again. }
 function FolderWillDo(const CanPickAnother: Boolean): Boolean;
 var
-  AnswerFile, Problem, Fix, Instead: String;
+  AnswerFile, Problem, Fix, Instead, Help, Title, OtherWay: String;
   Lines: TArrayOfString;
-  ExitCode: Integer;
+  ExitCode, Answer: Integer;
+  Elsewhere: Boolean;
 begin
   Result := True;
   if WizardSilent or not EnsureStageExtracted then
@@ -275,28 +291,36 @@ begin
   Problem := AnswerFor(Lines, 'PROBLEM');
   Fix := AnswerFor(Lines, 'FIX');
   Instead := AnswerFor(Lines, 'INSTEAD');
+  Help := AnswerFor(Lines, 'HELP');
+  Elsewhere := (Instead <> '') and CanPickAnother;
   Log('Folder refused: ' + Problem);
   if Fix <> '' then begin
     Result := False;
-    case TaskDialogMsgBox('Net Switch can''t be installed on this PC yet', Problem + #13#10#13#10 + Fix,
-      mbInformation, MB_YESNOCANCEL, ['Fix it for me', 'Show me how to do it myself', 'Not now'], 0) of
-      { Another folder may need the same, and that is another question. }
-      IDYES: Result := FixFolder(AnswerFor(Lines, 'HELP')) and FolderWillDo(CanPickAnother);
-      IDNO: ShellExecAsOriginalUser('open', AnswerFor(Lines, 'HELP'), '', '', SW_SHOWNORMAL, ewNoWait, ExitCode);
+    Title := 'Net Switch can''t be installed on this PC yet';
+    OtherWay := 'Show me how to do it myself';
+    if Elsewhere then begin
+      Title := 'Net Switch can''t go in that folder yet';
+      OtherWay := 'Use ' + Instead + ' instead';
     end;
+    Answer := TaskDialogMsgBox(Title, Problem + #13#10#13#10 + Fix,
+      mbInformation, MB_YESNOCANCEL, ['Fix it for me', OtherWay, 'Not now'], 0);
+    { Another folder may need the same, and that is another question. }
+    if Answer = IDYES then
+      Result := FixFolder(Help) and FolderWillDo(CanPickAnother)
+    else if (Answer = IDNO) and Elsewhere then
+      Result := UseFolder(Instead)
+    else if Answer = IDNO then
+      ShowPage(Help);
   end else if Instead = '' then begin
     Result := False;
     if TaskDialogMsgBox('Net Switch can''t be installed on this PC yet', Problem,
       mbError, MB_YESNO, ['Show me how to fix it', 'Not now'], 0) = IDYES then
-      ShellExecAsOriginalUser('open', AnswerFor(Lines, 'HELP'), '', '', SW_SHOWNORMAL, ewNoWait, ExitCode);
-  end else if CanPickAnother then begin
+      ShowPage(Help);
+  end else if Elsewhere then begin
     Result := False;
     if TaskDialogMsgBox('Net Switch can''t go in that folder', Problem,
-      mbInformation, MB_YESNO, ['Use ' + Instead, 'Choose another folder'], 0) = IDYES then begin
-      WizardForm.DirEdit.Text := Instead;
-      { If it exists already, Setup asks about that on the next click. }
-      Result := not DirExists(Instead);
-    end;
+      mbInformation, MB_YESNO, ['Use ' + Instead, 'Choose another folder'], 0) = IDYES then
+      Result := UseFolder(Instead);
   end;
 end;
 

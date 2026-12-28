@@ -260,6 +260,9 @@ namespace NetSwitchSuite {
       return button == IntPtr.Zero ? "" : Text(button).Replace("&", "");
     }
     public static bool Press(string title, string label) {
+      // While the installer waits for its helper, its window takes no presses
+      // and its buttons don't say so.
+      if (!IsWindowEnabled(Box(title))) return false;
       var button = Inside(Box(title), "Button", "TNewButton").Find(b => IsWindowVisible(b) && IsWindowEnabled(b) && Text(b).Replace("&", "") == label);
       return button != IntPtr.Zero && PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero); // BM_CLICK
     }
