@@ -231,21 +231,23 @@ namespace NetSwitchSuite {
     [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr unused);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Each each, IntPtr unused);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
     [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
     static string Text(IntPtr window) { var s = new StringBuilder(4000); GetWindowText(window, s, 4000); return s.ToString(); }
-    static bool Is(IntPtr window, string name) { var s = new StringBuilder(100); GetClassName(window, s, 100); return s.ToString() == name; }
+    static bool Is(IntPtr window, params string[] kinds) { var s = new StringBuilder(100); GetClassName(window, s, 100); return Array.IndexOf(kinds, s.ToString()) >= 0; }
+    // A message box, or the installer's own window.
     static IntPtr Box(string title) {
       var found = IntPtr.Zero;
-      EnumWindows((w, _) => { if (IsWindowVisible(w) && Is(w, "#32770") && Text(w) == title) found = w; return found == IntPtr.Zero; }, IntPtr.Zero);
+      EnumWindows((w, _) => { if (IsWindowVisible(w) && Is(w, "#32770", "TWizardForm") && Text(w) == title) found = w; return found == IntPtr.Zero; }, IntPtr.Zero);
       return found;
     }
-    static List<IntPtr> Inside(IntPtr box, string kind) {
+    static List<IntPtr> Inside(IntPtr box, params string[] kinds) {
       var all = new List<IntPtr>();
-      if (box != IntPtr.Zero) EnumChildWindows(box, (w, _) => { if (Is(w, kind)) all.Add(w); return true; }, IntPtr.Zero);
+      if (box != IntPtr.Zero) EnumChildWindows(box, (w, _) => { if (Is(w, kinds)) all.Add(w); return true; }, IntPtr.Zero);
       return all;
     }
     // The words in the open box with this title; none when it isn't open.
@@ -258,7 +260,7 @@ namespace NetSwitchSuite {
       return button == IntPtr.Zero ? "" : Text(button).Replace("&", "");
     }
     public static bool Press(string title, string label) {
-      var button = Inside(Box(title), "Button").Find(b => Text(b).Replace("&", "") == label);
+      var button = Inside(Box(title), "Button", "TNewButton").Find(b => IsWindowVisible(b) && IsWindowEnabled(b) && Text(b).Replace("&", "") == label);
       return button != IntPtr.Zero && PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero); // BM_CLICK
     }
   }

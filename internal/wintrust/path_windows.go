@@ -205,8 +205,8 @@ func (as role) refuses(ace *windows.ACCESS_ALLOWED_ACE) bool {
 	case ace.Mask&as.dangerous() == 0 || trusted(sid):
 		return false
 	case sid.IsWellKnown(windows.WinCreatorOwnerRightsSid):
-		// Whoever owns it, which was judged before. The "Take Ownership" entry
-		// many people add to Explorer's menu leaves this one behind.
+		// Whoever owns it, which was judged before. Some "Take Ownership" menu
+		// entries for Explorer leave this one behind.
 		return false
 	case as == newFolder && sid.IsWellKnown(windows.WinCreatorOwnerSid):
 		return false

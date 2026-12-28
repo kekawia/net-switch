@@ -480,7 +480,7 @@ To close the drive yourself:
    ```powershell
    icacls C:\ /grant "*S-1-5-32-544:(OI)(CI)(F)" "*S-1-5-18:(OI)(CI)(F)"
    icacls C:\ /grant:r "*S-1-5-32-545:(OI)(CI)(RX)"
-   icacls C:\ /remove:g "*S-1-5-11" "*S-1-1-0" "*S-1-3-4"
+   icacls C:\ /remove:g "*S-1-5-11" "*S-1-1-0"
    icacls C:\ /grant "*S-1-5-11:(OI)(CI)(IO)(M)" "*S-1-5-11:(AD)"
    icacls C:\ /remove:g "$env:USERNAME"
    icacls C:\ /setowner "*S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
@@ -510,7 +510,7 @@ again:
 icacls C:\ProgramData /grant "*S-1-5-32-544:(OI)(CI)(F)" "*S-1-5-18:(OI)(CI)(F)" "*S-1-3-0:(OI)(CI)(IO)(F)"
 icacls C:\ProgramData /grant:r "*S-1-5-32-545:(OI)(CI)(RX)"
 icacls C:\ProgramData /grant "*S-1-5-32-545:(CI)(WD,AD,WEA,WA)"
-icacls C:\ProgramData /remove:g "*S-1-5-11" "*S-1-1-0" "*S-1-3-4"
+icacls C:\ProgramData /remove:g "*S-1-5-11" "*S-1-1-0"
 icacls C:\ProgramData /remove:g "$env:USERNAME"
 icacls C:\ProgramData /setowner "*S-1-5-18"
 ```
