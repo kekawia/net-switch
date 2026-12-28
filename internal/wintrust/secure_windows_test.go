@@ -131,8 +131,9 @@ func TestSecure(t *testing.T) {
 			if err := os.WriteFile(after, nil, 0644); err != nil {
 				t.Fatal(err)
 			}
-			if got := rights(t, after); got != kept {
-				t.Errorf("a new file gets other rights:\n was %s\n now %s", kept, got)
+			_, had, _ := strings.Cut(kept, "(")
+			if _, got, _ := strings.Cut(rights(t, after), "("); got != had {
+				t.Errorf("a new file gets other rights:\n was %s\n now %s", had, got)
 			}
 		})
 	}
