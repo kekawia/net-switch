@@ -254,6 +254,21 @@ class EngineSession {
     return flows;
   }
 
+  // Bytes per app and per line since the engine started. Unlike the list of
+  // connections they outlive an app: its UDP leaves that list within a second
+  // of the app closing.
+  async totals() {
+    const all = { apps: {}, lines: {} };
+    let cursor = '';
+    do {
+      const page = await this.call('totals', { cursor });
+      Object.assign(all.apps, page.apps);
+      Object.assign(all.lines, page.lines);
+      cursor = page.cursor ?? '';
+    } while (cursor);
+    return all;
+  }
+
   async stop() {
     if (this.renewTimer) {
       clearInterval(this.renewTimer);
@@ -741,10 +756,16 @@ try {
         const tcp = JSON.parse((await runAsApp(generalExe, 'http', `${peerState.includeHTTP}/?nonce=${nonce}`)).stdout);
         assert.equal(tcp.nonce, nonce);
         assert(tcp.source.startsWith('10.88.0.2:'), `Expected the VPN's address, got ${tcp.source}`);
+        const carried = async () => {
+          const { apps, lines } = await activeEngine.totals();
+          return [apps[appKey(generalExe)], lines.vpn].map((bytes) => bytes ?? { up: 0, down: 0 });
+        };
+        const before = await carried();
         const udp = JSON.parse((await runAsApp(generalExe, 'udp', peerState.includeUDP, nonce)).stdout);
         assert.equal(udp.reply, `wgpeer-udp:${nonce}`);
-        const counted = (await activeEngine.allFlows()).filter((f) => f.destination === peerState.includeUDP);
-        assert(counted.length && counted.every((f) => f.line === 'vpn'), `The VPN's routes went past Net Switch: ${JSON.stringify(counted)}`);
+        const after = await carried();
+        assert(after.every((now, i) => now.up - before[i].up >= nonce.length && now.down - before[i].down >= udp.reply.length),
+          `The VPN's routes went past Net Switch: ${JSON.stringify({ before, after })}`);
         // An app on the cable, and what the list leaves out.
         for (const [exe, host] of [[pinnedExe, '1.1.1.1'], [generalExe, '1.0.0.1']]) {
           const before = await seen(`${host}:443`);
