@@ -247,8 +247,8 @@ begin
   ErrMsg := ReadFirstTrimmedLine(ErrFile);
   Log(Format('netswitchctl fix-folder exit code: %d %s', [ExitCode, ErrMsg]));
   if not Result then
-    if TaskDialogMsgBox('Setup couldn''t fix it', ErrMsg, mbError, MB_YESNO,
-      ['Show me how to do it myself', 'Not now'], 0) = IDYES then
+    if TaskDialogMsgBox('Setup couldn''t fix it', ErrMsg,
+      mbError, MB_YESNO, ['Show me how to do it myself', 'Not now'], 0) = IDYES then
       ShellExecAsOriginalUser('open', Help, '', '', SW_SHOWNORMAL, ewNoWait, ExitCode);
 end;
 

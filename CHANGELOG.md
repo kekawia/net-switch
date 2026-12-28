@@ -4,6 +4,19 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
+## [Unreleased]
+
+- **The installer can fix a Windows folder for you.** On some PCs, the C: drive,
+  `C:\ProgramData` or `C:\Program Files` belongs to a person's account or is open
+  to every program, often because of a "take ownership" tool or guide. Net Switch
+  can't be installed safely then, and the installer used to send you to a page
+  with six commands. Now it has a **Fix it for me** button. That takes a moment
+  and leaves everything in the folder as it is.
+- **"Take Ownership" in Explorer's menu no longer keeps Net Switch out for good.**
+  It leaves a permission behind that is harmless once the folder belongs to
+  Windows again. Net Switch still refused because of it, even after you had
+  followed the help page.
+
 ## [1.3.0] - 2026-12-26
 
 Net Switch now works where it didn't before: in new time zones, on busy PCs, next
