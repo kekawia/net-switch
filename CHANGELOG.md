@@ -4,11 +4,15 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
-## Unreleased
+## [1.4.0] - 2026-12-29
 
-Search the app list by name or program file. Hide apps you rarely need to
-see and bring them back even when they're closed. The hidden group shows
-their combined speeds and how much goes through your metered lines.
+Press **Ctrl+F** to find an app by name or program file. If it isn’t in the list, you can continue the same search in the Start menu or the applications menu on Linux.
+
+Point at an app and click the crossed-out eye to hide it. The app keeps its line, speed limit and other settings. Open **Hidden apps** at the bottom to bring it back, even when it’s closed.
+
+That row shows how much the hidden apps download and upload together, and how much goes through your metered lines. The Windows tray shows the three busiest apps you haven’t hidden.
+
+On Windows, choose **Update now** in Net Switch or download the installer below. Use **x64** for Intel and AMD PCs or **arm64** for Windows 11 on ARM. If you run the installer while Net Switch is open, the window and tray icon change over the next time you sign in.
 
 ## [1.3.1] - 2026-12-28
 
