@@ -37,7 +37,7 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 // The version this checkout would ship, so screenshots show the right one.
@@ -104,9 +104,18 @@ const SAME_NAME = [
 ];
 
 // The Start menu's apps, for Add an app. Some aren't running.
-const INSTALLED = ['Discord', 'Epic Games Launcher', 'Firefox', 'OBS Studio', 'Slack', 'Spotify', 'Steam', 'Visual Studio Code', 'Zoom'].map(
-  (name) => ({ name, path: `C:\\Program Files\\${name}\\${name}.exe`, hasIcon: false }),
-);
+const INSTALLED = [
+  'Discord', 'Epic Games Launcher', 'Firefox', 'Microsoft Edge', 'OBS Studio', 'Slack', 'Spotify', 'Steam', 'VALORANT', 'Visual Studio Code', 'Zoom',
+].map((name) => ({ name, path: programPath({ name }), hasIcon: false }));
+
+function programPath(app) {
+  const file = app.name === 'Microsoft Edge' ? 'msedge' : app.name;
+  return app.path ?? `C:\\Program Files\\${app.name}\\${file}.exe`;
+}
+
+function appForPath(value) {
+  return apps.find((app) => !app.unknown && programPath(app) === value);
+}
 
 const DEMO_UPDATE = {
   version: '9.9.9',
@@ -359,17 +368,19 @@ function state() {
       for (const id of placeLines) parts[id] = (parts[id] ?? 0) + 0.6 / placeLines.length;
     }
     const lineDown = {};
+    const lineUp = {};
     const connections = {};
     for (const line of lines) {
       const part = parts[line.id] ?? 0;
       lineDown[line.id] = down * part;
+      if (app.hidden) lineUp[line.id] = up * part;
       connections[line.id] = part > 0 && down > 0 ? Math.max(1, Math.round(4 * part)) : 0;
     }
     if (app.stray && app.stray.until && app.stray.until < now) app.stray = null;
     if (app.stray && connections[app.stray.lineId] !== undefined) connections[app.stray.lineId] += app.stray.count;
     return {
       key: app.path?.toLowerCase() ?? app.name.toLowerCase(),
-      path: app.path ?? `C:\\Program Files\\${app.name}\\${app.name}.exe`,
+      path: programPath(app),
       name: app.name,
       hasIcon: false,
       switchable: !app.unknown,
@@ -377,6 +388,7 @@ function state() {
       line: app.line,
       rate: { down, up },
       lineDown,
+      ...(app.hidden ? { hidden: true, lineUp } : {}),
       sortScore: down,
       connections,
       outside: null,
@@ -499,7 +511,7 @@ async function body(request) {
 const RESTART_MS = 700;
 const QUICK_MS = 150;
 
-const actions = {
+export const actions = {
   'GET /api/state': async () => state(),
   'POST /api/routing': async ({ on }) => {
     await sleep(RESTART_MS);
@@ -516,7 +528,7 @@ const actions = {
   // once and turns a cut-off app back on; block cuts it off or on again.
   'POST /api/app-line': async ({ path: appPath, line, block }) => {
     await sleep(QUICK_MS);
-    let app = apps.find((item) => appPath?.includes(`\\${item.name}.exe`));
+    let app = appForPath(appPath);
     // An app from the Start menu that isn't running yet: listed from now on.
     const fromMenu = INSTALLED.find((item) => item.path === appPath);
     if (!app && fromMenu) {
@@ -537,9 +549,16 @@ const actions = {
     app.stray = null;
     return state();
   },
+  'POST /api/app-hidden': async ({ path: appPath, hidden }) => {
+    await sleep(QUICK_MS);
+    const app = appForPath(appPath);
+    if (!app || typeof hidden !== 'boolean') throw clientError('Choose an app, then try again.');
+    app.hidden = hidden;
+    return state();
+  },
   'POST /api/app-places': async ({ path: appPath, site, port, line, remove }) => {
     await sleep(QUICK_MS);
-    const app = apps.find((item) => appPath?.includes(`\\${item.name}.exe`));
+    const app = appForPath(appPath);
     if (!app) throw clientError('Choose an app and a line, then try again.');
     const place = readPlace(site, port);
     const places = app.places ?? [];
@@ -557,7 +576,7 @@ const actions = {
   },
   'POST /api/app-limit': async ({ path: appPath, on, down, up }) => {
     await sleep(QUICK_MS);
-    const app = apps.find((item) => appPath?.includes(`\\${item.name}.exe`));
+    const app = appForPath(appPath);
     if (!app) throw clientError('Choose an app, then try again.');
     if (on !== undefined) {
       if (!app.limit) throw clientError('Enter a speed first, then try again.');
@@ -756,7 +775,7 @@ const actions = {
 
 reset(startOptions);
 
-createServer(async (request, response) => {
+async function serve(request, response) {
   const url = new URL(request.url, `http://127.0.0.1:${PORT}`);
   const action = actions[`${request.method} ${url.pathname}`];
   if (action) {
@@ -795,6 +814,10 @@ createServer(async (request, response) => {
     bytes = bytes.toString().replace('</body>', '<script src="/__demo/probe.js"></script><script src="/__demo/probe-run.js"></script></body>');
   }
   response.end(bytes);
-}).listen(PORT, '127.0.0.1', () => {
-  console.log(`Demo window: http://127.0.0.1:${PORT}/#token=demo`);
-});
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  createServer(serve).listen(PORT, '127.0.0.1', () => {
+    console.log(`Demo window: http://127.0.0.1:${PORT}/#token=demo`);
+  });
+}

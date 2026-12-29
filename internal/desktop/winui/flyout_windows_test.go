@@ -254,6 +254,16 @@ func TestFlyoutActions(t *testing.T) {
 		t.Errorf("quitting: keys = %q, want none", keys(r.hits))
 	}
 
+	hidden := boardWith(func(_ map[string]any, _, apps []any) {
+		for _, app := range apps {
+			app.(map[string]any)["hidden"] = true
+		}
+	})
+	_, r = drawFlyout(t, hidden, flyoutLook{}, true, 1)
+	if got := keys(r.hits); !reflect.DeepEqual(got, []string{"open", "combine", "routing", "quit"}) {
+		t.Errorf("all apps hidden: keys = %q", got)
+	}
+
 	// An app Net Switch can't move keeps its track, without a click on it.
 	fixed := boardWith(func(_ map[string]any, _, apps []any) { apps[0].(map[string]any)["switchable"] = false })
 	_, r = drawFlyout(t, fixed, flyoutLook{}, true, 1)

@@ -1281,8 +1281,36 @@ body[data-stale] .notices {
 }
 
 .apps-toolbar h2 {
-  margin-right: auto;
   font: 600 15px / 1 var(--font-display);
+}
+
+.apps-toolbar h2:has(+ .list-search[hidden]),
+.list-search {
+  margin-right: auto;
+}
+
+.list-search {
+  flex: 0 1 200px;
+  min-width: 112px;
+  margin-left: 6px;
+}
+
+.list-search .input {
+  width: 100%;
+  height: 32px;
+  padding-right: 32px;
+  font-size: 13px;
+}
+
+.list-search .icon-button {
+  position: absolute;
+  right: 2px;
+  width: 28px;
+  height: 28px;
+}
+
+.list-search .icon-button .ico {
+  position: static;
 }
 
 .combine {
@@ -1476,7 +1504,14 @@ body[data-stale] .notices {
   margin: 0;
   padding: 4px 0 8px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
+  scroll-padding-block: 42px;
   list-style: none;
+}
+
+.empty p {
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }
 
 .row {
@@ -1530,10 +1565,108 @@ body[data-stale] .notices {
 }
 
 .row-title {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.row-eye {
+  height: 28px;
+  width: 28px;
+  margin-left: auto;
+  color: var(--ink-2);
+}
+
+.row-eye .ico {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3l18 18M9 5.5A11 11 0 0 1 12 5c5 0 9 4 10 7a13 13 0 0 1-3 4M6 6.8A15 15 0 0 0 2 12c1 3 5 7 10 7a11 11 0 0 0 5-1.2M10 10a3 3 0 0 0 4 4'/%3E%3C/svg%3E");
+}
+
+.row[data-hidden] .row-eye .ico {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 12c1-3 5-7 10-7s9 4 10 7c-1 3-5 7-10 7s-9-4-10-7Z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E");
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .row:not([data-hidden], :hover, :focus-within) .row-eye {
+    position: absolute;
+    pointer-events: none;
+    opacity: 0;
+  }
+}
+
+.row[data-held] .row-open,
+.row[data-held] .row-rates,
+.row[data-held] .up {
+  color: var(--ink-3);
+}
+
+.row[data-held] .app-icon {
+  opacity: 0.55;
+}
+
+.hidden-group,
+.hidden-toggle {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
+.hidden-group {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.rows:has(.hidden-group) {
+  padding-bottom: 0;
+}
+
+.hidden-group:has([aria-expanded='true']) {
+  top: 0;
+}
+
+.hidden-toggle {
+  min-height: 40px;
+  padding: 4px 16px;
+  border: 0;
+  background: transparent;
+  align-items: center;
+  text-align: left;
+  color: var(--ink-2);
+  outline-offset: -3px;
+  cursor: pointer;
+}
+
+.hidden-toggle:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.hidden-toggle > .ico {
+  --icon: var(--icon-chevron);
+  justify-self: center;
+  transform: rotate(-90deg);
+}
+
+.hidden-toggle[aria-expanded='true'] > .ico {
+  transform: none;
+}
+
+.hidden-title {
+  font-weight: 550;
+}
+
+.hidden-meter {
+  justify-self: end;
+  font-size: 13px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .row-open {
@@ -2682,6 +2815,24 @@ body[data-stale] .notices {
   }
 }
 
+@media (max-width: 680px) {
+  .apps-toolbar:has(.list-search:not([hidden])) {
+    flex-wrap: wrap;
+    height: auto;
+    padding-block: 8px;
+    row-gap: 8px;
+  }
+
+  .list-search {
+    flex: 1 1 calc(100% - 64px);
+    min-width: 0;
+  }
+
+  .apps-toolbar:has(.list-search:not([hidden])) #add-app {
+    margin-left: auto;
+  }
+}
+
 @media (max-width: 640px) {
   .rows {
     grid-template-columns: max-content minmax(120px, 1fr) minmax(0, max-content);
@@ -2689,6 +2840,16 @@ body[data-stale] .notices {
 
   .row-rates {
     display: none;
+  }
+
+  .hidden-toggle .row-rates {
+    display: flex;
+    grid-column: 3;
+  }
+
+  .hidden-meter:not(:empty) {
+    grid-column: 2 / -1;
+    justify-self: start;
   }
 
   .shares {

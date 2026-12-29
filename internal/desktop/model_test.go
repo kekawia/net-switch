@@ -311,6 +311,45 @@ func TestFlyoutSaysWhatAnAppIsLimitedTo(t *testing.T) {
 	}
 }
 
+func TestFlyoutLeavesHiddenAppsOutOfTheBusiestThree(t *testing.T) {
+	cable, _, _, _, _, _ := fixtureLines()
+	apps := []map[string]any{
+		testApp("Steam", 50, 50*testKB, map[string]any{"hidden": true}),
+		testApp("Discord", 10, 10*testKB, nil),
+		testApp("Firefox", 30, 30*testKB, nil),
+		testApp("Spotify", 20, 20*testKB, nil),
+		testApp("Mail", 5, 5*testKB, nil),
+	}
+	view := FlyoutFromState(testState("on", "", []map[string]any{cable}, apps, nil))
+	var names []string
+	for _, app := range view.Apps {
+		names = append(names, app.Name)
+	}
+	if !view.ShowApps || view.Body != "" || !reflect.DeepEqual(names, []string{"Firefox", "Spotify", "Discord"}) {
+		t.Fatalf("busiest visible apps: %q shown=%t body=%q", names, view.ShowApps, view.Body)
+	}
+
+	// A hidden download must not crowd out the only visible app when it is idle.
+	idle := testApp("Discord", 0, 0, nil)
+	view = FlyoutFromState(testState("on", "", []map[string]any{cable}, []map[string]any{apps[0], idle}, nil))
+	if !view.ShowApps || len(view.Apps) != 1 || view.Apps[0].Name != "Discord" {
+		t.Fatalf("only visible app: %+v", view.Apps)
+	}
+}
+
+func TestFlyoutAllAppsHidden(t *testing.T) {
+	_, _, phone, _, _, _ := fixtureLines()
+	hidden := testApp("Steam", 120, 120*testKB, map[string]any{"hidden": true, "line": "ph01", "rate": phone["rate"]})
+	state := testState("on", "", []map[string]any{phone}, []map[string]any{hidden}, nil)
+	view := FlyoutFromState(state)
+	if len(view.Apps) != 0 || view.ShowApps || view.Body != "All apps in the list are hidden." {
+		t.Fatalf("all hidden: apps=%+v shown=%t body=%q", view.Apps, view.ShowApps, view.Body)
+	}
+	if view.Lines[0].Speed != "120 KB/s" || view.Lines[0].Upload != "8 KB/s" {
+		t.Fatalf("hidden app traffic missing from phone: %+v", view.Lines[0])
+	}
+}
+
 func TestFlyoutStatesAndUsageError(t *testing.T) {
 	cable, wifi, phone, wifi2, _, _ := fixtureLines()
 	busy := []map[string]any{

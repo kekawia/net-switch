@@ -120,6 +120,7 @@ func TestWindowTitleBarInWebView2(t *testing.T) {
 		t.Skip("NETSWITCH_WEBVIEW2_LOADER_DIR is not set")
 	}
 	reports := make(chan map[string]string, 4)
+	reopened := make(chan struct{}, 1)
 	var asked atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -132,11 +133,14 @@ const wv = window.chrome.webview;
 wv.addEventListener('message', (ev) => {
   let m = ev.data; if (typeof m === 'string') m = JSON.parse(m);
   if (m && m.type === 'netswitch-window') fetch('/report?frame=' + m.frame + '&dpr=' + devicePixelRatio + '&maximized=' + m.maximized);
+  if (m && m.type === 'netswitch-reopened') fetch('/reopened');
 });
 const r = document.getElementById('max').getBoundingClientRect(), d = devicePixelRatio;
 wv.postMessage(JSON.stringify({ type: 'netswitch-window', action: 'max-button', rect: { x: r.x * d, y: r.y * d, width: r.width * d, height: r.height * d } }));
 wv.postMessage(JSON.stringify({ type: 'netswitch-ready' }));
 </script></body></html>`))
+		case "/reopened":
+			reopened <- struct{}{}
 		case "/report":
 			q := map[string]string{}
 			for k := range r.URL.Query() {
@@ -225,6 +229,22 @@ wv.postMessage(JSON.stringify({ type: 'netswitch-ready' }));
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// Closing keeps the page alive, so it needs to hear when to clear its search.
+	if err := loop.Do(func() error {
+		win.handleMessage(win.hwnd, wmClose, 0, 0)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := win.Open(""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-reopened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the page did not hear that its window reopened")
 	}
 
 	// The keyboard goes on to the page when Windows gives it to the window.

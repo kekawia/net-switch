@@ -356,6 +356,11 @@ func New(ctx context.Context, o Options) (*Core, error) {
 				for k, v := range saved {
 					changes[k] = v
 				}
+				// Showing the last hidden app removes the key. A failed mirror
+				// write must not bring its old list back on restart.
+				if _, stale := c.values["hiddenApps"]; stale && saved["hiddenApps"] == nil {
+					changes["hiddenApps"] = settings.Delete
+				}
 				if c.values, err = o.Settings.Update(changes); err != nil {
 					cancel()
 					return nil, err
@@ -440,10 +445,19 @@ func (c *Core) saveWithAddedLines(changes map[string]any, addedIDs []string, rem
 				}
 			}
 		}
-		p := c.policyLocked()
-		intents := append([]closureIntent{}, c.closures...)
-		c.mu.Unlock()
-		if _, err := c.persistRevision(p, intents); err != nil {
+		var err error
+		if len(changes) == 1 && changes["hiddenApps"] != nil {
+			// Visibility is a display preference. Persist it with the current
+			// revision so the next poll has no new routing policy to apply.
+			c.mu.Unlock()
+			err = c.persistJournal()
+		} else {
+			p := c.policyLocked()
+			intents := append([]closureIntent{}, c.closures...)
+			c.mu.Unlock()
+			_, err = c.persistRevision(p, intents)
+		}
+		if err != nil {
 			c.mu.Lock()
 			c.values = old
 			for _, id := range addedIDs {

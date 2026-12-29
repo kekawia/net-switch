@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"regexp"
 	"sort"
@@ -239,6 +240,7 @@ type Row struct {
 	Line        *string            `json:"line"`
 	Rate        Rate               `json:"rate"`
 	LineDown    map[string]float64 `json:"lineDown"`
+	LineUp      map[string]float64 `json:"-"` // Control sends this only for hidden apps.
 	SortScore   float64            `json:"sortScore"`
 	Connections map[string]int     `json:"connections"`
 	Outside     *OutsideRow        `json:"outside"`
@@ -410,13 +412,18 @@ func (t *Tracker) SandboxAtPath(pathKey string) string {
 }
 
 func row(key string, a *app, pin *Pin) Row {
-	r := Row{Key: key, Path: a.Path, Identity: a.Identity, Rate: total(a.Lines, a.LineOrder), LineDown: map[string]float64{}, SortScore: a.SortScore, Connections: map[string]int{}}
+	r := Row{
+		Key: key, Path: a.Path, Identity: a.Identity, Rate: total(a.Lines, a.LineOrder),
+		LineDown: map[string]float64{}, LineUp: map[string]float64{},
+		SortScore: a.SortScore, Connections: map[string]int{},
+	}
 	if pin != nil {
 		id := pin.LineID
 		r.Line = &id
 	}
 	for id, v := range a.Lines {
 		r.LineDown[id] = v.Down
+		r.LineUp[id] = v.Up
 	}
 	for id, n := range a.Connections {
 		r.Connections[id] = n
@@ -668,14 +675,14 @@ func MergeRowsWith(routed []Row, outside *OutsideTracker, pins Pins, rules apppa
 		sum := total(extra.Lines, extra.LineOrder)
 		r.Rate.Down += sum.Down
 		r.Rate.Up += sum.Up
-		down := map[string]float64{}
-		for id, v := range r.LineDown {
-			down[id] = v
-		}
+		down, up := map[string]float64{}, map[string]float64{}
+		maps.Copy(down, r.LineDown)
+		maps.Copy(up, r.LineUp)
 		for id, v := range extra.Lines {
 			down[id] += v.Down
+			up[id] += v.Up
 		}
-		r.LineDown = down
+		r.LineDown, r.LineUp = down, up
 		r.SortScore += extra.SortScore
 		byLine := map[string]int{}
 		for _, id := range extra.IDs {

@@ -68,6 +68,21 @@ list, so a row never moves away as you reach for it.
 Point at an app's name to see where its file is. When two apps have the same
 name, their folders are shown under it.
 
+**Search** beside **Apps** finds apps by name or program file, including hidden
+apps. Press **Ctrl+F** to start typing and **Esc** to clear the search. If
+nothing matches, you can look in the Start menu (the applications menu on
+Linux) with the same search.
+
+To **hide an app**, point at its row and click the crossed-out eye, or click
+its name and turn on **Hide from the list**. Its line, speed limit and other
+choices stay the same. Click the eye again to undo it.
+
+Open **Hidden apps** at the bottom to change a hidden app's settings or bring
+it back, even after it closes. The group shows the apps' combined download
+and upload speeds. When they use a metered line, its name and speed show how
+much of that traffic goes through it, both ways together. With several
+metered lines, **Metered** shows their total.
+
 "App" means one program file: all of Chrome, not one tab. Windows background
 services share one program, so they show as one row. You can give that row a
 line, but its open connections stay where they are, and it can't be cut off,
@@ -398,7 +413,7 @@ down stays faint, and all the cells turn gray while routing is off.
     speeds and health, and where its apps went while it is down; with more lines,
     **+1 more line** opens the window;
   - the **Combine lines** switch;
-  - the three busiest apps. With up to four choices, pick an app's line right
+  - the three busiest apps you haven't hidden. With up to four choices, pick an app's line right
     there; with more, **Change** opens that app in the window;
   - **Turn on** or **Turn off** for routing, and **Quit**.
 

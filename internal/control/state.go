@@ -281,24 +281,22 @@ func (c *Core) State() map[string]any {
 			})
 		}
 	}
-	// Apps with places, a saved limit (active or paused), or cut off stay
-	// listed while they have no connections, so they can be changed back.
-	var keptPaths []string
-	for _, a := range c.placesLocked() {
-		keptPaths = append(keptPaths, a.Path)
+	hidden := c.hiddenAppsLocked()
+	hiddenKeys := make(map[string]bool, len(hidden))
+	for _, path := range hidden {
+		hiddenKeys[c.appKey(path)] = true
 	}
-	keptPaths = append(keptPaths, c.blockedAppsLocked()...)
-	for _, l := range c.limitsLocked() {
-		keptPaths = append(keptPaths, l.Path)
-	}
-	rows := apps.MergeRowsWith(c.tracker.Snapshot(c.pinsLocked()), c.outside, c.pinsLocked(), c.pathRules())
-	for _, a := range apps.KeepRows(rows, keptPaths, c.pathRules()) {
+	for _, a := range c.listedAppsLocked(hidden) {
 		row := c.describeLocked(a.Path, a.Identity)
 		row["key"] = a.Key
 		row["path"] = a.Path
 		row["line"] = a.Line
 		row["rate"] = rateJSON(&a.Rate)
 		row["lineDown"] = a.LineDown
+		if hiddenKeys[a.Key] || a.Identity != "" && hiddenKeys[c.appKey(a.Identity)] {
+			row["hidden"] = true
+			row["lineUp"] = a.LineUp
+		}
 		row["sortScore"] = a.SortScore
 		row["connections"] = a.Connections
 		row["outside"] = outsideJSON(a.Outside)

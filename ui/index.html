@@ -42,6 +42,14 @@
       <section id="apps-section" class="apps" aria-labelledby="apps-title" hidden>
         <div class="apps-toolbar">
           <h2 id="apps-title">Apps</h2>
+          <div class="search list-search" id="list-search" hidden>
+            <span class="ico" data-icon="search" aria-hidden="true"></span>
+            <input id="app-filter" name="filter" class="input" type="search" placeholder="Search" autocomplete="off" spellcheck="false"
+              aria-label="Search apps, including hidden apps" aria-controls="apps" aria-keyshortcuts="Control+f" />
+            <button id="clear-filter" class="icon-button" type="button" aria-label="Clear search" data-tip="Clear search (Esc)" hidden>
+              <span class="ico" data-icon="close" aria-hidden="true"></span>
+            </button>
+          </div>
           <div id="combine" class="combine" hidden></div>
           <span id="toolbar-divider" class="toolbar-divider" aria-hidden="true" hidden></span>
           <button id="add-app" class="button button-quiet" type="button" aria-haspopup="dialog" hidden>
@@ -50,8 +58,8 @@
         </div>
         <div id="shares" class="shares-slot" hidden></div>
         <div id="list-message" class="list-message" hidden></div>
-        <ul id="apps" class="rows" aria-label="Apps using the internet"></ul>
-        <div id="empty" class="empty" hidden></div>
+        <ul id="apps" class="rows" aria-label="Apps"></ul>
+        <div id="empty" class="empty" role="status" hidden></div>
       </section>
     </main>
 
