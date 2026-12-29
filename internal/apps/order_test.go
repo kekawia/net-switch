@@ -20,6 +20,48 @@ func TestConnectionOrderAndZeroRetention(t *testing.T) {
 	}
 }
 
+func TestLineRatesIncludeOutsideUploadsOnce(t *testing.T) {
+	const path = `C:\Apps\Backup.exe`
+	tracker := NewTracker()
+	routed := []Connection{
+		{ID: "one", Chains: []string{"line-cable"}},
+		{ID: "two", Chains: []string{"line-phone"}},
+	}
+	for i := range routed {
+		routed[i].Metadata.ProcessPath = path
+	}
+	tracker.Ingest(routed, 1000)
+	routed[0].Download, routed[0].Upload = 1000, 100
+	routed[1].Upload = 200
+	tracker.Ingest(routed, 2000)
+
+	outside := NewOutsideTracker()
+	var down, up, other float64
+	samples := []OutsideSample{
+		{ID: "older", Path: path, Line: "phone", Down: &down, Up: &up},
+		{ID: "extra", Path: `C:\Apps\Other.exe`, Line: "phone", Down: &down, Up: &other},
+	}
+	outside.Ingest(samples, 1000)
+	down, up, other = 50, 300, 400
+	outside.Ingest(samples, 2000)
+
+	// The first second's rates have a weight of 0.6 in both trackers.
+	rows := tracker.Snapshot(nil)
+	merged := MergeRows(rows, outside, nil)
+	if len(merged) != 2 {
+		t.Fatalf("got %d rows, want 2", len(merged))
+	}
+	if r := merged[0]; r.LineUp["cable"] != 60 || r.LineUp["phone"] != 300 || r.LineDown["phone"] != 30 || r.Rate != (Rate{Down: 630, Up: 360}) {
+		t.Fatalf("mixed connections: %+v", r)
+	}
+	if r := merged[1]; r.LineUp["phone"] != 240 || r.Rate.Up != 240 {
+		t.Fatalf("outside only: %+v", r)
+	}
+	if r := rows[0]; r.LineUp["phone"] != 120 || r.LineDown["phone"] != 0 {
+		t.Fatalf("outside traffic changed the original snapshot: %+v", r)
+	}
+}
+
 func TestLinuxTrackerAndPinDedupeRules(t *testing.T) {
 	tracker := NewTrackerWithRules(apppath.Linux)
 	one := Connection{ID: "f1", AppID: "flatpak:org.one.Game", Chains: []string{"line-a1"}, Start: "2026-10-19T12:00:00Z"}

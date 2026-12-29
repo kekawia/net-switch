@@ -162,6 +162,7 @@ func (w *WebView2Window) Open(focusApp string) error {
 		if w.closed {
 			return nil
 		}
+		reopening := !w.visible
 		w.visible = true
 		if focusApp != "" {
 			w.pendingFocus = focusApp
@@ -179,6 +180,9 @@ func (w *WebView2Window) Open(focusApp string) error {
 		w.showHostWindow()
 		if w.webview != 0 {
 			w.syncEndpoint()
+			if reopening {
+				w.postJSONMessage(`{"type":"netswitch-reopened"}`)
+			}
 			w.sendPendingFocus()
 			w.setControllerVisible(true)
 			w.updateBounds()

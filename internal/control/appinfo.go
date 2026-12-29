@@ -3,10 +3,74 @@ package control
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/kekawia/net-switch/internal/apps"
 	js "github.com/kekawia/net-switch/internal/jsvalue"
 )
+
+func (c *Core) hiddenAppsLocked() []string {
+	return slices.DeleteFunc(savedAppPaths(c.values["hiddenApps"]), func(path string) bool {
+		return c.appKey(path) == "unknown" || strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0)
+	})
+}
+
+// Keep an app with any saved choice reachable even after it closes.
+func (c *Core) listedAppsLocked(hidden []string) []apps.Row {
+	var paths []string
+	for _, a := range c.placesLocked() {
+		paths = append(paths, a.Path)
+	}
+	paths = append(paths, c.blockedAppsLocked()...)
+	for _, l := range c.limitsLocked() {
+		paths = append(paths, l.Path)
+	}
+	pins := c.pinsLocked()
+	rows := apps.MergeRowsWith(c.tracker.Snapshot(pins), c.outside, pins, c.pathRules())
+	return apps.KeepRows(rows, append(paths, hidden...), c.pathRules())
+}
+
+// POST /api/app-hidden changes only the list. Save the selected row's own
+// identity, never an arbitrary path supplied by the client or a shared key.
+func (c *Core) setAppHidden(b map[string]any) error {
+	path := js.Text(b["path"])
+	hide, ok := b["hidden"].(bool)
+	if !ok || strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0) || c.appKey(path) == "unknown" {
+		return bad("Choose an app, then try again.")
+	}
+	c.mu.Lock()
+	identity, sandboxPath := c.appIdentityLocked(path)
+	mine := c.sameAppLocked(path, identity)
+	hidden := c.hiddenAppsLocked()
+	was := slices.ContainsFunc(hidden, mine)
+	if hide && !was && !sandboxPath {
+		identity = ""
+		for _, row := range c.listedAppsLocked(hidden) {
+			target := row.Identity
+			if target == "" {
+				target = row.Path
+			}
+			if mine(target) {
+				identity = target
+				break
+			}
+		}
+	}
+	c.mu.Unlock()
+	if hide && (identity == "" || sandboxPath) {
+		return bad("Choose this app again from the list, then try again.")
+	}
+	if hide == was {
+		return nil
+	}
+	if hide {
+		hidden = append(hidden, identity)
+	} else {
+		hidden = slices.DeleteFunc(hidden, mine)
+	}
+	return c.save(map[string]any{"hiddenApps": appPathsChange(hidden)})
+}
 
 // DesktopConnected reopens failed display-only reads after the owner's session
 // returns. Routing never depends on the availability of shell metadata.

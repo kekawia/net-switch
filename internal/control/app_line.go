@@ -79,7 +79,7 @@ func (c *Core) setAppLine(ctx context.Context, b map[string]any) error {
 	}
 	changes := map[string]any{"appLines": pins}
 	if wasBlocked {
-		changes["blockedApps"] = blockedAppsChange(blocked)
+		changes["blockedApps"] = appPathsChange(blocked)
 	}
 	if err := c.save(changes); err != nil {
 		return err
@@ -119,7 +119,7 @@ func (c *Core) setAppBlocked(ctx context.Context, path string, on bool) error {
 	if on {
 		blocked = append(blocked, identity)
 	}
-	if err := c.save(map[string]any{"blockedApps": blockedAppsChange(blocked)}); err != nil {
+	if err := c.save(map[string]any{"blockedApps": appPathsChange(blocked)}); err != nil {
 		return err
 	}
 	if err := c.ApplyPolicy(ctx); err != nil {
@@ -141,8 +141,14 @@ func (c *Core) sameAppLocked(path, identity string) func(string) bool {
 // identity a pin to them uses, nil when there are none. A value the settings
 // file damaged is read as none.
 func (c *Core) blockedAppsLocked() []string {
+	return savedAppPaths(c.values["blockedApps"])
+}
+
+// Both in-memory settings and settings read back from JSON can hold a list
+// of app paths or sandbox identities. Return a copy callers can edit.
+func savedAppPaths(value any) []string {
 	var out []string
-	switch v := c.values["blockedApps"].(type) {
+	switch v := value.(type) {
 	case []string:
 		for _, s := range v {
 			if s != "" {
@@ -184,9 +190,8 @@ func (c *Core) isBlockedLocked(key, identity string) bool {
 	return false
 }
 
-// blockedAppsChange is the settings change that saves list: the key is
-// removed when no app is cut off, so settings without any stay as they were.
-func blockedAppsChange(list []string) any {
+// Leave empty lists out of settings.
+func appPathsChange(list []string) any {
 	if len(list) == 0 {
 		return settings.Delete
 	}

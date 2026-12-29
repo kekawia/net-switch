@@ -45,6 +45,9 @@ const els = {
   page: document.getElementById('page'),
   lines: document.getElementById('lines'),
   appsSection: document.getElementById('apps-section'),
+  listSearch: document.getElementById('list-search'),
+  filter: document.getElementById('app-filter'),
+  clearFilter: document.getElementById('clear-filter'),
   combine: document.getElementById('combine'),
   divider: document.getElementById('toolbar-divider'),
   shares: document.getElementById('shares'),
@@ -73,6 +76,8 @@ let pollTimer = null;
 // The line an app is being moved to: a line id, or '' for the default.
 const pendingLine = new Map();
 const rows = new Map();
+let filterText = '';
+let hiddenOpen = false;
 // Line cards by line id, reused from poll to poll.
 const cards = new Map();
 let addCard = null;
@@ -154,6 +159,17 @@ function initWebViewSession() {
     let msg = event && event.data;
     if (typeof msg === 'string') {
       try { msg = JSON.parse(msg); } catch { return; }
+    }
+    // Closing the Windows window keeps its page alive. A new visit starts
+    // with the full list, but minimizing and restoring keeps the search.
+    if (msg?.type === 'netswitch-reopened') {
+      pointerInList = false;
+      heldHides.clear();
+      if (state && els.filter.value) {
+        els.filter.value = '';
+        filterApps();
+      }
+      return;
     }
     if (msg?.type === 'netswitch-focus-app') {
       wantedApp = msg.path;
@@ -1988,6 +2004,7 @@ function createRow(app) {
     icon: h('span', { class: 'row-icon' }),
     name: h('span', { class: 'row-label' }),
     badge: h('span', { class: 'badge', text: 'Skips VPN', hidden: true }),
+    hiddenBadge: h('span', { class: 'badge', text: 'Hidden', hidden: true }),
     sub: h('span', { class: 'row-sub', 'data-tip-cut': '', hidden: true }),
     down: h('span', { class: 'row-down' }),
     up: uploadRate(),
@@ -2005,6 +2022,16 @@ function createRow(app) {
       onclick: () => openAppPanel(app.key),
     },
     parts.name,
+  );
+  parts.eye = h(
+    'button',
+    {
+      class: 'icon-button row-eye',
+      type: 'button',
+      'data-focus': `eye:${app.key}`,
+      onclick: () => toggleHidden(currentApp(app)),
+    },
+    h('span', { class: 'ico', 'aria-hidden': 'true' }),
   );
   // Its speeds open it too, at the speed limit.
   parts.rates = h(
@@ -2024,7 +2051,7 @@ function createRow(app) {
     'li',
     { class: 'row', 'data-key': app.key },
     parts.icon,
-    h('div', { class: 'row-name' }, h('div', { class: 'row-title' }, parts.open, parts.badge), parts.sub),
+    h('div', { class: 'row-name' }, h('div', { class: 'row-title' }, parts.open, parts.badge, parts.hiddenBadge, parts.eye), parts.sub),
     parts.rates,
     parts.route,
   );
@@ -2306,6 +2333,11 @@ function hasPanel(app) {
   return Boolean(app.switchable && pinTarget(app));
 }
 
+function canHide(app) {
+  // Old Linux entries that can't identify one app can only be cleared.
+  return hasPanel(app) && !app.unlisted && (app.hidden || !app.pinNeedsReselection);
+}
+
 // "2 places on Wi-Fi stick", with a dot per line they use; null without places.
 function placesSummary(app) {
   const places = app.places ?? [];
@@ -2343,7 +2375,7 @@ function tellingFolder(app) {
   return '';
 }
 
-function updateRow(row, app, options, useList) {
+function updateRow(row, app, options, useList, inGroup) {
   const { parts } = row;
   const iconSignature = `${app.hasIcon}|${app.name}`;
   if (row.signature.icon !== iconSignature) {
@@ -2353,6 +2385,13 @@ function updateRow(row, app, options, useList) {
   setText(parts.name, app.name);
   setAttr(parts.open, 'data-tip', app.path || null);
   parts.open.disabled = !hasPanel(app);
+  parts.eye.hidden = !canHide(app);
+  parts.hiddenBadge.hidden = !app.hidden || inGroup;
+  setAttr(row.node, 'data-hidden', app.hidden ? '' : null);
+  setAttr(row.node, 'data-held', app.hidden && !inGroup && !filterText ? '' : null);
+  setAttr(parts.eye, 'aria-label', app.hidden ? `Show ${app.name} in the list` : `Hide ${app.name} from the list`);
+  setAttr(parts.eye, 'data-tip', app.hidden ? 'Show in the list' : 'Hide from the list');
+  setAttr(parts.eye, 'aria-disabled', busyAction ? 'true' : null);
   if (app.blocked) row.node.dataset.blocked = '';
   else delete row.node.dataset.blocked;
 
@@ -2421,6 +2460,90 @@ function updateRow(row, app, options, useList) {
   }
 }
 
+// The list and Add an app search the same names, including program filenames.
+function matchesApp(app, query) {
+  const file = app.path?.split(/[\\/]/).pop();
+  return [app.name, file, app.identity].some((name) => name?.toLowerCase().includes(query));
+}
+
+function filterApps() {
+  hideTip();
+  filterText = els.filter.value.trim().toLowerCase();
+  els.clearFilter.hidden = !els.filter.value;
+  els.apps.scrollTop = 0;
+  renderApps();
+}
+
+function clearFilter() {
+  els.filter.value = '';
+  els.filter.focus();
+  filterApps();
+}
+
+// Keep a just-hidden app under the pointer for a second click to undo it.
+const heldHides = new Set();
+function toggleHidden(app) {
+  if (busyAction) return;
+  if (!app.hidden && !panel && !filterText && listHeld()) heldHides.add(app.key);
+  else heldHides.delete(app.key);
+  return run('app-hidden', () => api('/api/app-hidden', { path: pinTarget(app), hidden: !app.hidden }));
+}
+
+function toggleHiddenGroup() {
+  heldHides.clear();
+  hiddenOpen = !hiddenOpen;
+  renderApps();
+  if (!hiddenOpen) return;
+  // The sticky button can be far above its actual place in the list. Measure
+  // from the first app below it to reveal the group with the least scrolling.
+  const list = els.apps;
+  const first = hiddenGroup.node.nextElementSibling;
+  const start = first.getBoundingClientRect().top - list.getBoundingClientRect().top - hiddenGroup.node.offsetHeight;
+  if (start > 0) list.scrollTop += Math.min(list.scrollHeight - list.clientHeight - list.scrollTop, start);
+}
+
+function createHiddenGroup() {
+  const title = h('span', { class: 'hidden-title' });
+  const down = h('span');
+  const up = uploadRate();
+  const metered = h('span', { class: 'hidden-meter' });
+  const button = h(
+    'button',
+    {
+      type: 'button',
+      class: 'hidden-toggle',
+      onclick: toggleHiddenGroup,
+    },
+    h('span', { class: 'ico', 'aria-hidden': 'true' }),
+    title,
+    h('span', { class: 'row-rates' }, down, up),
+    metered,
+  );
+  return { node: h('li', { class: 'hidden-group' }, button), button, title, down, up, metered };
+}
+
+const hiddenGroup = createHiddenGroup();
+
+function updateHiddenGroup(hidden) {
+  const { button, title, down, up, metered } = hiddenGroup;
+  setAttr(button, 'aria-expanded', String(hiddenOpen));
+  setText(title, hidden.length === 1 ? '1 hidden app' : `${hidden.length} hidden apps`);
+  const current = measuring();
+  const sum = (read) => hidden.reduce((total, app) => total + read(app), 0);
+  setText(down, current ? formatRate(sum((app) => app.rate.down)) : '');
+  setUpload(up, current ? formatRate(sum((app) => app.rate.up)) : '');
+
+  // Shared apps can use several lines at once. Count only the bytes actually
+  // carried on metered lines, in both directions, regardless of the app's choice.
+  const lines = allLines().filter((line) => line.metered);
+  const used = current
+    ? lines.reduce((total, { id }) => total + sum((app) => (app.lineDown[id] ?? 0) + (app.lineUp[id] ?? 0)), 0)
+    : 0;
+  const label = lines.length === 1 ? lines[0].label : 'Metered';
+  setText(metered, used ? `${label} · ${formatRate(used)}` : '');
+  setAttr(metered, 'data-tip', used ? `Downloads and uploads on ${listText(lines.map((line) => line.label))}` : null);
+}
+
 // Cut-off apps sit at the bottom; the rest by how much they use, busiest first.
 function sortApps(apps) {
   return [...apps].sort(
@@ -2435,22 +2558,27 @@ function sortApps(apps) {
 // keyboard put there, in the window in front, counts.
 let pointerInList = false;
 
+function listHeld() {
+  return pointerInList || (document.hasFocus() && els.apps.querySelector(':focus-visible') !== null);
+}
+
 function startListHold() {
-  els.apps.addEventListener('pointerenter', () => {
-    pointerInList = true;
+  els.apps.addEventListener('pointerenter', (event) => {
+    pointerInList = event.pointerType !== 'touch';
   });
   els.apps.addEventListener('pointerleave', () => {
     pointerInList = false;
+    if (heldHides.size && !listHeld()) renderApps();
   });
 }
 
-function renderApps() {
-  const apps = state.apps;
-  const byKey = new Map(apps.map((app) => [app.key, app]));
+function listOrder(apps, byKey) {
   const now = Date.now();
-  const unseen = apps.filter((app) => !order.includes(app.key));
-  const held = pointerInList || (document.hasFocus() && els.apps.querySelector(':focus-visible') !== null);
-  if (!held && (unseen.length > 0 || now - lastSortAt > RESORT_MS)) {
+  const known = new Set(order);
+  const unseen = apps.filter((app) => !known.has(app.key));
+  const held = listHeld();
+  if (!held || filterText) heldHides.clear();
+  if (!held && !filterText && (unseen.length > 0 || now - lastSortAt > RESORT_MS)) {
     order = sortApps(apps).map((app) => app.key);
     lastSortAt = now;
   } else if (unseen.length > 0) {
@@ -2458,19 +2586,42 @@ function renderApps() {
   }
   order = order.filter((key) => byKey.has(key));
 
+  if (filterText) return order.filter((key) => matchesApp(byKey.get(key), filterText));
+  const hidden = apps.filter((app) => app.hidden);
+  if (!hidden.length) {
+    hiddenOpen = false;
+    return order;
+  }
+  updateHiddenGroup(hidden);
+  const visible = [];
+  const grouped = [];
+  for (const key of order) {
+    if (!byKey.get(key).hidden || heldHides.has(key)) visible.push(key);
+    else if (hiddenOpen) grouped.push(key);
+  }
+  // The group button occupies its own row, without taking an app key.
+  return [...visible, null, ...grouped];
+}
+
+function renderApps() {
+  const apps = state.apps;
+  const byKey = new Map(apps.map((app) => [app.key, app]));
+  const visible = listOrder(apps, byKey);
+  const groupAt = visible.indexOf(null);
+  const shown = new Set(visible);
   // Rows that change places glide there (FLIP): where each one is now, then
   // from there to its new place. Gone rows go at once; the rest close up.
-  const placed = [...els.apps.children].map((node) => node.dataset.key);
-  const moving = placed.some((key) => !byKey.has(key)) || placed.join('\n') !== order.filter((key) => rows.has(key)).join('\n');
-  const glide = ready && moving && canMove() && !els.apps.hidden;
+  const moving = [...els.apps.children].some((node, index) => (node.dataset.key ?? null) !== visible[index]);
+  const glide = ready && moving && !filterText && canMove() && !els.apps.hidden;
   const before = new Map();
   if (glide) {
     for (const [key, row] of rows) before.set(key, row.node.getBoundingClientRect().top);
     for (const row of rows.values()) row.glide?.cancel();
   }
 
+  if (groupAt < 0) hiddenGroup.node.remove();
   for (const [key, row] of rows) {
-    if (!byKey.has(key)) {
+    if (!shown.has(key)) {
       row.node.remove();
       rows.delete(key);
     }
@@ -2478,14 +2629,17 @@ function renderApps() {
   const options = lineOptions();
   const useList = options.length > maxKeys();
   const added = [];
-  order.forEach((key, index) => {
-    const app = byKey.get(key);
-    let row = rows.get(key);
-    if (!row) {
-      row = createRow(app);
-      added.push(row);
+  visible.forEach((key, index) => {
+    let row = hiddenGroup;
+    if (key !== null) {
+      const app = byKey.get(key);
+      row = rows.get(key);
+      if (!row) {
+        row = createRow(app);
+        added.push(row);
+      }
+      updateRow(row, app, options, useList, groupAt >= 0 && index > groupAt);
     }
-    updateRow(row, app, options, useList);
     const next = els.apps.children[index] ?? null;
     if (next === row.node) return;
     // A move keeps the row's focus and running transitions where the browser can.
@@ -2505,7 +2659,7 @@ function renderApps() {
   if (ready) {
     for (const row of added) animateNode(row.node, [{ opacity: 0 }, { opacity: 1 }], 150, '--ease-out');
   }
-  renderEmpty(apps.length === 0);
+  renderEmpty(visible.length === 0);
 }
 
 // What the list says instead of apps: routing off, paused by a VPN, starting or stopping, or no app online.
@@ -2543,10 +2697,22 @@ function renderEmpty(isEmpty) {
   }
   // While routing is off the apps' choices still count, but the list makes way for why nothing moves.
   els.apps.hidden = status === 'off' || held || isEmpty;
-  const showEmpty = isEmpty && status === 'on';
+  els.listSearch.hidden = status === 'off' || held;
+  const showEmpty = isEmpty && status === 'on' && !held;
   els.empty.hidden = !showEmpty;
-  if (showEmpty && !els.empty.hasChildNodes()) {
-    els.empty.append(h('p', { text: 'No app is using the internet right now.' }));
+  if (!showEmpty) return;
+  const query = filterText ? els.filter.value.trim() : '';
+  const signatureEmpty = JSON.stringify([query, els.addApp.hidden, appMenu()]);
+  if (els.empty.dataset.signature !== signatureEmpty) {
+    const message = query ? `No app matches “${query}”.` : 'No app is using the internet right now.';
+    els.empty.replaceChildren(h('p', { text: message }));
+    if (query && !els.addApp.hidden) {
+      els.empty.append(h('button', {
+        class: 'button', type: 'button', text: `Look in the ${appMenu()}`, 'aria-haspopup': 'dialog',
+        onclick: () => openAppsPanel(query),
+      }));
+    }
+    els.empty.dataset.signature = signatureEmpty;
   }
 }
 
@@ -2613,13 +2779,14 @@ function openLimit(app) {
   else startLimit(app);
 }
 
-function openAppsPanel() {
+function openAppsPanel(query = '') {
   panel = { kind: 'apps' };
-  appQuery = '';
+  appQuery = query;
   pickedApp = null;
   actionError = null;
   failedAction = null;
   render();
+  if (query) els.panel.querySelector('#app-search').focus();
   loadInstalled();
 }
 
@@ -2705,7 +2872,7 @@ function buildAppsPanel() {
   } else if (!installed) {
     body = h('p', { class: 'apps-message', role: 'status', text: `Looking for apps in the ${appMenu()}…` });
   } else {
-    const shown = installed.filter((app) => !query || app.name.toLowerCase().includes(query));
+    const shown = installed.filter((app) => !query || matchesApp(app, query));
     body = shown.length
       ? h(
           'ul',
@@ -3157,7 +3324,15 @@ function buildAppPanel(app) {
   // Under its name: what it does right now, kept up to date in place (renderPanel).
   const head = panelHead(app.name, app.path || null, appIcon(app));
   head.querySelector('.panel-title').append(h('p', { class: 'panel-detail', 'data-live': 'rate', hidden: true }));
-  return [head, h('div', { class: 'panel-body' }, panelError(), lineSection, buildLimitSection(app, busy), placesSection)];
+  const hide = canHide(app) && switchRow({
+    id: 'app-hidden',
+    name: 'Hide from the list',
+    checked: Boolean(app.hidden),
+    busy: busyAction === 'app-hidden',
+    disabled: busy,
+    onToggle: () => toggleHidden(app),
+  });
+  return [head, h('div', { class: 'panel-body' }, panelError(), lineSection, buildLimitSection(app, busy), placesSection, hide)];
 }
 
 function appRateText(app) {
@@ -4652,6 +4827,8 @@ function panelView(line, app) {
           app.switchable,
           app.reconnectable,
           Boolean(app.blocked),
+          Boolean(app.hidden),
+          canHide(app),
           choiceOf(app),
           chosenLineTrouble(app),
           pendingLine.get(app.key) ?? null,
@@ -4775,7 +4952,10 @@ function renderPanel() {
   if (panel?.kind === 'app' && state) {
     app =
       state.apps.find((item) => item.key === panel.key) ??
-      (panel.app ? { ...panel.app, line: null, places: [], limit: panel.app.limit ? { ...panel.app.limit, on: false } : null } : null);
+      (panel.app ? {
+        ...panel.app, unlisted: true, hidden: false, line: null, places: [],
+        limit: panel.app.limit ? { ...panel.app.limit, on: false } : null,
+      } : null);
     panel.app = app;
   }
   if (!panel || !state || (panel.kind === 'line' && !line) || (panel.kind === 'proxy-form' && panel.id && !editProxyLine) || (panel.kind === 'app' && !app)) {
@@ -4855,16 +5035,27 @@ els.panel.addEventListener('close', () => {
   // While the panel slides away its Close button still holds the focus.
   const focused = document.activeElement;
   if (!focused || focused === document.body || els.panel.contains(focused)) {
-    (opener?.isConnected ? opener : els.lines.querySelector('.card'))?.focus();
+    const fallback = opener?.closest('.row') && hiddenGroup.node.isConnected ? hiddenGroup.button : els.lines.querySelector('.card');
+    (opener?.isConnected ? opener : fallback)?.focus();
   }
 });
 
 // A click on the dimmed page, or Escape, closes the panel.
 els.dim.addEventListener('click', closePanel);
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && els.panel.open && !event.defaultPrevented) {
+  if (event.defaultPrevented || event.isComposing) return;
+  if (event.key === 'Escape' && els.panel.open) {
     event.preventDefault();
     closePanel();
+  } else if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+    const field = els.panel.open ? els.panel.querySelector('#app-search') : !els.listSearch.hidden && els.filter;
+    if (!field) return;
+    event.preventDefault();
+    field.focus();
+    field.select();
+  } else if (event.key === 'Escape' && !els.listSearch.hidden && els.filter.value) {
+    event.preventDefault();
+    clearFilter();
   }
 });
 
@@ -4926,7 +5117,9 @@ async function poll() {
 
 els.toggle.addEventListener('click', toggleRouting);
 els.openSettings.addEventListener('click', openSettingsPanel);
-els.addApp.addEventListener('click', openAppsPanel);
+els.addApp.addEventListener('click', () => openAppsPanel());
+els.filter.addEventListener('input', filterApps);
+els.clearFilter.addEventListener('click', clearFilter);
 for (const breakpoint of [narrowWindow, compactWindow]) {
   breakpoint.addEventListener('change', () => { if (state) render(); });
 }

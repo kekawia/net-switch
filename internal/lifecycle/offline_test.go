@@ -339,6 +339,8 @@ for (const id of ['routing-status','mode-tag','routing-toggle','open-settings','
   e.id = id;
   byId.set(id, e);
 }
+byId.set('app-filter', makeElement('input'));
+byId.set('clear-filter', makeElement('button'));
 const toggleLabel = makeElement('span');
 toggleLabel.className = 'label';
 byId.get('routing-toggle').append(toggleLabel);
@@ -500,6 +502,43 @@ vm.runInNewContext(appCode, sandbox);
 
   for (const fn of wvListeners) fn({ data: { type: 'netswitch-session', token: 'tok2' } });
   await new Promise((r) => setTimeout(r, 20));
+
+  // A hidden app remains reachable when it is the only app. The metered
+  // amount counts only the part that used that line, including uploads.
+  const example = makeState(null);
+  example.lines = [{ ...sampleLine, label: 'Phone', metered: true }];
+  const edge = {
+    key: 'edge', name: 'Microsoft Edge', path: 'C:\\Apps\\msedge.exe', switchable: true, hidden: true,
+    rate: { down: 8192, up: 3072 }, lineDown: { l1: 2048, l2: 6144 }, lineUp: { l1: 1024, l2: 2048 },
+  };
+  example.apps = [edge];
+  sandbox.takeState(example);
+  sandbox.render();
+  const list = byId.get('apps');
+  const filter = byId.get('app-filter');
+  assert.equal(list.hidden, false);
+  assert.equal(byId.get('empty').hidden, true);
+  assert.equal(list.querySelector('.hidden-title').textContent, '1 hidden app');
+  assert.equal(list.querySelector('.hidden-meter').textContent, 'Phone · 3 KB/s');
+  assert.equal(list.querySelector('.row'), null);
+  filter.value = ' MsEDGE.exe ';
+  filter.dispatchEvent('input');
+  assert.equal(list.querySelector('.row-open').textContent, 'Microsoft Edge');
+  assert.equal(list.querySelector('.row-eye').getAttribute('aria-label'), 'Show Microsoft Edge in the list');
+  assert.equal(list.querySelector('.hidden-group'), null);
+  filter.value = 'other';
+  filter.dispatchEvent('input');
+  assert.equal(list.hidden, true);
+  assert.match(collectText(byId.get('empty')), /No app matches/);
+  byId.get('clear-filter').dispatchEvent('click');
+  assert.equal(filter.value, '');
+  assert.equal(list.querySelector('.hidden-toggle').getAttribute('aria-expanded'), 'false');
+  filter.value = 'edge';
+  filter.dispatchEvent('input');
+  assert.equal(list.querySelector('.row-open').textContent, 'Microsoft Edge');
+  for (const fn of wvListeners) fn({ data: { type: 'netswitch-reopened' } });
+  assert.equal(filter.value, '');
+  assert.equal(list.querySelector('.hidden-title').textContent, '1 hidden app');
 
   // Quit lives in Settings.
   byId.get('open-settings').dispatchEvent('click');

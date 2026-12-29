@@ -4,6 +4,12 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
+## Unreleased
+
+Search the app list by name or program file. Hide apps you rarely need to
+see and bring them back even when they're closed. The hidden group shows
+their combined speeds and how much goes through your metered lines.
+
 ## [1.3.1] - 2026-12-28
 
 If the installer stopped because any program can change your C: drive or a

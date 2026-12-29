@@ -26,6 +26,7 @@ const (
 	flyoutStartingText = "Starting routing…"
 	flyoutStoppingText = "Turning off routing…"
 	flyoutNoAppsText   = "No app is using the internet right now."
+	flyoutHiddenText   = "All apps in the list are hidden."
 )
 
 // FlyoutLine describes one line row inside the tray flyout.
@@ -299,8 +300,10 @@ func FlyoutFromState(state map[string]any) FlyoutView {
 	case status == "stopping":
 		view.Body = flyoutStoppingText
 		view.ShowApps = true
-	case status == "on" && len(view.Apps) == 0:
+	case status == "on" && len(ctx.apps) == 0:
 		view.Body = flyoutNoAppsText
+	case status == "on" && len(view.Apps) == 0:
+		view.Body = flyoutHiddenText
 	default:
 		view.ShowApps = true
 	}
@@ -348,10 +351,13 @@ func flyoutNotice(state map[string]any, status string, wanted bool) (string, str
 	return "", ""
 }
 
-// flyoutApps returns the three busiest apps, those moving data first.
+// flyoutApps returns the three busiest visible apps, those moving data first.
 func flyoutApps(ctx flyoutContext, combining bool) []FlyoutApp {
 	apps := []FlyoutApp{}
 	for _, app := range ctx.apps {
+		if flagVal(app, "hidden") {
+			continue
+		}
 		rate := childMap(app, "rate")
 		name := textVal(app, "name")
 		if strings.TrimSpace(name) == "" {
