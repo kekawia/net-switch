@@ -76,6 +76,11 @@ func New(cb desktop.UICallbacks) desktop.UI {
 			defer u.mu.Unlock()
 			return u.settings.LineNotifications
 		},
+		SpeedNumbers: func() bool {
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			return u.settings.SpeedNumbers
+		},
 		UpdateOffer: func() *[2]string {
 			u.mu.Lock()
 			defer u.mu.Unlock()
@@ -108,14 +113,10 @@ func New(cb desktop.UICallbacks) desktop.UI {
 			u.ShowWindow(appKey)
 		},
 		OnToggleNotices: func() {
-			u.mu.Lock()
-			u.settings.LineNotifications = !u.settings.LineNotifications
-			s := u.settings
-			p := u.settingsPath
-			u.mu.Unlock()
-			if p != "" {
-				_ = s.Save(p)
-			}
+			u.changeSettings(func(s *desktop.TraySettings) { s.LineNotifications = !s.LineNotifications })
+		},
+		OnToggleNumbers: func() {
+			u.changeSettings(func(s *desktop.TraySettings) { s.SpeedNumbers = !s.SpeedNumbers })
 		},
 		OnApplyUpdate: func(version string) {
 			u.ShowWindow("")
@@ -170,6 +171,17 @@ func New(cb desktop.UICallbacks) desktop.UI {
 		UserDataDir: userDataDir,
 	})
 	return u
+}
+
+// changeSettings changes a choice of the icon's right-click menu and saves it.
+func (u *windowsDesktopUI) changeSettings(change func(*desktop.TraySettings)) {
+	u.mu.Lock()
+	change(&u.settings)
+	s, path := u.settings, u.settingsPath
+	u.mu.Unlock()
+	if path != "" {
+		_ = s.Save(path)
+	}
 }
 
 func (u *windowsDesktopUI) handleFlyoutAction(act winui.FlyoutAction) {

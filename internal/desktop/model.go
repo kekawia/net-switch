@@ -68,6 +68,7 @@ type LineView struct {
 	Working  bool
 	Problem  string
 	Measured bool
+	Counted  bool // its speed belongs in the total of all lines
 	Down     float64
 	Up       float64
 }
@@ -186,6 +187,7 @@ func trayLineView(line map[string]any, index int, routingOn bool) LineView {
 		Working:  flagVal(line, "connected") && textVal(line, "problem") == "",
 		Problem:  problem,
 		Measured: rate != nil,
+		Counted:  countsInTotal(line),
 		Down:     numberVal(rate, "down"),
 		Up:       numberVal(rate, "up"),
 	}

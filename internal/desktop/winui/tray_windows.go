@@ -4,6 +4,7 @@ package winui
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"runtime"
 	"strings"
@@ -49,6 +50,7 @@ const (
 	cmdTrayRemove      = 3
 	cmdTrayUpdate      = 4
 	cmdTrayLineNotices = 5
+	cmdTrayNumbers     = 6
 )
 
 type notifyIconDataW struct {
@@ -72,6 +74,7 @@ type notifyIconDataW struct {
 // TrayCallbacks handles user interactions from the system tray icon and menu.
 type TrayCallbacks struct {
 	NotificationsEnabled func() bool
+	SpeedNumbers         func() bool // asked whenever the icon is drawn, so a new choice shows at once
 	UpdateOffer          func() *[2]string
 	Unreachable          func() bool
 	Quitting             func() bool
@@ -79,6 +82,7 @@ type TrayCallbacks struct {
 	FlyoutDismissInfo    func() (time.Time, int32, int32)
 	OnOpenWindow         func(appKey string)
 	OnToggleNotices      func()
+	OnToggleNumbers      func()
 	OnApplyUpdate        func(version string)
 	OnRemoveIcon         func()
 	OnQuit               func()
@@ -213,15 +217,15 @@ func (t *TrayIcon) installOrRefresh(forceAdd bool) error {
 		return nil
 	}
 	iconSize := trayIconSize()
-	sig := desktop.IconSignature(t.view)
-	if t.hIcon == 0 || sig != t.lastSig || iconSize != t.lastSize {
-		next, err := CreateHIcon(t.view, iconSize)
+	face := t.face()
+	if t.hIcon == 0 || face.sig != t.lastSig || iconSize != t.lastSize {
+		next, err := iconFromImage(face.paint(iconSize))
 		if err != nil {
 			return err
 		}
 		DestroyHIcon(t.hIcon)
 		t.hIcon = next
-		t.lastSig = sig
+		t.lastSig = face.sig
 		t.lastSize = iconSize
 	}
 
@@ -232,9 +236,35 @@ func (t *TrayIcon) installOrRefresh(forceAdd bool) error {
 	nid.uFlags = nifMessage | nifIcon | nifTip | nifShowTip
 	nid.uCallbackMessage = wmTrayCallback
 	nid.hIcon = t.hIcon
-	copyUTF16Z(nid.szTip[:], desktop.Tooltip(t.view))
+	copyUTF16Z(nid.szTip[:], face.tip)
 	t.show(&nid, forceAdd || !t.added)
 	return nil
+}
+
+// trayFace is what the icon shows at one moment.
+type trayFace struct {
+	sig   string // changes only when the picture does
+	tip   string
+	paint func(size int) *image.NRGBA
+}
+
+func (t *TrayIcon) face() trayFace {
+	view := t.view
+	if t.cb.SpeedNumbers != nil && t.cb.SpeedNumbers() {
+		if numbers, ok := desktop.NumbersFromView(view); ok {
+			ink := readTaskbarLook().ink(view.Routing)
+			return trayFace{
+				sig:   fmt.Sprintf("%s over %s in %v", numbers.Up, numbers.Down, ink),
+				tip:   desktop.NumbersTooltip(view),
+				paint: func(size int) *image.NRGBA { return desktop.PaintIconNumbers(numbers, size, ink) },
+			}
+		}
+	}
+	return trayFace{
+		sig:   desktop.IconSignature(view),
+		tip:   desktop.Tooltip(view),
+		paint: func(size int) *image.NRGBA { return desktop.PaintIconNRGBA(view, size) },
+	}
 }
 
 // shellNotify sends one Shell_NotifyIconW message and reports whether
@@ -377,15 +407,15 @@ func (t *TrayIcon) showContextMenu(anchor winPoint) {
 	}
 	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 
-	noticesEnabled := true
-	if t.cb.NotificationsEnabled != nil {
-		noticesEnabled = t.cb.NotificationsEnabled()
+	appendChoice := func(on bool, id uintptr, label string) {
+		check := uintptr(mfUnchecked)
+		if on {
+			check = mfChecked
+		}
+		appendMenu(mfString|check, id, label)
 	}
-	checkFlag := uintptr(mfUnchecked)
-	if noticesEnabled {
-		checkFlag = mfChecked
-	}
-	appendMenu(mfString|checkFlag, cmdTrayLineNotices, "Show line notifications")
+	appendChoice(t.cb.NotificationsEnabled == nil || t.cb.NotificationsEnabled(), cmdTrayLineNotices, "Show line notifications")
+	appendChoice(t.cb.SpeedNumbers != nil && t.cb.SpeedNumbers(), cmdTrayNumbers, "Show speed as numbers")
 	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 
 	quitting := t.cb.Quitting != nil && t.cb.Quitting()
@@ -427,6 +457,11 @@ func (t *TrayIcon) handleCommand(id uint16) {
 		if t.cb.OnToggleNotices != nil {
 			t.cb.OnToggleNotices()
 		}
+	case cmdTrayNumbers:
+		if t.cb.OnToggleNumbers != nil {
+			t.cb.OnToggleNumbers()
+			_ = t.installOrRefresh(false)
+		}
 	case cmdTrayRemove:
 		if t.cb.OnRemoveIcon != nil {
 			t.cb.OnRemoveIcon()
@@ -439,8 +474,13 @@ func (t *TrayIcon) handleCommand(id uint16) {
 }
 
 func trayIconSize() int {
-	cx, _, _ := procGetSystemMetrics.Call(smCxSmIcon)
-	n := int(cx)
+	var n int
+	if dpi := taskbarDPI(); dpi != 0 {
+		n = int(metricForDPI(smCxSmIcon, dpi))
+	} else {
+		cx, _, _ := procGetSystemMetrics.Call(smCxSmIcon)
+		n = int(cx)
+	}
 	if n < 16 {
 		return 16
 	}
