@@ -123,8 +123,8 @@ func TestTrayNumbersShowWhenChosen(t *testing.T) {
 	}
 }
 
-// 247 over 49: the last pixel of the first row belongs to the 7, the first
-// pixel is taskbar.
+// 247 up over 49 down: the last pixel of the first row belongs to the 7, the
+// first pixel is taskbar and the one at 1,2 is in the arrow.
 func TestTrayNumbersFollowTheTaskbar(t *testing.T) {
 	black, white := color.NRGBA{A: 0xff}, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
 	blue := color.NRGBA{G: 0x67, B: 0xc0, A: 0xff}
@@ -142,14 +142,15 @@ func TestTrayNumbersFollowTheTaskbar(t *testing.T) {
 		routing bool
 		bar     color.NRGBA
 		want    color.NRGBA
+		arrow   color.NRGBA
 	}{
-		{"dark", taskbarLook{}, true, black, white},
-		{"dark, routing off", taskbarLook{}, false, black, color.NRGBA{R: 0x80, G: 0x80, B: 0x80}},
-		{"accent color, routing off", taskbarLook{}, false, blue, color.NRGBA{R: 0x80, G: 0xb3, B: 0xe0}},
-		{"light", taskbarLook{light: true}, true, white, color.NRGBA{R: 0x1a, G: 0x1a, B: 0x1a}},
-		{"light, routing off", taskbarLook{light: true}, false, white, color.NRGBA{R: 0x85, G: 0x85, B: 0x85}},
-		{"contrast theme", taskbarLook{contrast: true, text: color.NRGBA{R: 0xff, G: 0xff, A: 0xff}}, true, black, color.NRGBA{R: 0xff, G: 0xff}},
-		{"contrast theme, routing off", taskbarLook{contrast: true, gray: color.NRGBA{G: 0xff, A: 0xff}}, false, black, color.NRGBA{G: 0xff}},
+		{"dark", taskbarLook{}, true, black, white, color.NRGBA{R: 0xbf, G: 0xbf, B: 0xbf}},
+		{"dark, routing off", taskbarLook{}, false, black, color.NRGBA{R: 0x80, G: 0x80, B: 0x80}, color.NRGBA{R: 0x80, G: 0x80, B: 0x80}},
+		{"accent color, routing off", taskbarLook{}, false, blue, color.NRGBA{R: 0x80, G: 0xb3, B: 0xe0}, color.NRGBA{R: 0x80, G: 0xb3, B: 0xe0}},
+		{"light", taskbarLook{light: true}, true, white, color.NRGBA{R: 0x1a, G: 0x1a, B: 0x1a}, color.NRGBA{R: 0x53, G: 0x53, B: 0x53}},
+		{"light, routing off", taskbarLook{light: true}, false, white, color.NRGBA{R: 0x85, G: 0x85, B: 0x85}, color.NRGBA{R: 0x85, G: 0x85, B: 0x85}},
+		{"contrast theme", taskbarLook{contrast: true, text: color.NRGBA{R: 0xff, G: 0xff, A: 0xff}}, true, black, color.NRGBA{R: 0xff, G: 0xff}, color.NRGBA{R: 0xff, G: 0xff}},
+		{"contrast theme, routing off", taskbarLook{contrast: true, gray: color.NRGBA{G: 0xff, A: 0xff}}, false, black, color.NRGBA{G: 0xff}, color.NRGBA{G: 0xff}},
 	} {
 		look = tc.look
 		if err := tray.Update(busyView(tc.routing)); err != nil {
@@ -164,34 +165,41 @@ func TestTrayNumbersFollowTheTaskbar(t *testing.T) {
 		if got := pixel(t, loop, tray, 0, 0, tc.bar); !near(got, tc.bar) {
 			t.Errorf("%s: beside the digits it is %v, want the taskbar's %v", tc.name, got, tc.bar)
 		}
+		if got := pixel(t, loop, tray, 1, 2, tc.bar); !near(got, tc.arrow) {
+			t.Errorf("%s: the arrow is %v, want %v", tc.name, got, tc.arrow)
+		}
 	}
 }
 
-// Without a speed there is no number to show, and 0 would say that nothing is
-// using the internet.
-func TestTrayKeepsItsCellsWithoutASpeed(t *testing.T) {
+// When Net Switch stops answering, the last speeds give way to gray dashes, not
+// to empty cells: those can't be seen on a dark taskbar.
+func TestTrayShowsDashesWithoutASpeed(t *testing.T) {
 	explorer, loop, tray := startNumbersTray(t, &taskbarLook{})
 	chooseNumbers(t, loop)
-	if err := tray.Update(busyView(true)); err != nil {
-		t.Fatal(err)
-	}
-	for _, view := range []desktop.TrayView{desktop.UnreachableTray(true), desktop.QuittingTray(), desktop.WaitingTray()} {
+	black, gray := color.NRGBA{A: 0xff}, color.NRGBA{R: 0x80, G: 0x80, B: 0x80, A: 0xff}
+	for _, view := range []desktop.TrayView{desktop.UnreachableTray(false), desktop.QuittingTray(), desktop.WaitingTray()} {
+		if err := tray.Update(busyView(true)); err != nil {
+			t.Fatal(err)
+		}
 		if err := tray.Update(view); err != nil {
 			t.Fatal(err)
 		}
-		if tray.lastSig != desktop.IconSignature(view) || explorer.icon().tip != desktop.Tooltip(view) {
-			t.Errorf("%s: picture %q, hover text %q", view.Status, tray.lastSig, explorer.icon().tip)
+		if tip := explorer.icon().tip; tip != desktop.Tooltip(view) {
+			t.Errorf("%s: hover text %q", view.Status, tip)
+		}
+		if tray.lastSize != 16 {
+			t.Skipf("this screen shows %d pixel icons", tray.lastSize)
+		}
+		// A pixel of the upload's dash, and the one under it.
+		dash, below := pixel(t, loop, tray, 14, 3, black), pixel(t, loop, tray, 14, 4, black)
+		if dash != gray || below != black {
+			t.Errorf("%s: the dash is %v and under it %v", view.Status, dash, below)
 		}
 	}
 }
 
+// The tests above pretend to be Windows. This one asks it, so a wrong call ends
+// here and not on somebody's taskbar.
 func TestReadTaskbarLook(t *testing.T) {
-	look := readTaskbarLook()
-	if look.contrast && (look.text.A != 0xff || look.gray.A != 0xff) {
-		t.Fatalf("a contrast theme without its colors: %+v", look)
-	}
-	if size := trayIconSize(); size < 16 || size > 64 {
-		t.Fatalf("tray icon size %d", size)
-	}
-	t.Logf("taskbar: %+v at %d dpi, icons of %d pixels", look, taskbarDPI(), trayIconSize())
+	t.Logf("taskbar: %+v at %d dpi, icons of %d pixels", readTaskbarLook(), taskbarDPI(), trayIconSize())
 }

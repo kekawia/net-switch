@@ -251,13 +251,12 @@ type trayFace struct {
 func (t *TrayIcon) face() trayFace {
 	view := t.view
 	if t.cb.SpeedNumbers != nil && t.cb.SpeedNumbers() {
-		if numbers, ok := desktop.NumbersFromView(view); ok {
-			ink := readTaskbarLook().ink(view.Routing)
-			return trayFace{
-				sig:   fmt.Sprintf("%s over %s in %v", numbers.Up, numbers.Down, ink),
-				tip:   desktop.NumbersTooltip(view),
-				paint: func(size int) *image.NRGBA { return desktop.PaintIconNumbers(numbers, size, ink) },
-			}
+		numbers := desktop.NumbersFromView(view)
+		ink, arrowInk := readTaskbarLook().ink(view.Routing)
+		return trayFace{
+			sig:   fmt.Sprintf("%s over %s in %v and %v", numbers.Up, numbers.Down, ink, arrowInk),
+			tip:   desktop.NumbersTooltip(view),
+			paint: func(size int) *image.NRGBA { return desktop.PaintIconNumbers(numbers, size, ink, arrowInk) },
 		}
 	}
 	return trayFace{

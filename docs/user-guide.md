@@ -423,12 +423,13 @@ down stays faint, and all the cells turn gray while routing is off.
   **Show speed as numbers** and **Quit Net Switch**.
 
 **Show speed as numbers** puts two numbers in the icon in place of the cells, for
-all your lines together: the upload on top, the download below. A number with a
-dot is in MB/s, like 3.3 or 118. (even with nothing after the dot), and one
+all your lines together: ▲ the upload on top, ▼ the download below. A number with
+a dot is in MB/s, like 3.3 or 52. (even with nothing after the dot), and one
 without a dot is in KB/s, like 247. A VPN or proxy line isn't added, because its
 traffic already counts on the line it goes over. The numbers are gray while
-routing is off. The icon then no longer shows which line is busy or down, but
-pointing at it still does. This choice is only on Windows.
+routing is off, and dashes while there is no speed to show. The icon then no
+longer shows which line is busy or down, but pointing at it still does. This
+choice is only on Windows.
 
 When a line goes down, comes back, uses up its data cap or can be used again,
 when a VPN or proxy that is off blocks your apps, or when Net Switch gives up on

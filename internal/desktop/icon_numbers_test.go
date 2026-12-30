@@ -2,13 +2,15 @@ package desktop
 
 import (
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestIconSpeedIsRateInThreeDigits(t *testing.T) {
+func TestIconSpeedIsRateBesideAnArrow(t *testing.T) {
 	for _, tc := range []struct {
 		bytesPerSecond float64
 		icon           string
@@ -21,7 +23,10 @@ func TestIconSpeedIsRateInThreeDigits(t *testing.T) {
 		{999.4 * testKB, "999", "999 KB/s"},
 		{999.5 * testKB, "1.0", "1.0 MB/s"},
 		{3.3 * testMB, "3.3", "3.3 MB/s"},
-		{52.4 * testMB, "52.4", "52.4 MB/s"},
+		{9.96 * testMB, "10.0", "10.0 MB/s"},
+		{19.94 * testMB, "19.9", "19.9 MB/s"},
+		{19.96 * testMB, "20.", "20.0 MB/s"},
+		{52.9 * testMB, "52.", "52.9 MB/s"},
 		{99.96 * testMB, "100.", "100 MB/s"},
 		{118 * testMB, "118.", "118 MB/s"},
 		{1200 * testMB, "999.", "1200 MB/s"},
@@ -58,13 +63,13 @@ func TestNumbersCountEveryDownloadOnce(t *testing.T) {
 		{"PPPoE alone", []map[string]any{dialled}, IconNumbers{Up: "50", Down: "4.8"}},
 	} {
 		view := TrayFromState(testState("on", "", tc.lines, nil, nil))
-		if got, ok := NumbersFromView(view); !ok || got != tc.want {
-			t.Errorf("%s: the icon says %+v, %v, want %+v", tc.name, got, ok, tc.want)
+		if got := NumbersFromView(view); got != tc.want {
+			t.Errorf("%s: the icon says %+v, want %+v", tc.name, got, tc.want)
 		}
 	}
 }
 
-func TestNumbersNeedALineWithASpeed(t *testing.T) {
+func TestNumbersAreDashesWithoutASpeed(t *testing.T) {
 	silent := testLine("c", "Cable", map[string]any{"rate": nil})
 	vpn := testLine("v", "Work VPN", map[string]any{"vpn": true, "rate": map[string]any{"down": 5000, "up": 5000}})
 	for name, view := range map[string]TrayView{
@@ -75,16 +80,16 @@ func TestNumbersNeedALineWithASpeed(t *testing.T) {
 		"no reading yet":      TrayFromState(testState("on", "", []map[string]any{silent}, nil, nil)),
 		"only a VPN measured": TrayFromState(testState("on", "", []map[string]any{silent, vpn}, nil, nil)),
 	} {
-		if got, ok := NumbersFromView(view); ok {
-			t.Errorf("%s: the icon would say %+v", name, got)
+		if got := NumbersFromView(view); got != (IconNumbers{Up: "-", Down: "-"}) {
+			t.Errorf("%s: the icon says %+v, want dashes", name, got)
 		}
 		if got := NumbersTooltip(view); got != Tooltip(view) {
 			t.Errorf("%s: hover text %q, want %q", name, got, Tooltip(view))
 		}
 	}
 	quiet := testLine("c", "Cable", map[string]any{"rate": map[string]any{"down": 0, "up": 0}})
-	if got, ok := NumbersFromView(TrayFromState(testState("on", "", []map[string]any{quiet, silent}, nil, nil))); !ok || got != (IconNumbers{Up: "0", Down: "0"}) {
-		t.Errorf("nothing going on: %+v, %v", got, ok)
+	if got := NumbersFromView(TrayFromState(testState("on", "", []map[string]any{quiet, silent}, nil, nil))); got != (IconNumbers{Up: "0", Down: "0"}) {
+		t.Errorf("nothing going on: %+v", got)
 	}
 }
 
@@ -183,52 +188,97 @@ func TestNumbersTooltipOnlyAdds(t *testing.T) {
 	}
 }
 
-func drawn(img *image.NRGBA) string {
-	var b strings.Builder
-	for y := range img.Bounds().Dy() {
-		for x := range img.Bounds().Dx() {
-			if img.NRGBAAt(x, y).A != 0 {
-				b.WriteByte('#')
-			} else {
-				b.WriteByte('.')
+// The drawing of 2026-12-30 at its real size, with every digit in it: # is the
+// ink and + half of it, o is an arrow and - half of it.
+func TestIconNumbersLookAsDrawn(t *testing.T) {
+	for _, tc := range []struct {
+		numbers IconNumbers
+		want    string
+	}{
+		{IconNumbers{Up: "247", Down: "49"}, `
+.....+#+.#.#.###
+.--..#.#.#.#...#
+.oo....#.#.#...#
+-oo-..+#.###..+#
+oooo.+#+...#..#+
+.....#.....#..#.
+.....###...#..#.
+................
+................
+.........#.#.+#+
+.........#.#.#.#
+oooo.....#.#.#.#
+-oo-.....###.+##
+.oo........#...#
+.--........#...#
+...........#.+#+
+`},
+		{IconNumbers{Up: "853", Down: "10.6"}, `
+.....+#+.###.+#+
+.--..#.#.#...#.#
+.oo..#.#.##+...#
+-oo-.+#+...#..#+
+oooo.#.#...#...#
+.....#.#.#.#.#.#
+.....+#+.+#+.+#+
+................
+................
+....+#.+#+...+#+
+....##.#.#...#..
+oooo.#.#.#...#..
+-oo-.#.#.#...##+
+.oo..#.#.#...#.#
+.--..#.#.#.#.#.#
+.....#.+#+.#.+#+
+`},
+		// From 200 MB/s no number has an arrow, also not one that would fit
+		// beside it because a 1 is narrow. Or it would come and go.
+		{IconNumbers{Up: "210.", Down: "-"}, `
+....+#+.+#.+#+..
+....#.#.##.#.#..
+......#..#.#.#..
+.....+#..#.#.#..
+....+#+..#.#.#..
+....#....#.#.#.#
+....###..#.+#+.#
+................
+................
+................
+................
+oooo............
+-oo-.........###
+.oo.............
+.--.............
+................
+`},
+	} {
+		blue := func(strength uint8) color.NRGBA { return color.NRGBA{R: 0x1a, G: 0x67, B: 0xc0, A: strength} }
+		looks := map[color.NRGBA]byte{{}: '.', blue(0xff): '#', blue(0x80): '+', blue(0xbf): 'o', blue(0x60): '-'}
+		img := PaintIconNumbers(tc.numbers, 16, blue(0xff), blue(0xbf))
+		got := []byte{'\n'}
+		for y := range 16 {
+			for x := range 16 {
+				look, known := looks[img.NRGBAAt(x, y)]
+				if !known {
+					t.Fatalf("%v: pixel %d,%d is %v", tc.numbers, x, y, img.NRGBAAt(x, y))
+				}
+				got = append(got, look)
 			}
+			got = append(got, '\n')
 		}
-		b.WriteByte('\n')
+		if string(got) != tc.want {
+			t.Errorf("%v: got\n%s\nwant\n%s", tc.numbers, got, tc.want)
+		}
 	}
-	return b.String()
 }
 
-// The picture the owner approved on 2026-12-30, at its real size.
-func TestIconNumbersLookAsApproved(t *testing.T) {
-	want := strings.TrimPrefix(`
-...##..#..#.####
-..#..#.#..#....#
-.....#.#..#....#
-....#..####...#.
-...#......#...#.
-..#.......#..#..
-..####....#..#..
-................
-................
-.......#..#..##.
-.......#..#.#..#
-.......#..#.#..#
-.......####..###
-..........#....#
-..........#....#
-..........#..##.
-`, "\n")
-
-	ink := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
-	img := PaintIconNumbers(IconNumbers{Up: "247", Down: "49"}, 16, ink)
-	if got := drawn(img); got != want {
-		t.Fatalf("got\n%s\nwant\n%s", got, want)
-	}
-	for y := range 16 {
-		for x := range 16 {
-			if c := img.NRGBAAt(x, y); c.A != 0 && c != ink {
-				t.Fatalf("pixel %d,%d is %v, want the ink", x, y, c)
-			}
+// Only an eye can tell whether a drawn digit reads well. All of these were
+// looked at in the real size, on dark and on light.
+func TestIconSignsAreTheOnesLookedAt(t *testing.T) {
+	looked := map[int]uint32{16: 0x4f45ebb3, 20: 0x1d2a1bce, 24: 0xf22f7d66, 32: 0xe561ee3c}
+	for _, set := range digitSets {
+		if sum := crc32.ChecksumIEEE([]byte(strings.Join(set.art, "\n"))); sum != looked[set.size] {
+			t.Errorf("the signs for %d pixels have changed: look at all of them in the real size, then write %#08x here", set.size, sum)
 		}
 	}
 }
@@ -240,29 +290,29 @@ func TestEverySpeedFitsEveryIcon(t *testing.T) {
 		}
 		for _, row := range set.art {
 			glyphs := strings.Fields(row)
-			if len(glyphs) != 11 {
-				t.Fatalf("%d pixels: %d digits in %q", set.size, len(glyphs), row)
+			if len(glyphs) != len(digitGlyphs) {
+				t.Fatalf("%d pixels: %d parts in %q", set.size, len(glyphs), row)
 			}
 			for i, pixels := range glyphs {
 				if want := len(strings.Fields(set.art[0])[i]); len(pixels) != want {
-					t.Errorf("%d pixels: digit %d is %d and %d wide", set.size, i, want, len(pixels))
+					t.Errorf("%d pixels: %q is %d and %d wide", set.size, digitGlyphs[i], want, len(pixels))
 				}
 			}
 		}
-		// The widest text there is: three digits, and two with a dot and one more.
-		for _, text := range []string{"888", "88.8", "888."} {
-			width := -set.gap
-			for _, ch := range text {
-				width += set.gap + len(strings.Fields(set.art[0])[strings.IndexRune("0123456789.", ch)])
-			}
-			if width > set.size {
-				t.Errorf("%q is %d wide in %d pixels", text, width, set.size)
-			}
+		up, down := set.glyph('^'), set.glyph('v')
+		slices.Reverse(down)
+		if !slices.Equal(up, down) {
+			t.Errorf("%d pixels: one arrow isn't the other upside down", set.size)
 		}
-	}
-	for speed := 0.0; speed < 3000*testMB; speed = speed*1.013 + 300 {
-		if text := iconSpeed(speed); len(strings.ReplaceAll(text, ".", "")) > 3 {
-			t.Fatalf("%v bytes a second takes %q", speed, text)
+		for speed := 0.0; speed < 3000*testMB; speed = speed*1.004 + 300 {
+			text := iconSpeed(speed)
+			room := set.size
+			if speed < 199*testMB {
+				room -= set.width("^")
+			}
+			if width := set.width(text); width > room {
+				t.Fatalf("%d pixels: %q is %d wide and has %d", set.size, text, width, room)
+			}
 		}
 	}
 }
@@ -277,7 +327,7 @@ func TestIconNumbersAtEverySize(t *testing.T) {
 		}
 	}
 	for size := 16; size <= 64; size++ {
-		img := PaintIconNumbers(IconNumbers{Up: "888", Down: "88.8"}, size, color.NRGBA{A: 0xff})
+		img := PaintIconNumbers(IconNumbers{Up: "888", Down: "8.8"}, size, color.NRGBA{A: 0xff}, color.NRGBA{A: 0xff})
 		if img.Bounds() != image.Rect(0, 0, size, size) {
 			t.Fatalf("%d pixels: picture %v", size, img.Bounds())
 		}
@@ -291,8 +341,8 @@ func TestIconNumbersAtEverySize(t *testing.T) {
 				}
 			}
 		}
-		if box.Max.X != margin+set.size*zoom || box.Min.Y != margin || box.Max.Y != margin+set.size*zoom || box.Min.X < margin {
-			t.Errorf("%d pixels: the numbers take %v, margin %d", size, box, margin)
+		if want := image.Rect(margin, margin, margin+set.size*zoom, margin+set.size*zoom); box != want {
+			t.Errorf("%d pixels: arrows and numbers take %v, want %v", size, box, want)
 		}
 	}
 }
