@@ -86,9 +86,14 @@ func (c *hoverCard) moved() {
 }
 
 // look closes the card once the mouse is off the icon, and opens it once the
-// mouse has rested there.
+// mouse has rested there. It goes on after the mouse has left, until Windows'
+// own text can be on again.
 func (c *hoverCard) look() {
 	if !c.over {
+		if !c.replacesText() {
+			_, _, _ = procKillTimer.Call(c.hwnd, cardTimer)
+			_ = c.tray.installOrRefresh(false)
+		}
 		return
 	}
 	place, on := iconUnderMouse(c.tray.loop.trayHwnd)
@@ -115,12 +120,10 @@ func (c *hoverCard) click() {
 }
 
 func (c *hoverCard) leave() {
-	if !c.over {
-		return
+	if c.over {
+		c.over, c.since = false, time.Now()
+		c.hide()
 	}
-	c.over, c.since = false, time.Now()
-	_, _, _ = procKillTimer.Call(c.hwnd, cardTimer)
-	c.hide()
 }
 
 func (c *hoverCard) hide() {

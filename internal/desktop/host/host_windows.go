@@ -27,6 +27,7 @@ type windowsDesktopUI struct {
 	owner        string
 	reachable    bool
 	quitting     bool
+	updating     bool // when Net Switch last answered
 	offer        *[2]string
 	settings     desktop.TraySettings
 	settingsPath string
@@ -301,9 +302,13 @@ func (u *windowsDesktopUI) UpdateState(raw map[string]any, reachable bool) {
 	} else if !reachable || raw == nil {
 		u.offer = nil
 		trayView = desktop.UnreachableTray(false)
+		if u.updating {
+			trayView = desktop.UpdatingTray()
+		}
 		flyoutView = desktop.UnavailableFlyout("Net Switch isn\u2019t responding.")
 	} else {
 		u.offer = desktop.UpdateOffer(raw)
+		u.updating = desktop.UpdateRunning(raw)
 		trayView = desktop.TrayFromState(raw)
 		flyoutView = desktop.FlyoutFromState(raw)
 		u.theme = flyoutView.Theme

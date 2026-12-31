@@ -149,6 +149,11 @@ func UnreachableTray(processRunning bool) TrayView {
 	}
 }
 
+// UpdatingTray returns the tray view shown while an update has Control stopped.
+func UpdatingTray() TrayView {
+	return TrayView{Status: "Net Switch is updating\u2026"}
+}
+
 // QuittingTray returns the tray view shown while Net Switch shuts down.
 func QuittingTray() TrayView {
 	return TrayView{Status: "Net Switch is quitting\u2026"}

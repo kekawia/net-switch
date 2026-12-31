@@ -54,7 +54,7 @@ func CardFromView(view TrayView) Card {
 		}
 		if line.Problem != "" {
 			row.Note, row.Tone = line.Problem, line.Tone
-		} else if line.virtual() && counted > 0 {
+		} else if line.virtual() && row.Down != "" && counted > 0 {
 			row.Note = "Included above"
 		}
 		if !line.virtual() {

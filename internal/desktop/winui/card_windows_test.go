@@ -3,8 +3,11 @@
 package winui
 
 import (
+	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"image"
+	"image/color"
 	"math"
 	"os"
 	"path/filepath"
@@ -93,7 +96,9 @@ func TestCardOpensWhileTheMouseRests(t *testing.T) {
 			t.Error("without a mouse, Windows' own text is off: the keyboard gets an empty one")
 		}
 		h.explorerSends(wmMouseMove)
-		h.want(false, "a move that arrived after the mouse had left")
+		if h.tray.card.over {
+			t.Error("a move that arrived after the mouse had left counts")
+		}
 
 		h.mouseOn = true
 		h.explorerSends(wmMouseMove)
@@ -123,10 +128,11 @@ func TestCardOpensWhileTheMouseRests(t *testing.T) {
 	if h.explorer.icon().showTip {
 		t.Error("Windows' text is back while its empty one is still open, so it flashes up")
 	}
-	h.do(func() { h.tray.card.since = time.Now().Add(-windowsTextRest) })
-	updateTray(t, h.tray, 2)
-	if !h.explorer.icon().showTip {
-		t.Error("Windows' own text stays off for the keyboard")
+	// No update comes while Net Switch doesn't answer.
+	for end := time.Now().Add(20 * time.Second); !h.explorer.icon().showTip; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("Windows' own text stays off for the keyboard")
+		}
 	}
 }
 
@@ -241,13 +247,33 @@ func TestCardFollowsTheSpeeds(t *testing.T) {
 		_, _, _ = procGetWindowRect.Call(h.tray.card.hwnd, uintptr(unsafe.Pointer(&r)))
 		return r
 	}
+	// The open window's picture, as a sum: it changes when a speed does.
+	picture := func() uint32 {
+		sum := crc32.NewIEEE()
+		dc, _, _ := procGetDC.Call(h.tray.card.hwnd)
+		defer procReleaseDC.Call(h.tray.card.hwnd, dc)
+		// One row of pixels through the numbers of all lines together.
+		for x := uintptr(150); x < 330; x++ {
+			c, _, _ := gdi32.NewProc("GetPixel").Call(dc, x, 103)
+			_ = binary.Write(sum, binary.LittleEndian, uint32(c))
+		}
+		return sum.Sum32()
+	}
 	var before, after winRect
+	var slow, fast uint32
 	h.do(func() {
 		h.mouseOn = true
 		h.explorerSends(wmMouseMove)
 		h.rested()
-		before = box()
+		before, slow = box(), picture()
 	})
+	if err := h.tray.Update(cardState("on", cardLine("Cable", "wired", 5e6, 7e6, nil), cardLine("Wi-Fi stick", "wifi", 1, 1, nil))); err != nil {
+		t.Fatal(err)
+	}
+	h.do(func() { fast = picture() })
+	if slow == fast {
+		t.Error("the open card still shows the old speeds")
+	}
 	if err := h.tray.Update(cardState("on", cardLine("Cable", "wired", 1, 1, nil), cardLine("Wi-Fi stick", "wifi", 1, 1, nil), cardLine("Phone", "phone", 1, 1, nil))); err != nil {
 		t.Fatal(err)
 	}
@@ -293,6 +319,46 @@ func drawCard(t *testing.T, view desktop.TrayView, dark bool, scale float64) *im
 	defer fonts.dispose()
 	defer r.close()
 	return drawn(t, &r.painter, cardWidthDip, r.draw)
+}
+
+// The light, the pictures and the speeds are where the drawing has them, in
+// its colors.
+func TestCardColors(t *testing.T) {
+	startGdip(t)
+	const mb = 1024.0 * 1024
+	img := drawCard(t, cardState("on", cardLine("Cable", "wired", 3*mb, mb, nil),
+		cardLine("Wi-Fi stick", "wifi", 0, 0, map[string]any{"connected": false, "problem": "no internet"})), true, 1)
+	has := func(area image.Rectangle, c color.NRGBA) bool {
+		for y := area.Min.Y; y < area.Max.Y; y++ {
+			for x := area.Min.X; x < area.Max.X; x++ {
+				if img.NRGBAAt(x, y) == c {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	theme := &flyoutDark
+	for name, c := range map[string]struct {
+		area image.Rectangle
+		c    color.NRGBA
+		want bool
+	}{
+		"yellow light on top":   {image.Rect(230, 20, 250, 36), theme.warn, true},
+		"no green one":          {image.Rect(0, 0, 340, 60), theme.good, false},
+		"download arrow":        {image.Rect(155, 67, 172, 83), theme.ink, true},
+		"upload arrow":          {image.Rect(268, 67, 283, 83), theme.ink, true},
+		"total download":        {image.Rect(156, 89, 232, 117), theme.ink, true},
+		"total upload":          {image.Rect(250, 89, 326, 117), theme.ink, true},
+		"cable's download":      {image.Rect(156, 123, 232, 151), theme.ink, true},
+		"cable's upload":        {image.Rect(250, 123, 326, 151), theme.ink, true},
+		"light of what's wrong": {image.Rect(50, 176, 62, 195), theme.warn, true},
+		"a dash, not a speed":   {image.Rect(156, 157, 326, 195), theme.ink, false},
+	} {
+		if has(c.area, c.c) != c.want {
+			t.Errorf("%s: want %v", name, c.want)
+		}
+	}
 }
 
 // The card has the approved drawing's size in every situation on it, in both

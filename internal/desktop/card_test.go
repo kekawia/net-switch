@@ -87,6 +87,11 @@ func TestCardFromView(t *testing.T) {
 			}}},
 		{"off, and the speeds still count", state("off", cable, wifi),
 			Card{Title: "Net Switch", Status: "Routing is off", Rows: home}},
+		{"a proxy, which has no speed while routing is off", state("off", cable, unread(proxy)),
+			Card{Title: "Net Switch", Status: "Routing is off", Rows: []CardRow{
+				all("60 KB/s", "26 KB/s", 0), cableRow, {Name: "NL proxy", Icon: "proxy", Colors: []int{1}},
+			}}},
+		{"updating", UpdatingTray(), Card{Title: "Net Switch is updating…"}},
 		{"stopped", state("error", cable, wifi),
 			Card{Title: "Net Switch", Status: "Routing stopped", Tone: "down", Rows: home}},
 		{"paused by a VPN's kill switch", TrayFromState(held),
