@@ -65,6 +65,15 @@ Run it to install Net Switch. The window uses Microsoft Edge WebView2, which
 comes with Windows 11 and most Windows 10 PCs; without it, the window opens in
 your browser instead.
 
+Or let Windows get the right one for you, with this line in a terminal:
+
+```
+winget install kekawia.NetSwitch -s winget
+```
+
+A new release can take a day or two to show up there. Net Switch offers you the
+update itself.
+
 On Linux, see [Linux packages](docs/linux-packages.md).
 
 The installer isn't code-signed yet (see the
