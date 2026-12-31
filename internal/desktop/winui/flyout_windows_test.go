@@ -36,10 +36,7 @@ func testRenderer(t *testing.T, view desktop.FlyoutView, look flyoutLook, dark b
 	hdc, _, _ := procGetDC.Call(0)
 	fonts := loadFlyoutFonts(hdc, scale)
 	_, _, _ = procReleaseDC.Call(0, hdc)
-	r := &flyoutRenderer{
-		view: view, look: look, theme: flyoutThemeFor(dark), scale: scale,
-		fonts: fonts, strFmt: map[int32]uintptr{},
-	}
+	r := &flyoutRenderer{painter: newPainter(dark, scale, fonts), view: view, look: look}
 	t.Cleanup(func() {
 		r.close()
 		fonts.dispose()
@@ -51,7 +48,13 @@ func testRenderer(t *testing.T, view desktop.FlyoutView, look flyoutLook, dark b
 func drawFlyout(t *testing.T, view desktop.FlyoutView, look flyoutLook, dark bool, scale float64) (*image.NRGBA, *flyoutRenderer) {
 	t.Helper()
 	r := testRenderer(t, view, look, dark, scale)
-	hBmp, w, h, err := r.render(true)
+	return drawn(t, &r.painter, flyoutWidthDip, r.panel), r
+}
+
+// drawn is the picture a painter makes.
+func drawn(t *testing.T, r *painter, width float64, draw func() float32) *image.NRGBA {
+	t.Helper()
+	hBmp, w, h, err := r.render(width, draw, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +66,7 @@ func drawFlyout(t *testing.T, view desktop.FlyoutView, look flyoutLook, dark boo
 		img.Pix[off+2] = r.bgra[off+0]
 		img.Pix[off+3] = 255
 	}
-	return img, r
+	return img
 }
 
 // boardState is the state the approved designs of the panel show: three lines

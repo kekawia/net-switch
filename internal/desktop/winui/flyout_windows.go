@@ -114,26 +114,7 @@ type FlyoutWindow struct {
 	dismissX  int32
 	dismissY  int32
 	closed    bool
-	// The panel's GDI+ fonts, made once per scale. Every show measured and
-	// then drew the panel with a fresh set of each.
-	fontCache flyoutFonts
-	fontScale float64
-}
-
-func (f *FlyoutWindow) cachedFonts(hdc uintptr) flyoutFonts {
-	if f.fontCache.title.handle == 0 || f.fontScale != f.scale {
-		f.fontCache.dispose()
-		dc := hdc
-		if dc == 0 {
-			dc, _, _ = procGetDC.Call(0)
-			if dc != 0 {
-				defer procReleaseDC.Call(0, dc)
-			}
-		}
-		f.fontCache = loadFlyoutFonts(dc, f.scale)
-		f.fontScale = f.scale
-	}
-	return f.fontCache
+	fonts     scaledFonts
 }
 
 // NewFlyoutWindow creates the hidden borderless flyout popup on loop's UI thread.
@@ -424,7 +405,7 @@ func (f *FlyoutWindow) Close() {
 			_, _, _ = procDeleteObject.Call(f.tipFont)
 			f.tipFont = 0
 		}
-		f.fontCache.dispose()
+		f.fonts.dispose()
 		if f.hwnd != 0 {
 			f.loop.flyoutProc = nil
 			f.loop.flyoutHwnd = 0
@@ -436,19 +417,12 @@ func (f *FlyoutWindow) Close() {
 	})
 }
 
-func (f *FlyoutWindow) renderer(hdc uintptr) *flyoutRenderer {
+func (f *FlyoutWindow) renderer() *flyoutRenderer {
 	view := f.view
 	if f.chosen != nil {
 		view, _ = withChoice(view, *f.chosen)
 	}
-	return &flyoutRenderer{
-		view:   view,
-		look:   f.look,
-		theme:  flyoutThemeFor(f.dark),
-		scale:  f.scale,
-		fonts:  f.cachedFonts(hdc),
-		strFmt: map[int32]uintptr{},
-	}
+	return &flyoutRenderer{painter: newPainter(f.dark, f.scale, f.fonts.at(f.scale)), view: view, look: f.look}
 }
 
 // withChoice returns the view as it looks once the choice is made, and
@@ -487,9 +461,9 @@ func (f *FlyoutWindow) place() {
 	if f.hwnd == 0 {
 		return
 	}
-	r := f.renderer(0)
+	r := f.renderer()
 	defer r.close()
-	w, h, err := r.size()
+	w, h, err := r.size(flyoutWidthDip, r.panel)
 	if err != nil {
 		return
 	}
@@ -661,22 +635,11 @@ func (f *FlyoutWindow) noteAt(x, y float32) string {
 }
 
 func (f *FlyoutWindow) paint(hdc uintptr) {
-	r := f.renderer(hdc)
+	r := f.renderer()
 	defer r.close()
-	hBmp, w, h, err := r.render(!f.edgeDWM)
-	if err != nil {
+	if r.paintTo(hdc, flyoutWidthDip, r.panel, !f.edgeDWM) != nil {
 		return
 	}
-	defer func() { _, _, _ = procDeleteObject.Call(hBmp) }()
 	f.hits = r.hits
 	f.notes = r.notes
-
-	memDC, _, _ := procCreateCompatibleDC.Call(hdc)
-	if memDC == 0 {
-		return
-	}
-	defer func() { _, _, _ = procDeleteDC.Call(memDC) }()
-	oldBmp, _, _ := procSelectObject.Call(memDC, hBmp)
-	_, _, _ = procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, srccopy)
-	_, _, _ = procSelectObject.Call(memDC, oldBmp)
 }

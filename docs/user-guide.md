@@ -407,7 +407,8 @@ lines' colors: the main line on top (amber), the next one below (cyan), then a
 third (violet). More lit cells mean more traffic on that line. A line that is
 down stays faint, and all the cells turn gray while routing is off.
 
-- **Point at it** to see each line's speeds, or what is wrong with it.
+- **Point at it** to see each line's speeds, or what is wrong with it. On Windows
+  they open in a small card, with all your lines together on top.
 - **Click it** for a small panel:
   - your first three lines (four with a VPN or proxy line), each with its
     speeds and health, and where its apps went while it is down; with more lines,

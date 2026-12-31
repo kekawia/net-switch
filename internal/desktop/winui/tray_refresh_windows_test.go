@@ -21,6 +21,7 @@ type fakeExplorer struct {
 
 type fakeIcon struct {
 	tip     string
+	showTip bool // Windows shows the tip itself
 	balloon string
 	version uint32
 }
@@ -65,6 +66,7 @@ func (f *fakeExplorer) notify(message uint32, data *notifyIconDataW) bool {
 		icon.version = data.uVersion
 		return true
 	}
+	icon.showTip = data.uFlags&nifShowTip != 0
 	if data.uFlags&nifTip != 0 {
 		icon.tip = windows.UTF16ToString(data.szTip[:])
 	}

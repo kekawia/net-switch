@@ -215,10 +215,10 @@ func TestTrayTooltipsAndSignatures(t *testing.T) {
 		t.Fatalf("sixLines=%q want %q", got, want)
 	}
 
-	if got, want := Tooltip(UnreachableTray(true)), "Net Switch isn\u2019t responding\nClick for Open Net Switch."; got != want {
+	if got, want := Tooltip(UnreachableTray(true)), "Net Switch isn\u2019t responding\nOpen it again from its shortcut."; got != want {
 		t.Fatalf("stuck=%q want %q", got, want)
 	}
-	if got, want := Tooltip(UnreachableTray(false)), "Net Switch isn\u2019t running\nClick for Open Net Switch."; got != want {
+	if got, want := Tooltip(UnreachableTray(false)), "Net Switch isn\u2019t running\nOpen it again from its shortcut."; got != want {
 		t.Fatalf("gone=%q want %q", got, want)
 	}
 	if got, want := Tooltip(QuittingTray()), "Net Switch is quitting\u2026"; got != want {

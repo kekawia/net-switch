@@ -96,15 +96,20 @@ func (l taskbarLook) ink(routing bool) (numbers, arrows color.NRGBA) {
 // alone keeps the scaling from the last sign-in, and Windows would stretch the
 // icon after a change.
 func taskbarDPI() uintptr {
+	bar := taskbarWindow()
+	if bar == 0 || procGetDpiForWindow.Find() != nil {
+		return 0
+	}
+	dpi, _, _ := procGetDpiForWindow.Call(bar)
+	return dpi
+}
+
+func taskbarWindow() uintptr {
 	class, err := windows.UTF16PtrFromString("Shell_TrayWnd")
 	if err != nil {
 		return 0
 	}
 	bar, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(class)), 0)
 	runtime.KeepAlive(class)
-	if bar == 0 || procGetDpiForWindow.Find() != nil {
-		return 0
-	}
-	dpi, _, _ := procGetDpiForWindow.Call(bar)
-	return dpi
+	return bar
 }

@@ -81,6 +81,7 @@ func New(cb desktop.UICallbacks) desktop.UI {
 			defer u.mu.Unlock()
 			return u.settings.SpeedNumbers
 		},
+		Theme: u.chosenTheme,
 		UpdateOffer: func() *[2]string {
 			u.mu.Lock()
 			defer u.mu.Unlock()
@@ -158,11 +159,7 @@ func New(cb desktop.UICallbacks) desktop.UI {
 			defer u.mu.Unlock()
 			return u.token
 		},
-		Theme: func() string {
-			u.mu.Lock()
-			defer u.mu.Unlock()
-			return u.theme
-		},
+		Theme:          u.chosenTheme,
 		OnRefreshToken: cb.RefreshToken,
 		OnQuit:         cb.Quit,
 		OnFallback: func(string) {
@@ -171,6 +168,13 @@ func New(cb desktop.UICallbacks) desktop.UI {
 		UserDataDir: userDataDir,
 	})
 	return u
+}
+
+// chosenTheme is the theme the window, the panel and the card have.
+func (u *windowsDesktopUI) chosenTheme() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.theme
 }
 
 // changeSettings changes a choice of the icon's right-click menu and saves it.

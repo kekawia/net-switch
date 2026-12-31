@@ -286,7 +286,8 @@ type Loop struct {
 	flyoutProc     func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (bool, uintptr)
 	webProc        func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (bool, uintptr)
 	// childProcs answers the window's own child windows (the title bar's
-	// maximize button and top edge); used on the UI thread only.
+	// maximize button and top edge) and the card over the tray icon; used on
+	// the UI thread only.
 	childProcs      map[uintptr]func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (bool, uintptr)
 	classesOnceSync sync.Once
 }
@@ -320,6 +321,7 @@ func registerWindowClasses(hInstance uintptr) error {
 		}{
 			{"NetSwitchTrayWindow", 0, 0},
 			{"NetSwitchFlyoutWindow", csRedrawHV, 0},
+			{"NetSwitchCardWindow", csRedrawHV, 0},
 			{"NetSwitchWebViewWindow", csRedrawHV, bg},
 			{frameSinkClass, 0, nothing},
 		} {

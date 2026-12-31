@@ -74,7 +74,8 @@ type notifyIconDataW struct {
 // TrayCallbacks handles user interactions from the system tray icon and menu.
 type TrayCallbacks struct {
 	NotificationsEnabled func() bool
-	SpeedNumbers         func() bool // asked whenever the icon is drawn, so a new choice shows at once
+	SpeedNumbers         func() bool   // asked whenever the icon is drawn, so a new choice shows at once
+	Theme                func() string // of the card over the icon, as in desktop.FlyoutView
 	UpdateOffer          func() *[2]string
 	Unreachable          func() bool
 	Quitting             func() bool
@@ -105,6 +106,7 @@ type TrayIcon struct {
 	version4 bool
 	// placed is set once Explorer first showed the icon and keepPlacement ran.
 	placed bool
+	card   hoverCard
 }
 
 // NewTrayIcon registers the notification icon on loop's UI thread.
@@ -117,6 +119,7 @@ func NewTrayIcon(loop *Loop, cb TrayCallbacks) (*TrayIcon, error) {
 		cb:   cb,
 		view: desktop.WaitingTray(),
 	}
+	t.card.tray = t
 	err := loop.Do(func() error {
 		loop.onTrayMsg = t.handleTrayMsg
 		loop.onTaskbar = t.handleTaskbarCreated
@@ -139,6 +142,7 @@ func (t *TrayIcon) Update(view desktop.TrayView) error {
 			return nil
 		}
 		t.view = view
+		t.card.refresh()
 		return t.installOrRefresh(false)
 	})
 }
@@ -159,7 +163,7 @@ func (t *TrayIcon) Balloon(title, body string, warning bool) error {
 		nid.cbSize = uint32(unsafe.Sizeof(nid))
 		nid.hWnd = t.loop.trayHwnd
 		nid.uID = trayIconID
-		nid.uFlags = nifInfo | nifShowTip
+		nid.uFlags = nifInfo | t.showTip()
 		if warning {
 			nid.dwInfoFlags = niifWarning
 		} else {
@@ -182,6 +186,7 @@ func (t *TrayIcon) Close() {
 			return nil
 		}
 		t.closed = true
+		t.card.close()
 		t.loop.onTrayMsg = nil
 		t.loop.onTaskbar = nil
 		t.loop.onCommand = nil
@@ -209,7 +214,16 @@ func (t *TrayIcon) handleTaskbarCreated() {
 		return
 	}
 	t.added = false
+	t.card.leave()
 	_ = t.installOrRefresh(true)
+}
+
+// showTip lets Windows show its own hover text, unless the card is there for it.
+func (t *TrayIcon) showTip() uint32 {
+	if t.card.replacesText() {
+		return 0
+	}
+	return nifShowTip
 }
 
 func (t *TrayIcon) installOrRefresh(forceAdd bool) error {
@@ -233,7 +247,7 @@ func (t *TrayIcon) installOrRefresh(forceAdd bool) error {
 	nid.cbSize = uint32(unsafe.Sizeof(nid))
 	nid.hWnd = t.loop.trayHwnd
 	nid.uID = trayIconID
-	nid.uFlags = nifMessage | nifIcon | nifTip | nifShowTip
+	nid.uFlags = nifMessage | nifIcon | nifTip | t.showTip()
 	nid.uCallbackMessage = wmTrayCallback
 	nid.hIcon = t.hIcon
 	copyUTF16Z(nid.szTip[:], face.tip)
@@ -324,6 +338,16 @@ func (t *TrayIcon) handleTrayMsg(wParam, lParam uintptr) {
 		return
 	}
 	ev := uint32(lParam & 0xFFFF)
+	switch ev {
+	case wmMouseMove:
+		t.card.moved()
+		return
+	case ninPopupClose:
+		t.card.look()
+		return
+	case wmLButtonDown, wmRButtonDown, ninSelect, ninKeySelect, wmContextMenu:
+		t.card.click()
+	}
 	anchor := winPoint{
 		X: int32(int16(wParam & 0xFFFF)),
 		Y: int32(int16((wParam >> 16) & 0xFFFF)),
