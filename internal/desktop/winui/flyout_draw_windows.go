@@ -156,13 +156,19 @@ func (r *flyoutRenderer) divider(y float32) float32 {
 	return y + flyoutGap + 1 + flyoutGap
 }
 
+// logoSize is the side of Net Switch's own mark in the panel and the card.
+const logoSize = 28
+
+// logo draws the mark, which keeps its colors in both themes.
+func (r *painter) logo(x, y float32) {
+	r.roundRect(flyoutRectF{x, y, logoSize, logoSize}, 7, r.theme.raised, r.theme.border)
+	r.fillRoundRect(flyoutRectF{x + 6, y + 9, 16, 4}, 1, flyoutDark.lines[0].fill)
+	r.fillRoundRect(flyoutRectF{x + 6, y + 15, 11, 4}, 1, flyoutDark.lines[1].fill)
+}
+
 func (r *flyoutRenderer) header(y float32) float32 {
-	mark := flyoutRectF{flyoutPad, y + 2, 28, 28}
-	r.roundRect(mark, 7, r.theme.raised, r.theme.border)
-	// Net Switch's own mark keeps its colors in both themes.
-	r.fillRoundRect(flyoutRectF{mark.x + 6, mark.y + 9, 16, 4}, 1, flyoutDark.lines[0].fill)
-	r.fillRoundRect(flyoutRectF{mark.x + 6, mark.y + 15, 11, 4}, 1, flyoutDark.lines[1].fill)
-	r.caption("Net Switch", r.fonts.title, r.theme.ink, mark.x+mark.w+10, y+16, 200, gpAlignNear)
+	r.logo(flyoutPad, y+2)
+	r.caption("Net Switch", r.fonts.title, r.theme.ink, flyoutPad+logoSize+10, y+16, 200, gpAlignNear)
 	if !r.look.quitting {
 		open := flyoutRectF{flyoutRight - flyoutButtonH, y, flyoutButtonH, flyoutButtonH}
 		r.button(buttonRaised, open, FlyoutAction{Key: "open"}, "Open Net Switch")
@@ -342,7 +348,7 @@ func (r *flyoutRenderer) lineRow(line desktop.FlyoutLine, y float32) float32 {
 	return bottom
 }
 
-func (r *flyoutRenderer) toneColor(tone string) color.NRGBA {
+func (r *painter) toneColor(tone string) color.NRGBA {
 	switch tone {
 	case "ok":
 		return r.theme.good
@@ -370,7 +376,7 @@ func (r *flyoutRenderer) combine(y float32) float32 {
 	const height = 22
 	const width = 40
 	middle := y + height/2
-	r.sharedMark(flyoutPad, middle, 14)
+	r.sharedMark(flyoutPad, middle, 14, r.view.SharingColors)
 	r.caption("Combine lines", r.fonts.name, r.theme.ink, flyoutPad+14+10, middle, 200, gpAlignNear)
 
 	on := r.view.CombineOn
@@ -393,10 +399,11 @@ func (r *flyoutRenderer) combine(y float32) float32 {
 	return y + height
 }
 
-// sharedMark is the small pill in the colors of the lines that share.
-func (r *flyoutRenderer) sharedMark(x, middle, width float32) {
-	colors := make([]color.NRGBA, 0, len(r.view.SharingColors))
-	for _, index := range r.view.SharingColors {
+// sharedMark is the small pill in the colors of several lines: those that
+// share, or all of them together.
+func (r *painter) sharedMark(x, middle, width float32, lines []int) {
+	colors := make([]color.NRGBA, 0, len(lines))
+	for _, index := range lines {
 		colors = append(colors, r.theme.line(index).fill)
 	}
 	if len(colors) == 0 {
@@ -563,7 +570,7 @@ func (r *flyoutRenderer) optionLabel(opt desktop.FlyoutOption, bounds flyoutRect
 	x := bounds.x + (bounds.w-mark-shown)/2
 	middle := bounds.y + bounds.h/2
 	if marked && opt.Shared {
-		r.sharedMark(x, middle, 12)
+		r.sharedMark(x, middle, 12, r.view.SharingColors)
 	} else if marked {
 		r.fillEllipse(x, middle-3, 6, r.theme.line(opt.Color).fill)
 	}

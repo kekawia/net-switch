@@ -64,10 +64,13 @@ const (
 // LineView is a summarized line row rendered in the tray icon and tooltip.
 type LineView struct {
 	Label    string
+	Icon     string // the line's picture, as in FlyoutLine
 	Color    int
 	Working  bool
 	Problem  string
+	Tone     string // how bad the problem is: "warn" or "down"
 	Measured bool
+	Counted  bool // its speed belongs in the total of all lines
 	Down     float64
 	Up       float64
 }
@@ -76,6 +79,7 @@ type LineView struct {
 type TrayView struct {
 	Status  string
 	Hint    string
+	Tone    string // of the status: "ok", "warn", "down" or ""
 	Routing bool
 	Lines   []LineView
 }
@@ -93,6 +97,9 @@ var trayStatuses = map[string]string{
 	"off":      "Net Switch: routing is off",
 	"error":    "Net Switch: routing stopped",
 }
+
+// trayTones has none for routing that is off, which is nobody's problem.
+var trayTones = map[string]string{"on": "ok", "starting": "warn", "stopping": "warn", "error": "down"}
 
 // UpdateOffer returns [version, installerURL] when state offers a verified
 // Net Switch release installer URL, or nil otherwise.
@@ -138,8 +145,13 @@ func UnreachableTray(processRunning bool) TrayView {
 	}
 	return TrayView{
 		Status: status,
-		Hint:   "Click for Open Net Switch.",
+		Hint:   "Open it again from its shortcut.", // as the window says it
 	}
+}
+
+// UpdatingTray returns the tray view shown while an update has Control stopped.
+func UpdatingTray() TrayView {
+	return TrayView{Status: "Net Switch is updating\u2026"}
 }
 
 // QuittingTray returns the tray view shown while Net Switch shuts down.
@@ -155,37 +167,44 @@ func TrayFromState(state map[string]any) TrayView {
 	if !ok {
 		headline = "Net Switch"
 	}
+	tone := trayTones[status]
 	if heldBy(routing) != "" {
-		headline = "Net Switch: paused by your VPN"
+		headline, tone = "Net Switch: paused by your VPN", "warn"
 	}
 	if textVal(state, "mode") == "proxy" {
 		headline += " (test mode)"
 	}
 	view := TrayView{
 		Status:  headline,
+		Tone:    tone,
 		Routing: status == "on",
 	}
 	items := stateLines(state)
 	view.Lines = make([]LineView, 0, len(items))
 	for i, line := range items {
 		view.Lines = append(view.Lines, trayLineView(line, i, view.Routing))
+		if view.Tone == "ok" && view.Lines[i].Problem != "" {
+			view.Tone = "warn"
+		}
 	}
 	return view
 }
 
 func trayLineView(line map[string]any, index int, routingOn bool) LineView {
-	health, tone := LineHealth(line, routingOn)
-	problem := ""
-	if tone != "ok" {
-		problem = health
+	problem, tone := LineHealth(line, routingOn)
+	if tone == "ok" {
+		problem, tone = "", ""
 	}
 	rate := childMap(line, "rate")
 	return LineView{
 		Label:    LineLabel(line, index),
+		Icon:     flyoutLineIcon(line),
 		Color:    index % PaletteSize,
 		Working:  flagVal(line, "connected") && textVal(line, "problem") == "",
 		Problem:  problem,
+		Tone:     tone,
 		Measured: rate != nil,
+		Counted:  countsInTotal(line),
 		Down:     numberVal(rate, "down"),
 		Up:       numberVal(rate, "up"),
 	}

@@ -91,9 +91,9 @@ type flyoutFont struct {
 }
 
 // flyoutFonts are the panel's five: its title, names and speeds, sentences,
-// headings and button labels, and the small readings.
+// headings and button labels, and the small readings. The card's total is big.
 type flyoutFonts struct {
-	title, name, text, strong, small flyoutFont
+	title, name, text, strong, small, big flyoutFont
 }
 
 func loadFlyoutFonts(hdc uintptr, scale float64) flyoutFonts {
@@ -110,11 +110,31 @@ func loadFlyoutFonts(hdc uintptr, scale float64) flyoutFonts {
 		text:   makeGdipFont(hdc, regular, plainRegular, 14, 400, scale),
 		strong: makeGdipFont(hdc, semibold, plainBold, 13, 600, scale),
 		small:  makeGdipFont(hdc, regular, plainRegular, 13, 400, scale),
+		big:    makeGdipFont(hdc, titleFace, plainBold, 20, 600, scale),
 	}
 }
 
+// scaledFonts keeps the fonts of one window, made once per scale. Every show
+// measured and then drew the panel with a fresh set of each.
+type scaledFonts struct {
+	fonts flyoutFonts
+	scale float64
+}
+
+func (s *scaledFonts) at(scale float64) flyoutFonts {
+	if s.fonts.title.handle == 0 || s.scale != scale {
+		s.dispose()
+		hdc, _, _ := procGetDC.Call(0)
+		s.fonts, s.scale = loadFlyoutFonts(hdc, scale), scale
+		_, _, _ = procReleaseDC.Call(0, hdc)
+	}
+	return s.fonts
+}
+
+func (s *scaledFonts) dispose() { s.fonts.dispose() }
+
 func (f *flyoutFonts) dispose() {
-	for _, font := range []flyoutFont{f.title, f.name, f.text, f.strong, f.small} {
+	for _, font := range []flyoutFont{f.title, f.name, f.text, f.strong, f.small, f.big} {
 		if font.handle != 0 {
 			_, _, _ = procGdipDeleteFont.Call(font.handle)
 		}
@@ -176,53 +196,63 @@ type flyoutRing struct {
 	radius float32
 }
 
-// flyoutRenderer draws one view once: shapes in plain Go, text with GDI+.
-type flyoutRenderer struct {
-	view   desktop.FlyoutView
-	look   flyoutLook
+// painter draws on a bitmap: shapes in plain Go, text with GDI+. The panel and
+// the card over the tray icon are drawn with it.
+type painter struct {
 	theme  *flyoutTheme
 	scale  float64
 	fonts  flyoutFonts
 	gpG    uintptr
 	strFmt map[int32]uintptr
-	// Where the downloads and, left of them, the pings end on every row.
-	downEnd, healthEnd float32
 
 	bgra     []byte
 	widthPx  int
 	heightPx int
+}
+
+func newPainter(dark bool, scale float64, fonts flyoutFonts) painter {
+	return painter{theme: flyoutThemeFor(dark), scale: scale, fonts: fonts, strFmt: map[int32]uintptr{}}
+}
+
+// flyoutRenderer draws one view of the panel once.
+type flyoutRenderer struct {
+	painter
+	view desktop.FlyoutView
+	look flyoutLook
+	// Where the downloads and, left of them, the pings end on every row.
+	downEnd, healthEnd float32
 
 	hits  []flyoutHit
 	notes []flyoutNote
 	ring  *flyoutRing
 }
 
-func (r *flyoutRenderer) close() {
+func (r *painter) close() {
 	for _, h := range r.strFmt {
 		_, _, _ = procGdipDeleteStringFormat.Call(h)
 	}
 }
 
-// size measures the panel in pixels.
-func (r *flyoutRenderer) size() (w, h int, err error) {
+// size measures in pixels what draw draws, from the height that it returns.
+func (r *painter) size(width float64, draw func() float32) (w, h int, err error) {
 	height := float32(0)
-	probe, err := r.onBitmap(1, 1, func() { height = r.panel() })
+	probe, err := r.onBitmap(1, 1, func() { height = draw() })
 	if err != nil {
 		return 0, 0, err
 	}
 	_, _, _ = procDeleteObject.Call(probe)
-	return int(math.Round(flyoutWidthDip * r.scale)), int(math.Round(float64(height) * r.scale)), nil
+	return int(math.Round(width * r.scale)), int(math.Round(float64(height) * r.scale)), nil
 }
 
-// render draws the panel on a bitmap of its size, which the caller deletes.
-func (r *flyoutRenderer) render(edge bool) (hBmp uintptr, w, h int, err error) {
-	w, h, err = r.size()
+// render draws on a bitmap of the size it takes, which the caller deletes.
+func (r *painter) render(width float64, draw func() float32, edge bool) (hBmp uintptr, w, h int, err error) {
+	w, h, err = r.size(width, draw)
 	if err != nil {
 		return 0, 0, 0, err
 	}
 	hBmp, err = r.onBitmap(w, h, func() {
 		r.fillPx(0, 0, w, h, r.theme.surface)
-		r.panel()
+		draw()
 		if edge {
 			r.fillPx(0, 0, w, 1, r.theme.frame)
 			r.fillPx(0, h-1, w, h, r.theme.frame)
@@ -233,8 +263,26 @@ func (r *flyoutRenderer) render(edge bool) (hBmp uintptr, w, h int, err error) {
 	return hBmp, w, h, err
 }
 
-// onBitmap runs draw with a new bitmap as the renderer's canvas.
-func (r *flyoutRenderer) onBitmap(w, h int, draw func()) (uintptr, error) {
+// paintTo renders in answer to WM_PAINT.
+func (r *painter) paintTo(hdc uintptr, width float64, draw func() float32, edge bool) error {
+	hBmp, w, h, err := r.render(width, draw, edge)
+	if err != nil {
+		return err
+	}
+	defer func() { _, _, _ = procDeleteObject.Call(hBmp) }()
+	memDC, _, callErr := procCreateCompatibleDC.Call(hdc)
+	if memDC == 0 {
+		return fmt.Errorf("CreateCompatibleDC: %w", callErr)
+	}
+	defer func() { _, _, _ = procDeleteDC.Call(memDC) }()
+	oldBmp, _, _ := procSelectObject.Call(memDC, hBmp)
+	_, _, _ = procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, srccopy)
+	_, _, _ = procSelectObject.Call(memDC, oldBmp)
+	return nil
+}
+
+// onBitmap runs draw with a new bitmap as the painter's canvas.
+func (r *painter) onBitmap(w, h int, draw func()) (uintptr, error) {
 	bmi := bitmapInfoHeader{
 		biSize:     uint32(unsafe.Sizeof(bitmapInfoHeader{})),
 		biWidth:    int32(w),
@@ -282,7 +330,7 @@ func newStringFormat(align int32) uintptr {
 	return format
 }
 
-func (r *flyoutRenderer) stringFormat(align int32) uintptr {
+func (r *painter) stringFormat(align int32) uintptr {
 	format, ok := r.strFmt[align]
 	if !ok {
 		format = newStringFormat(align)
@@ -292,7 +340,7 @@ func (r *flyoutRenderer) stringFormat(align int32) uintptr {
 }
 
 // measure returns a text's width on one line.
-func (r *flyoutRenderer) measure(text string, font flyoutFont) float32 {
+func (r *painter) measure(text string, font flyoutFont) float32 {
 	if text == "" || r.gpG == 0 || font.handle == 0 {
 		return 0
 	}
@@ -328,7 +376,7 @@ func (r *flyoutRenderer) measure(text string, font flyoutFont) float32 {
 
 // fit cuts a text's end with "…" when it is wider than width. GDI+ can do it
 // too, but then it widens the gaps between the words that are left.
-func (r *flyoutRenderer) fit(text string, font flyoutFont, width float32) string {
+func (r *painter) fit(text string, font flyoutFont, width float32) string {
 	if r.measure(text, font) <= width {
 		return text
 	}
@@ -340,7 +388,7 @@ func (r *flyoutRenderer) fit(text string, font flyoutFont, width float32) string
 
 // caption draws one line of text centered on y, its end cut with "…" when it
 // is wider than width.
-func (r *flyoutRenderer) caption(text string, font flyoutFont, c color.NRGBA, x, y, width float32, align int32) {
+func (r *painter) caption(text string, font flyoutFont, c color.NRGBA, x, y, width float32, align int32) {
 	if width <= 0 || r.gpG == 0 || font.handle == 0 || text == "" {
 		return
 	}
@@ -374,7 +422,7 @@ func (r *flyoutRenderer) caption(text string, font flyoutFont, c color.NRGBA, x,
 
 // ------------------------------------------------------------ shapes
 
-func (r *flyoutRenderer) blendPx(x, y int, c color.NRGBA, cov float64) {
+func (r *painter) blendPx(x, y int, c color.NRGBA, cov float64) {
 	if x < 0 || x >= r.widthPx || y < 0 || y >= r.heightPx || cov <= 0 || c.A == 0 {
 		return
 	}
@@ -388,7 +436,7 @@ func (r *flyoutRenderer) blendPx(x, y int, c color.NRGBA, cov float64) {
 }
 
 // fillPx fills whole pixels from one corner up to the other.
-func (r *flyoutRenderer) fillPx(x0, y0, x1, y1 int, c color.NRGBA) {
+func (r *painter) fillPx(x0, y0, x1, y1 int, c color.NRGBA) {
 	for y := y0; y < y1; y++ {
 		for x := x0; x < x1; x++ {
 			r.blendPx(x, y, c, 1)
@@ -397,11 +445,11 @@ func (r *flyoutRenderer) fillPx(x0, y0, x1, y1 int, c color.NRGBA) {
 }
 
 // strokePx is a line's width in whole pixels, as a browser draws it.
-func (r *flyoutRenderer) strokePx(width float32) int {
+func (r *painter) strokePx(width float32) int {
 	return max(1, int(float64(width)*r.scale))
 }
 
-func (r *flyoutRenderer) hLine(x0, x1, y float32, c color.NRGBA) {
+func (r *painter) hLine(x0, x1, y float32, c color.NRGBA) {
 	top := int(math.Round(float64(y) * r.scale))
 	r.fillPx(int(math.Round(float64(x0)*r.scale)), top, int(math.Round(float64(x1)*r.scale)), top+r.strokePx(1), c)
 }
@@ -409,7 +457,7 @@ func (r *flyoutRenderer) hLine(x0, x1, y float32, c color.NRGBA) {
 // paintRound goes over the pixels in and around a rounded rectangle, its
 // edges on whole pixels. shade gets a pixel's distance from the edge, negative
 // inside, and returns the color to blend there and how much of it.
-func (r *flyoutRenderer) paintRound(bounds flyoutRectF, radius, grow float32, shade func(px, py int, d float64) (color.NRGBA, float64)) {
+func (r *painter) paintRound(bounds flyoutRectF, radius, grow float32, shade func(px, py int, d float64) (color.NRGBA, float64)) {
 	edge := func(v float32) float64 { return math.Round(float64(v) * r.scale) }
 	x0, y0 := edge(bounds.x), edge(bounds.y)
 	x1, y1 := edge(bounds.x+bounds.w), edge(bounds.y+bounds.h)
@@ -425,21 +473,21 @@ func (r *flyoutRenderer) paintRound(bounds flyoutRectF, radius, grow float32, sh
 	}
 }
 
-func (r *flyoutRenderer) fillRoundRect(bounds flyoutRectF, radius float32, fill color.NRGBA) {
+func (r *painter) fillRoundRect(bounds flyoutRectF, radius float32, fill color.NRGBA) {
 	r.paintRound(bounds, radius, 0, func(_, _ int, d float64) (color.NRGBA, float64) {
 		return fill, 0.5 - d
 	})
 }
 
 // strokeRound draws a line of the given width along the inside of the edge.
-func (r *flyoutRenderer) strokeRound(bounds flyoutRectF, radius, width float32, c color.NRGBA) {
+func (r *painter) strokeRound(bounds flyoutRectF, radius, width float32, c color.NRGBA) {
 	half := float64(r.strokePx(width)) / 2
 	r.paintRound(bounds, radius, 0, func(_, _ int, d float64) (color.NRGBA, float64) {
 		return c, 0.5 - (math.Abs(d+half) - half)
 	})
 }
 
-func (r *flyoutRenderer) roundRect(bounds flyoutRectF, radius float32, fill, border color.NRGBA) {
+func (r *painter) roundRect(bounds flyoutRectF, radius float32, fill, border color.NRGBA) {
 	if fill.A != 0 {
 		r.fillRoundRect(bounds, radius, fill)
 	}
@@ -448,12 +496,32 @@ func (r *flyoutRenderer) roundRect(bounds flyoutRectF, radius float32, fill, bor
 	}
 }
 
-func (r *flyoutRenderer) fillEllipse(x, y, size float32, c color.NRGBA) {
+func (r *painter) fillEllipse(x, y, size float32, c color.NRGBA) {
 	r.fillRoundRect(flyoutRectF{x, y, size, size}, size/2, c)
 }
 
+// fillTriangle points up or down and fills its box, which starts and ends on
+// whole pixels.
+func (r *painter) fillTriangle(bounds flyoutRectF, up bool, c color.NRGBA) {
+	edge := func(v float32) int { return int(math.Round(float64(v) * r.scale)) }
+	x0, y0, x1, y1 := edge(bounds.x), edge(bounds.y), edge(bounds.x+bounds.w), edge(bounds.y+bounds.h)
+	halfW, height := float64(x1-x0)/2, float64(y1-y0)
+	slant := math.Hypot(halfW, height)
+	for y := y0; y < y1; y++ {
+		fromTip := float64(y-y0) + 0.5
+		if !up {
+			fromTip = height - fromTip
+		}
+		for x := x0; x < x1; x++ {
+			fromMiddle := math.Abs(float64(x-x0) + 0.5 - halfW)
+			// The distance to the slanted side, positive inside.
+			r.blendPx(x, y, c, 0.5+(fromTip*halfW-fromMiddle*height)/slant)
+		}
+	}
+}
+
 // shadow is CSS's "0 1px 2px" box shadow: a blur that fades over a pixel or two.
-func (r *flyoutRenderer) shadow(bounds flyoutRectF, radius float32, opacity float64) {
+func (r *painter) shadow(bounds flyoutRectF, radius float32, opacity float64) {
 	black := color.NRGBA{A: 255}
 	bounds.y++
 	r.paintRound(bounds, radius, 3, func(_, _ int, d float64) (color.NRGBA, float64) {
@@ -462,7 +530,7 @@ func (r *flyoutRenderer) shadow(bounds flyoutRectF, radius float32, opacity floa
 }
 
 // gradientPill runs through the colors from left to right.
-func (r *flyoutRenderer) gradientPill(bounds flyoutRectF, colors []color.NRGBA) {
+func (r *painter) gradientPill(bounds flyoutRectF, colors []color.NRGBA) {
 	left, width := float64(bounds.x)*r.scale, float64(bounds.w)*r.scale
 	r.paintRound(bounds, bounds.h/2, 0, func(px, _ int, d float64) (color.NRGBA, float64) {
 		if len(colors) == 1 {
@@ -475,7 +543,7 @@ func (r *flyoutRenderer) gradientPill(bounds flyoutRectF, colors []color.NRGBA) 
 }
 
 // picture draws an app's own icon scaled to the box and cut to its corners.
-func (r *flyoutRenderer) picture(img image.Image, bounds flyoutRectF, radius float32, opacity float64) {
+func (r *painter) picture(img image.Image, bounds flyoutRectF, radius float32, opacity float64) {
 	left, top := math.Round(float64(bounds.x)*r.scale), math.Round(float64(bounds.y)*r.scale)
 	stepX := float64(img.Bounds().Dx()) / (float64(bounds.w) * r.scale)
 	stepY := float64(img.Bounds().Dy()) / (float64(bounds.h) * r.scale)

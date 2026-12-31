@@ -131,7 +131,7 @@ func arcPoints(from, to pt2, radius float64, large, sweep bool) []pt2 {
 }
 
 // glyph draws one icon in a size x size box, stroked in c.
-func (r *flyoutRenderer) glyph(name string, x, y, size float32, c color.NRGBA) {
+func (r *painter) glyph(name string, x, y, size float32, c color.NRGBA) {
 	strokes := flyoutGlyphs()[name]
 	if len(strokes) == 0 {
 		return

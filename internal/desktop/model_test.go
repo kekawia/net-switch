@@ -215,10 +215,10 @@ func TestTrayTooltipsAndSignatures(t *testing.T) {
 		t.Fatalf("sixLines=%q want %q", got, want)
 	}
 
-	if got, want := Tooltip(UnreachableTray(true)), "Net Switch isn\u2019t responding\nClick for Open Net Switch."; got != want {
+	if got, want := Tooltip(UnreachableTray(true)), "Net Switch isn\u2019t responding\nOpen it again from its shortcut."; got != want {
 		t.Fatalf("stuck=%q want %q", got, want)
 	}
-	if got, want := Tooltip(UnreachableTray(false)), "Net Switch isn\u2019t running\nClick for Open Net Switch."; got != want {
+	if got, want := Tooltip(UnreachableTray(false)), "Net Switch isn\u2019t running\nOpen it again from its shortcut."; got != want {
 		t.Fatalf("gone=%q want %q", got, want)
 	}
 	if got, want := Tooltip(QuittingTray()), "Net Switch is quitting\u2026"; got != want {
@@ -664,6 +664,30 @@ func TestUpdateOfferAndSettingsAndNotifier(t *testing.T) {
 	}
 	if LoadTraySettings(savedFile).LineNotifications {
 		t.Fatal("saved false did not reload as false")
+	}
+	// Numbers in the tray icon stay off until someone turns them on, also with
+	// a file an older version saved, and turning them off again leaves that
+	// file as it was.
+	for _, file := range []string{filepath.Join(dir, "missing.json"), damaged, savedFile} {
+		if LoadTraySettings(file).SpeedNumbers {
+			t.Fatalf("%s turned the numbers on", filepath.Base(file))
+		}
+	}
+	before, err := os.ReadFile(savedFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (TraySettings{SpeedNumbers: true}).Save(savedFile); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadTraySettings(savedFile); got != (TraySettings{SpeedNumbers: true}) {
+		t.Fatalf("saved numbers reloaded as %+v", got)
+	}
+	if err := (TraySettings{}).Save(savedFile); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.ReadFile(savedFile); err != nil || string(after) != string(before) {
+		t.Fatalf("turned off again: %q, %v, want %q", after, err, before)
 	}
 
 	evt := func(id, kind, lineID, text string) LineEvent {

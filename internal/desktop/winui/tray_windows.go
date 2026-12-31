@@ -4,6 +4,7 @@ package winui
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"runtime"
 	"strings"
@@ -49,6 +50,7 @@ const (
 	cmdTrayRemove      = 3
 	cmdTrayUpdate      = 4
 	cmdTrayLineNotices = 5
+	cmdTrayNumbers     = 6
 )
 
 type notifyIconDataW struct {
@@ -72,6 +74,8 @@ type notifyIconDataW struct {
 // TrayCallbacks handles user interactions from the system tray icon and menu.
 type TrayCallbacks struct {
 	NotificationsEnabled func() bool
+	SpeedNumbers         func() bool   // asked whenever the icon is drawn, so a new choice shows at once
+	Theme                func() string // of the card over the icon, as in desktop.FlyoutView
 	UpdateOffer          func() *[2]string
 	Unreachable          func() bool
 	Quitting             func() bool
@@ -79,6 +83,7 @@ type TrayCallbacks struct {
 	FlyoutDismissInfo    func() (time.Time, int32, int32)
 	OnOpenWindow         func(appKey string)
 	OnToggleNotices      func()
+	OnToggleNumbers      func()
 	OnApplyUpdate        func(version string)
 	OnRemoveIcon         func()
 	OnQuit               func()
@@ -101,6 +106,7 @@ type TrayIcon struct {
 	version4 bool
 	// placed is set once Explorer first showed the icon and keepPlacement ran.
 	placed bool
+	card   hoverCard
 }
 
 // NewTrayIcon registers the notification icon on loop's UI thread.
@@ -113,6 +119,7 @@ func NewTrayIcon(loop *Loop, cb TrayCallbacks) (*TrayIcon, error) {
 		cb:   cb,
 		view: desktop.WaitingTray(),
 	}
+	t.card.tray = t
 	err := loop.Do(func() error {
 		loop.onTrayMsg = t.handleTrayMsg
 		loop.onTaskbar = t.handleTaskbarCreated
@@ -135,6 +142,7 @@ func (t *TrayIcon) Update(view desktop.TrayView) error {
 			return nil
 		}
 		t.view = view
+		t.card.refresh()
 		return t.installOrRefresh(false)
 	})
 }
@@ -155,7 +163,7 @@ func (t *TrayIcon) Balloon(title, body string, warning bool) error {
 		nid.cbSize = uint32(unsafe.Sizeof(nid))
 		nid.hWnd = t.loop.trayHwnd
 		nid.uID = trayIconID
-		nid.uFlags = nifInfo | nifShowTip
+		nid.uFlags = nifInfo | t.showTip()
 		if warning {
 			nid.dwInfoFlags = niifWarning
 		} else {
@@ -178,6 +186,7 @@ func (t *TrayIcon) Close() {
 			return nil
 		}
 		t.closed = true
+		t.card.close()
 		t.loop.onTrayMsg = nil
 		t.loop.onTaskbar = nil
 		t.loop.onCommand = nil
@@ -205,7 +214,16 @@ func (t *TrayIcon) handleTaskbarCreated() {
 		return
 	}
 	t.added = false
+	t.card.leave()
 	_ = t.installOrRefresh(true)
+}
+
+// showTip lets Windows show its own hover text, unless the card is there for it.
+func (t *TrayIcon) showTip() uint32 {
+	if t.card.replacesText() {
+		return 0
+	}
+	return nifShowTip
 }
 
 func (t *TrayIcon) installOrRefresh(forceAdd bool) error {
@@ -213,15 +231,15 @@ func (t *TrayIcon) installOrRefresh(forceAdd bool) error {
 		return nil
 	}
 	iconSize := trayIconSize()
-	sig := desktop.IconSignature(t.view)
-	if t.hIcon == 0 || sig != t.lastSig || iconSize != t.lastSize {
-		next, err := CreateHIcon(t.view, iconSize)
+	face := t.face()
+	if t.hIcon == 0 || face.sig != t.lastSig || iconSize != t.lastSize {
+		next, err := iconFromImage(face.paint(iconSize))
 		if err != nil {
 			return err
 		}
 		DestroyHIcon(t.hIcon)
 		t.hIcon = next
-		t.lastSig = sig
+		t.lastSig = face.sig
 		t.lastSize = iconSize
 	}
 
@@ -229,12 +247,37 @@ func (t *TrayIcon) installOrRefresh(forceAdd bool) error {
 	nid.cbSize = uint32(unsafe.Sizeof(nid))
 	nid.hWnd = t.loop.trayHwnd
 	nid.uID = trayIconID
-	nid.uFlags = nifMessage | nifIcon | nifTip | nifShowTip
+	nid.uFlags = nifMessage | nifIcon | nifTip | t.showTip()
 	nid.uCallbackMessage = wmTrayCallback
 	nid.hIcon = t.hIcon
-	copyUTF16Z(nid.szTip[:], desktop.Tooltip(t.view))
+	copyUTF16Z(nid.szTip[:], face.tip)
 	t.show(&nid, forceAdd || !t.added)
 	return nil
+}
+
+// trayFace is what the icon shows at one moment.
+type trayFace struct {
+	sig   string // changes only when the picture does
+	tip   string
+	paint func(size int) *image.NRGBA
+}
+
+func (t *TrayIcon) face() trayFace {
+	view := t.view
+	if t.cb.SpeedNumbers != nil && t.cb.SpeedNumbers() {
+		numbers := desktop.NumbersFromView(view)
+		ink, arrowInk := readTaskbarLook().ink(view.Routing)
+		return trayFace{
+			sig:   fmt.Sprintf("%s over %s in %v and %v", numbers.Up, numbers.Down, ink, arrowInk),
+			tip:   desktop.NumbersTooltip(view),
+			paint: func(size int) *image.NRGBA { return desktop.PaintIconNumbers(numbers, size, ink, arrowInk) },
+		}
+	}
+	return trayFace{
+		sig:   desktop.IconSignature(view),
+		tip:   desktop.Tooltip(view),
+		paint: func(size int) *image.NRGBA { return desktop.PaintIconNRGBA(view, size) },
+	}
 }
 
 // shellNotify sends one Shell_NotifyIconW message and reports whether
@@ -295,6 +338,16 @@ func (t *TrayIcon) handleTrayMsg(wParam, lParam uintptr) {
 		return
 	}
 	ev := uint32(lParam & 0xFFFF)
+	switch ev {
+	case wmMouseMove:
+		t.card.moved()
+		return
+	case ninPopupClose:
+		t.card.look()
+		return
+	case wmLButtonDown, wmRButtonDown, ninSelect, ninKeySelect, wmContextMenu:
+		t.card.click()
+	}
 	anchor := winPoint{
 		X: int32(int16(wParam & 0xFFFF)),
 		Y: int32(int16((wParam >> 16) & 0xFFFF)),
@@ -377,15 +430,15 @@ func (t *TrayIcon) showContextMenu(anchor winPoint) {
 	}
 	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 
-	noticesEnabled := true
-	if t.cb.NotificationsEnabled != nil {
-		noticesEnabled = t.cb.NotificationsEnabled()
+	appendChoice := func(on bool, id uintptr, label string) {
+		check := uintptr(mfUnchecked)
+		if on {
+			check = mfChecked
+		}
+		appendMenu(mfString|check, id, label)
 	}
-	checkFlag := uintptr(mfUnchecked)
-	if noticesEnabled {
-		checkFlag = mfChecked
-	}
-	appendMenu(mfString|checkFlag, cmdTrayLineNotices, "Show line notifications")
+	appendChoice(t.cb.NotificationsEnabled == nil || t.cb.NotificationsEnabled(), cmdTrayLineNotices, "Show line notifications")
+	appendChoice(t.cb.SpeedNumbers != nil && t.cb.SpeedNumbers(), cmdTrayNumbers, "Show speed as numbers")
 	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 
 	quitting := t.cb.Quitting != nil && t.cb.Quitting()
@@ -427,6 +480,11 @@ func (t *TrayIcon) handleCommand(id uint16) {
 		if t.cb.OnToggleNotices != nil {
 			t.cb.OnToggleNotices()
 		}
+	case cmdTrayNumbers:
+		if t.cb.OnToggleNumbers != nil {
+			t.cb.OnToggleNumbers()
+			_ = t.installOrRefresh(false)
+		}
 	case cmdTrayRemove:
 		if t.cb.OnRemoveIcon != nil {
 			t.cb.OnRemoveIcon()
@@ -439,8 +497,13 @@ func (t *TrayIcon) handleCommand(id uint16) {
 }
 
 func trayIconSize() int {
-	cx, _, _ := procGetSystemMetrics.Call(smCxSmIcon)
-	n := int(cx)
+	var n int
+	if dpi := taskbarDPI(); dpi != 0 {
+		n = int(metricForDPI(smCxSmIcon, dpi))
+	} else {
+		cx, _, _ := procGetSystemMetrics.Call(smCxSmIcon)
+		n = int(cx)
+	}
 	if n < 16 {
 		return 16
 	}

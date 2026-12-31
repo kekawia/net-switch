@@ -407,7 +407,8 @@ lines' colors: the main line on top (amber), the next one below (cyan), then a
 third (violet). More lit cells mean more traffic on that line. A line that is
 down stays faint, and all the cells turn gray while routing is off.
 
-- **Point at it** to see each line's speeds, or what is wrong with it.
+- **Point at it** to see each line's speeds, or what is wrong with it. On Windows
+  they open in a small card, with all your lines together on top.
 - **Click it** for a small panel:
   - your first three lines (four with a VPN or proxy line), each with its
     speeds and health, and where its apps went while it is down; with more lines,
@@ -419,8 +420,17 @@ down stays faint, and all the cells turn gray while routing is off.
 
   Click the icon again, press Esc or click elsewhere to close it. The window
   button at the top opens the full window.
-- **Right-click it** for **Open Net Switch**, **Show line notifications** and
-  **Quit Net Switch**.
+- **Right-click it** for **Open Net Switch**, **Show line notifications**,
+  **Show speed as numbers** and **Quit Net Switch**.
+
+**Show speed as numbers** puts two numbers in the icon in place of the cells, for
+all your lines together: ▲ the upload on top, ▼ the download below. A number with
+a dot is in MB/s, like 3.3 or 52. (even with nothing after the dot), and one
+without a dot is in KB/s, like 247. A VPN or proxy line isn't added, because its
+traffic already counts on the line it goes over. The numbers are gray while
+routing is off, and dashes while there is no speed to show. The icon then no
+longer shows which line is busy or down, but pointing at it still does. This
+choice is only on Windows.
 
 When a line goes down, comes back, uses up its data cap or can be used again,
 when a VPN or proxy that is off blocks your apps, or when Net Switch gives up on
@@ -623,6 +633,9 @@ window's **Settings**.
   doesn't tell Net Switch which program their traffic belongs to, so it shows up
   as **Unknown app** and goes where apps without a line go.
 - Speeds are sampled once a second, so very short connections are undercounted.
+- A speed meter that adds up all network adapters counts your traffic twice
+  while routing is on: once in Net Switch's own adapter, **NetSwitch Tunnel**,
+  and once on your line.
 - Net Switch is built and tested on Windows 11 x64 with one Ethernet adapter and
   one USB Wi-Fi adapter. Other setups (Windows 10, VPNs other than WireGuard,
   phone tethering, three lines or more, non-English Windows) should work but

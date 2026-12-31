@@ -40,12 +40,12 @@ func TestIconHIconCreation(t *testing.T) {
 	}
 	for _, size := range []int{16, 20, 24, 32} {
 		for _, v := range views {
-			h, err := CreateHIcon(v, size)
+			h, err := iconFromImage(desktop.PaintIconNRGBA(v, size))
 			if err != nil {
-				t.Fatalf("CreateHIcon(%d): %v", size, err)
+				t.Fatalf("iconFromImage(%d): %v", size, err)
 			}
 			if h == 0 {
-				t.Fatalf("CreateHIcon(%d) returned 0", size)
+				t.Fatalf("iconFromImage(%d) returned 0", size)
 			}
 			DestroyHIcon(h)
 		}

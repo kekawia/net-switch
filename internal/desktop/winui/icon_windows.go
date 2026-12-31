@@ -9,8 +9,6 @@ import (
 	"math"
 	"runtime"
 	"unsafe"
-
-	"github.com/kekawia/net-switch/internal/desktop"
 )
 
 type bitmapInfoHeader struct {
@@ -33,15 +31,6 @@ type winIconInfo struct {
 	yHotspot uint32
 	hbmMask  uintptr
 	hbmColor uintptr
-}
-
-// CreateHIcon renders view at size x size pixels into a Win32 HICON handle.
-// Callers must release the returned handle with DestroyHIcon.
-func CreateHIcon(view desktop.TrayView, size int) (uintptr, error) {
-	if size < 1 {
-		size = 16
-	}
-	return iconFromImage(desktop.PaintIconNRGBA(view, size))
 }
 
 // createLogoIcon is Net Switch's logo, the same drawing as
@@ -79,7 +68,8 @@ func logoImage(size int) *image.NRGBA {
 	return img
 }
 
-// iconFromImage makes a square picture into a Win32 HICON.
+// iconFromImage makes a square picture into a Win32 HICON. Callers must release
+// it with DestroyHIcon.
 func iconFromImage(img *image.NRGBA) (uintptr, error) {
 	size := img.Bounds().Dx()
 	bmi := bitmapInfoHeader{
@@ -133,7 +123,7 @@ func iconFromImage(img *image.NRGBA) (uintptr, error) {
 	return hIcon, nil
 }
 
-// DestroyHIcon releases an HICON created by CreateHIcon.
+// DestroyHIcon releases an HICON created by iconFromImage.
 func DestroyHIcon(hIcon uintptr) {
 	if hIcon != 0 {
 		_, _, _ = procDestroyIcon.Call(hIcon)
