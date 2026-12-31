@@ -4,6 +4,14 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
+## [1.5.0] - 2026-12-31
+
+You can now see your internet speed right on the Windows taskbar. Right-click the Net Switch icon and choose **Show speed as numbers**: ▲ is your upload, ▼ your download, for all your lines together.
+
+Point at the icon and a small card shows the speed of every line, or what is wrong with it.
+
+To update, choose **Update now** in Net Switch, or download the installer below: **x64** for Intel and AMD PCs, **arm64** for Windows 11 on ARM.
+
 ## [1.4.0] - 2026-12-29
 
 Press **Ctrl+F** to find an app by name or program file. If it isn’t in the list, you can continue the same search in the Start menu or the applications menu on Linux.
