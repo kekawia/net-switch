@@ -969,7 +969,7 @@ func (t *Table) LineError(line string, err error) {
 		return
 	}
 	t.mu.Lock()
-	t.balancer.noteFaultLocked(line, t.now())
+	t.balancer.noteFaultLocked(line, classifyDialFault(err), t.now())
 	t.mu.Unlock()
 	t.Emit(flowapi.Event{Type: "lineError", Line: line, Message: err.Error()})
 }

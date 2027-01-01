@@ -24,6 +24,14 @@ const (
 	balanceSeedBaselineBps   = 1024.0 * 1024.0 // per line, before any traffic shows real speeds
 	balanceMinCapFloorBps    = 16.0 * 1024.0
 
+	// A dial nobody answered says little about the line: the server may be gone.
+	// It doesn't count when the line set up another connection while the dial
+	// waited (tcp.DialTimeout), and a later setup clears those that did count.
+	// Until then they count up to a limit, so a fast line whose only traffic is
+	// a torrent app's dead peers still gets a new connection to prove itself on.
+	balanceUnansweredWindow = 10 * time.Second
+	balanceUnansweredLimit  = 5.0
+
 	// While a line is congested its estimate follows what it delivers, but never
 	// below this fraction of what Control's history says it can do. Once the
 	// congestion clears, an estimate below that history drifts back up to it.
@@ -60,6 +68,8 @@ type lineLoad struct {
 	recent     float64
 	handshakes int
 	faults     float64
+	unanswered float64   // dials nobody answered since the line's last setup
+	lastSetup  time.Time // its last successful dial
 	picks      uint64
 	seeded     bool
 	setup      setupDelay
@@ -232,6 +242,10 @@ func (b *autoBalancer) sampleLocked(now time.Time) {
 		if l.faults < 1e-4 {
 			l.faults = 0
 		}
+		l.unanswered *= faultDecay
+		if l.unanswered < 1e-4 {
+			l.unanswered = 0
+		}
 	}
 	if !b.active {
 		return
@@ -259,6 +273,9 @@ func (b *autoBalancer) sampleLocked(now time.Time) {
 		l.cap = max(l.cap, floor)
 	}
 }
+
+// faultLevel is how much recent failures count against the line.
+func (l *lineLoad) faultLevel() float64 { return l.faults + l.unanswered }
 
 // available is the speed a new connection can count on: the estimate, or
 // only what the line delivers while its queue is full.
@@ -307,7 +324,7 @@ func (b *autoBalancer) pickLocked(targets []policy.ShareTarget, k uint64, now ti
 			cand := unique[(start+i)%len(unique)]
 			l := b.lineLocked(cand.Line)
 			capBps := l.available(now)
-			idle := l.rate/capBps < 0.25 && l.recent+float64(l.handshakes) < 0.5 && l.faults < 0.5 && !l.setup.congested(now)
+			idle := l.rate/capBps < 0.25 && l.recent+float64(l.handshakes) < 0.5 && l.faultLevel() < 0.5 && !l.setup.congested(now)
 			if idle && capBps > bestIdleCap+1e-9 {
 				bestIdleCap = capBps
 				bestIdle = cand
@@ -326,7 +343,7 @@ func (b *autoBalancer) pickLocked(targets []policy.ShareTarget, k uint64, now ti
 		capBps := l.available(now)
 		util := min(1.0, max(0.0, l.rate/capBps))
 		demand := l.recent + float64(l.handshakes)
-		penalty := 1.0 + 4.0*l.faults
+		penalty := 1.0 + 4.0*l.faultLevel()
 		// Capacity-weighted with no cliff near util=1: spreads bursts and active
 		// downloads in proportion to each line's speed.
 		gain := capBps / ((1.0 + demand + 2.0*util) * penalty)
@@ -347,13 +364,22 @@ func (b *autoBalancer) noteAdmitLocked(line string, handshake bool) {
 	}
 }
 
-func (b *autoBalancer) noteFaultLocked(line string, now time.Time) {
-	if line == "" {
+func (b *autoBalancer) noteFaultLocked(line string, fault dialFault, now time.Time) {
+	if line == "" || fault == faultNone {
 		return
 	}
 	b.sampleLocked(now)
 	l := b.lineLocked(line)
-	l.faults += 1.0
+	if fault == faultLine {
+		l.faults += 1.0
+		return
+	}
+	// Only a timeout waited long enough for a setup before it to vouch for the
+	// line. An unreachable answer comes at once, also right after a line is lost.
+	if fault == faultTimeout && !l.lastSetup.IsZero() && now.Sub(l.lastSetup) <= balanceUnansweredWindow {
+		return
+	}
+	l.unanswered = min(balanceUnansweredLimit, l.unanswered+1.0)
 }
 
 // noteSetupLocked records how long a successful dial on a sharing line took.
@@ -361,7 +387,9 @@ func (b *autoBalancer) noteSetupLocked(line string, dst netip.Addr, took time.Du
 	if !b.active || !b.targets[line] || !dst.IsValid() || took <= 0 {
 		return
 	}
-	b.lineLocked(line).setup.note(dst.Unmap(), took, now)
+	l := b.lineLocked(line)
+	l.lastSetup, l.unanswered = now, 0
+	l.setup.note(dst.Unmap(), took, now)
 }
 
 func (s *setupDelay) note(dst netip.Addr, took time.Duration, now time.Time) {
@@ -455,7 +483,7 @@ func (b *autoBalancer) statsLocked(now time.Time) map[string]LineLoadStats {
 			Prior:        uint64(max(0, l.prior)),
 			Recent:       math.Round(l.recent*100) / 100,
 			Handshakes:   l.handshakes,
-			Faults:       math.Round(l.faults*100) / 100,
+			Faults:       math.Round(l.faultLevel()*100) / 100,
 			Picks:        l.picks,
 			SetupSamples: count,
 			SetupRatio:   math.Round(ratio*100) / 100,
