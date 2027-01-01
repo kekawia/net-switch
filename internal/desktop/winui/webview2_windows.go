@@ -106,10 +106,14 @@ type WebView2Callbacks struct {
 	Theme          func() string
 	OnRefreshToken func(context.Context) (string, bool)
 	OnQuit         func()
-	OnFallback     func(reason string)
-	OpenExternal   func(uri string) error
-	UserDataDir    string
-	OffscreenTest  bool
+	// Choices reads what the page's Settings show about this program, by name;
+	// OnChoice changes one.
+	Choices       func() map[string]bool
+	OnChoice      func(name string, on bool)
+	OnFallback    func(reason string)
+	OpenExternal  func(uri string) error
+	UserDataDir   string
+	OffscreenTest bool
 }
 
 // WebView2Window hosts Net Switch's local web app inside a hardened Edge
@@ -133,6 +137,7 @@ type WebView2Window struct {
 	closed        bool
 	crashTimes    []time.Time
 	pendingFocus  string
+	wantSettings  bool
 	loaderMu      sync.Mutex
 	loaderModule  windows.Handle
 	loaderFile    *os.File
@@ -155,6 +160,15 @@ func NewWebView2Window(loop *Loop, cb WebView2Callbacks) *WebView2Window {
 // Open shows the main Net Switch window (creating WebView2 if needed, or
 // invoking OnFallback when WebView2 runtime/loader is unavailable).
 func (w *WebView2Window) Open(focusApp string) error {
+	return w.open(focusApp, false)
+}
+
+// OpenSettings is Open with the page's Settings.
+func (w *WebView2Window) OpenSettings() error {
+	return w.open("", true)
+}
+
+func (w *WebView2Window) open(focusApp string, settings bool) error {
 	if w == nil || w.loop == nil {
 		return errors.New("webview2 window requires an active Loop")
 	}
@@ -167,6 +181,7 @@ func (w *WebView2Window) Open(focusApp string) error {
 		if focusApp != "" {
 			w.pendingFocus = focusApp
 		}
+		w.wantSettings = settings
 		if w.fallbackSent {
 			if w.cb.OnFallback != nil {
 				w.cb.OnFallback("webview2 fallback active")
@@ -674,10 +689,16 @@ func (w *WebView2Window) handleWebMessage(raw string) {
 				w.postSessionToken(tok)
 			}
 		}
+		w.postChoices()
 		w.sendPendingFocus()
 		w.postWindowState()
 	case "netswitch-window", "netswitch-theme":
 		w.handleWindowMessage(raw)
+	case "netswitch-choice":
+		if name, on, ok := parseChoice(raw); ok && w.cb.OnChoice != nil {
+			w.cb.OnChoice(name, on)
+			w.postChoices()
+		}
 	case "netswitch-refresh-token":
 		if w.cb.OnRefreshToken == nil {
 			return
@@ -698,6 +719,30 @@ func (w *WebView2Window) handleWebMessage(raw string) {
 			go w.cb.OnQuit()
 		}
 	}
+}
+
+// postChoices tells the page what its switches for this program show.
+func (w *WebView2Window) postChoices() {
+	if w.cb.Choices == nil {
+		return
+	}
+	b, _ := json.Marshal(map[string]any{"type": "netswitch-choices", "choices": w.cb.Choices()})
+	w.postJSONMessage(string(b))
+}
+
+func parseChoice(raw string) (name string, on, ok bool) {
+	var inner string
+	if json.Unmarshal([]byte(raw), &inner) == nil && inner != "" {
+		raw = inner
+	}
+	var msg struct {
+		Name string `json:"name"`
+		On   *bool  `json:"on"`
+	}
+	if json.Unmarshal([]byte(raw), &msg) != nil || msg.Name == "" || msg.On == nil {
+		return "", false, false
+	}
+	return msg.Name, *msg.On, true
 }
 
 func parseWebMessageType(raw string) string {
@@ -726,7 +771,14 @@ func (w *WebView2Window) postSessionToken(tok string) {
 }
 
 func (w *WebView2Window) sendPendingFocus() {
-	if w.webview == 0 || w.pendingFocus == "" {
+	if w.webview == 0 {
+		return
+	}
+	if w.wantSettings {
+		w.wantSettings = false
+		w.postJSONMessage(`{"type":"netswitch-open-settings"}`)
+	}
+	if w.pendingFocus == "" {
 		return
 	}
 	app := w.pendingFocus

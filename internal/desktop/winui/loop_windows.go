@@ -322,6 +322,7 @@ func registerWindowClasses(hInstance uintptr) error {
 			{"NetSwitchTrayWindow", 0, 0},
 			{"NetSwitchFlyoutWindow", csRedrawHV, 0},
 			{"NetSwitchCardWindow", csRedrawHV, 0},
+			{"NetSwitchTaskbarSpeed", 0, 0},
 			{"NetSwitchWebViewWindow", csRedrawHV, bg},
 			{frameSinkClass, 0, nothing},
 		} {

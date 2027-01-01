@@ -4,7 +4,6 @@ package winui
 
 import (
 	"fmt"
-	"image"
 	"math"
 	"runtime"
 	"strings"
@@ -45,12 +44,11 @@ const (
 	tpmRightAlign  = 0x0008
 	tpmBottomAlign = 0x0020
 
-	cmdTrayOpen        = 1
-	cmdTrayQuit        = 2
-	cmdTrayRemove      = 3
-	cmdTrayUpdate      = 4
-	cmdTrayLineNotices = 5
-	cmdTrayNumbers     = 6
+	cmdTrayOpen     = 1
+	cmdTrayQuit     = 2
+	cmdTrayRemove   = 3
+	cmdTrayUpdate   = 4
+	cmdTraySettings = 5
 )
 
 type notifyIconDataW struct {
@@ -73,20 +71,17 @@ type notifyIconDataW struct {
 
 // TrayCallbacks handles user interactions from the system tray icon and menu.
 type TrayCallbacks struct {
-	NotificationsEnabled func() bool
-	SpeedNumbers         func() bool   // asked whenever the icon is drawn, so a new choice shows at once
-	Theme                func() string // of the card over the icon, as in desktop.FlyoutView
-	UpdateOffer          func() *[2]string
-	Unreachable          func() bool
-	Quitting             func() bool
-	OnToggleFlyout       func(anchorX, anchorY int32)
-	FlyoutDismissInfo    func() (time.Time, int32, int32)
-	OnOpenWindow         func(appKey string)
-	OnToggleNotices      func()
-	OnToggleNumbers      func()
-	OnApplyUpdate        func(version string)
-	OnRemoveIcon         func()
-	OnQuit               func()
+	Theme             func() string // of the card over the icon, as in desktop.FlyoutView
+	UpdateOffer       func() *[2]string
+	Unreachable       func() bool
+	Quitting          func() bool
+	OnToggleFlyout    func(anchorX, anchorY int32)
+	FlyoutDismissInfo func() (time.Time, int32, int32)
+	OnOpenWindow      func(appKey string)
+	OnOpenSettings    func()
+	OnApplyUpdate     func(version string)
+	OnRemoveIcon      func()
+	OnQuit            func()
 }
 
 // TrayIcon owns the Win32 Shell_NotifyIconW notification-area icon, menu, and
@@ -231,15 +226,15 @@ func (t *TrayIcon) installOrRefresh(forceAdd bool) error {
 		return nil
 	}
 	iconSize := trayIconSize()
-	face := t.face()
-	if t.hIcon == 0 || face.sig != t.lastSig || iconSize != t.lastSize {
-		next, err := iconFromImage(face.paint(iconSize))
+	sig := desktop.IconSignature(t.view)
+	if t.hIcon == 0 || sig != t.lastSig || iconSize != t.lastSize {
+		next, err := iconFromImage(desktop.PaintIconNRGBA(t.view, iconSize))
 		if err != nil {
 			return err
 		}
 		DestroyHIcon(t.hIcon)
 		t.hIcon = next
-		t.lastSig = face.sig
+		t.lastSig = sig
 		t.lastSize = iconSize
 	}
 
@@ -250,34 +245,9 @@ func (t *TrayIcon) installOrRefresh(forceAdd bool) error {
 	nid.uFlags = nifMessage | nifIcon | nifTip | t.showTip()
 	nid.uCallbackMessage = wmTrayCallback
 	nid.hIcon = t.hIcon
-	copyUTF16Z(nid.szTip[:], face.tip)
+	copyUTF16Z(nid.szTip[:], desktop.Tooltip(t.view))
 	t.show(&nid, forceAdd || !t.added)
 	return nil
-}
-
-// trayFace is what the icon shows at one moment.
-type trayFace struct {
-	sig   string // changes only when the picture does
-	tip   string
-	paint func(size int) *image.NRGBA
-}
-
-func (t *TrayIcon) face() trayFace {
-	view := t.view
-	if t.cb.SpeedNumbers != nil && t.cb.SpeedNumbers() {
-		numbers := desktop.NumbersFromView(view)
-		ink, arrowInk := readTaskbarLook().ink(view.Routing)
-		return trayFace{
-			sig:   fmt.Sprintf("%s over %s in %v and %v", numbers.Up, numbers.Down, ink, arrowInk),
-			tip:   desktop.NumbersTooltip(view),
-			paint: func(size int) *image.NRGBA { return desktop.PaintIconNumbers(numbers, size, ink, arrowInk) },
-		}
-	}
-	return trayFace{
-		sig:   desktop.IconSignature(view),
-		tip:   desktop.Tooltip(view),
-		paint: func(size int) *image.NRGBA { return desktop.PaintIconNRGBA(view, size) },
-	}
 }
 
 // shellNotify sends one Shell_NotifyIconW message and reports whether
@@ -382,6 +352,26 @@ func (t *TrayIcon) handleTrayMsg(wParam, lParam uintptr) {
 	}
 }
 
+// ClickAt does what a click on the icon does, for the speeds on the taskbar. It
+// doesn't wait for it.
+func (t *TrayIcon) ClickAt(x, y int32) {
+	t.loop.Post(func() {
+		at := winPoint{X: x, Y: y}
+		if !t.closed && !t.recentlyDismissedAt(at) && t.cb.OnToggleFlyout != nil {
+			t.cb.OnToggleFlyout(x, y)
+		}
+	})
+}
+
+// MenuAt opens the icon's right-click menu, without waiting for it.
+func (t *TrayIcon) MenuAt(x, y int32) {
+	t.loop.Post(func() {
+		if !t.closed {
+			t.showContextMenu(winPoint{X: x, Y: y})
+		}
+	})
+}
+
 func (t *TrayIcon) recentlyDismissedAt(pt winPoint) bool {
 	if t.cb.FlyoutDismissInfo == nil {
 		return false
@@ -428,17 +418,7 @@ func (t *TrayIcon) showContextMenu(anchor winPoint) {
 			appendMenu(mfString, cmdTrayUpdate, "Update to Net Switch "+offer[0])
 		}
 	}
-	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
-
-	appendChoice := func(on bool, id uintptr, label string) {
-		check := uintptr(mfUnchecked)
-		if on {
-			check = mfChecked
-		}
-		appendMenu(mfString|check, id, label)
-	}
-	appendChoice(t.cb.NotificationsEnabled == nil || t.cb.NotificationsEnabled(), cmdTrayLineNotices, "Show line notifications")
-	appendChoice(t.cb.SpeedNumbers != nil && t.cb.SpeedNumbers(), cmdTrayNumbers, "Show speed as numbers")
+	appendMenu(mfString, cmdTraySettings, "Settings")
 	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 
 	quitting := t.cb.Quitting != nil && t.cb.Quitting()
@@ -476,14 +456,9 @@ func (t *TrayIcon) handleCommand(id uint16) {
 		if t.lastOffer != nil && t.cb.OnApplyUpdate != nil {
 			t.cb.OnApplyUpdate(t.lastOffer[0])
 		}
-	case cmdTrayLineNotices:
-		if t.cb.OnToggleNotices != nil {
-			t.cb.OnToggleNotices()
-		}
-	case cmdTrayNumbers:
-		if t.cb.OnToggleNumbers != nil {
-			t.cb.OnToggleNumbers()
-			_ = t.installOrRefresh(false)
+	case cmdTraySettings:
+		if t.cb.OnOpenSettings != nil {
+			t.cb.OnOpenSettings()
 		}
 	case cmdTrayRemove:
 		if t.cb.OnRemoveIcon != nil {

@@ -42,6 +42,7 @@ type windowsDesktopUI struct {
 
 	loop   *winui.Loop
 	tray   *winui.TrayIcon
+	speed  *winui.TaskbarSpeed
 	flyout *winui.FlyoutWindow
 	wv     *winui.WebView2Window
 }
@@ -72,16 +73,6 @@ func New(cb desktop.UICallbacks) desktop.UI {
 		u.flyout = flyout
 	}
 	tray, err := winui.NewTrayIcon(loop, winui.TrayCallbacks{
-		NotificationsEnabled: func() bool {
-			u.mu.Lock()
-			defer u.mu.Unlock()
-			return u.settings.LineNotifications
-		},
-		SpeedNumbers: func() bool {
-			u.mu.Lock()
-			defer u.mu.Unlock()
-			return u.settings.SpeedNumbers
-		},
 		Theme: u.chosenTheme,
 		UpdateOffer: func() *[2]string {
 			u.mu.Lock()
@@ -114,12 +105,7 @@ func New(cb desktop.UICallbacks) desktop.UI {
 		OnOpenWindow: func(appKey string) {
 			u.ShowWindow(appKey)
 		},
-		OnToggleNotices: func() {
-			u.changeSettings(func(s *desktop.TraySettings) { s.LineNotifications = !s.LineNotifications })
-		},
-		OnToggleNumbers: func() {
-			u.changeSettings(func(s *desktop.TraySettings) { s.SpeedNumbers = !s.SpeedNumbers })
-		},
+		OnOpenSettings: func() { u.showWindow("", true) },
 		OnApplyUpdate: func(version string) {
 			u.ShowWindow("")
 			if u.cb.ApplyUpdate != nil {
@@ -143,6 +129,10 @@ func New(cb desktop.UICallbacks) desktop.UI {
 	})
 	if err == nil {
 		u.tray = tray
+		if speed, err := winui.NewTaskbarSpeed(tray.ClickAt, tray.MenuAt); err == nil {
+			u.speed = speed
+			speed.Show(cfg.SpeedBar)
+		}
 	}
 
 	userDataDir := ""
@@ -163,6 +153,8 @@ func New(cb desktop.UICallbacks) desktop.UI {
 		Theme:          u.chosenTheme,
 		OnRefreshToken: cb.RefreshToken,
 		OnQuit:         cb.Quit,
+		Choices:        u.choices,
+		OnChoice:       u.choose,
 		OnFallback: func(string) {
 			go u.openPairFallback()
 		},
@@ -178,15 +170,34 @@ func (u *windowsDesktopUI) chosenTheme() string {
 	return u.theme
 }
 
-// changeSettings changes a choice of the icon's right-click menu and saves it.
+// choices are the switches that the window's Settings have for this program.
+func (u *windowsDesktopUI) choices() map[string]bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return map[string]bool{"speedBar": u.settings.SpeedBar, "lineNotifications": u.settings.LineNotifications}
+}
+
+func (u *windowsDesktopUI) choose(name string, on bool) {
+	u.changeSettings(func(s *desktop.TraySettings) {
+		switch name {
+		case "speedBar":
+			s.SpeedBar = on
+		case "lineNotifications":
+			s.LineNotifications = on
+		}
+	})
+}
+
+// changeSettings changes a choice, saves it and follows it on the taskbar.
 func (u *windowsDesktopUI) changeSettings(change func(*desktop.TraySettings)) {
 	u.mu.Lock()
 	change(&u.settings)
-	s, path := u.settings, u.settingsPath
+	s, path, speed := u.settings, u.settingsPath, u.speed
 	u.mu.Unlock()
 	if path != "" {
 		_ = s.Save(path)
 	}
+	speed.Show(s.SpeedBar)
 }
 
 func (u *windowsDesktopUI) handleFlyoutAction(act winui.FlyoutAction) {
@@ -229,7 +240,9 @@ func (u *windowsDesktopUI) SetSession(baseURL, token, owner string) {
 	}
 }
 
-func (u *windowsDesktopUI) ShowWindow(appKey string) {
+func (u *windowsDesktopUI) ShowWindow(appKey string) { u.showWindow(appKey, false) }
+
+func (u *windowsDesktopUI) showWindow(appKey string, settings bool) {
 	u.mu.Lock()
 	wv := u.wv
 	closed := u.closed
@@ -241,7 +254,11 @@ func (u *windowsDesktopUI) ShowWindow(appKey string) {
 		go u.openPairFallback()
 		return
 	}
-	if err := wv.Open(appKey); err != nil {
+	open := func() error { return wv.Open(appKey) }
+	if settings {
+		open = wv.OpenSettings
+	}
+	if err := open(); err != nil {
 		go u.openPairFallback()
 	}
 }
@@ -293,6 +310,7 @@ func (u *windowsDesktopUI) UpdateState(raw map[string]any, reachable bool) {
 	u.reachable = reachable
 	quitting := u.quitting
 	tray := u.tray
+	speed := u.speed
 	flyout := u.flyout
 	var trayView desktop.TrayView
 	var flyoutView desktop.FlyoutView
@@ -331,6 +349,7 @@ func (u *windowsDesktopUI) UpdateState(raw map[string]any, reachable bool) {
 	if tray != nil {
 		_ = tray.Update(trayView)
 	}
+	speed.Update(trayView)
 }
 
 // showIcons puts the app icons that just arrived in the panel.
@@ -361,11 +380,13 @@ func (u *windowsDesktopUI) SetQuitting() {
 	u.mu.Lock()
 	u.quitting = true
 	tray := u.tray
+	speed := u.speed
 	flyout := u.flyout
 	u.mu.Unlock()
 	if tray != nil {
 		_ = tray.Update(desktop.QuittingTray())
 	}
+	speed.Update(desktop.QuittingTray())
 	if flyout != nil {
 		flyout.SetFeedback("", "", true)
 	}
@@ -398,13 +419,16 @@ func (u *windowsDesktopUI) Close() {
 	wv := u.wv
 	flyout := u.flyout
 	tray := u.tray
+	speed := u.speed
 	loop := u.loop
 	u.wv = nil
 	u.flyout = nil
 	u.tray = nil
+	u.speed = nil
 	u.loop = nil
 	u.mu.Unlock()
 
+	speed.Close()
 	if wv != nil {
 		wv.Close()
 	}

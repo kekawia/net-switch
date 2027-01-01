@@ -12,8 +12,8 @@ import (
 // TraySettings stores per-user desktop tray preferences.
 type TraySettings struct {
 	LineNotifications bool `json:"lineNotifications"`
-	// SpeedNumbers shows speeds in the tray icon as numbers instead of cells.
-	SpeedNumbers bool `json:"speedNumbers,omitempty"`
+	// SpeedBar shows the speeds on the Windows taskbar, beside the tray.
+	SpeedBar bool `json:"speedBar,omitempty"`
 }
 
 // DefaultTraySettingsPath returns the per-user path to tray-settings.json.
@@ -33,7 +33,7 @@ func DefaultTraySettingsPath() (string, error) {
 }
 
 // LoadTraySettings reads file and returns defaults (LineNotifications: true,
-// SpeedNumbers: false) if the file is missing or malformed.
+// SpeedBar: false) if the file is missing or malformed.
 func LoadTraySettings(file string) TraySettings {
 	cfg := TraySettings{LineNotifications: true}
 	b, err := os.ReadFile(file)
@@ -47,7 +47,7 @@ func LoadTraySettings(file string) TraySettings {
 	if v, ok := saved["lineNotifications"].(bool); ok {
 		cfg.LineNotifications = v
 	}
-	cfg.SpeedNumbers, _ = saved["speedNumbers"].(bool)
+	cfg.SpeedBar, _ = saved["speedBar"].(bool)
 	return cfg
 }
 
