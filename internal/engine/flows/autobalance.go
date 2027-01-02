@@ -26,11 +26,19 @@ const (
 
 	// A dial nobody answered says little about the line: the server may be gone.
 	// It doesn't count when the line set up another connection while the dial
-	// waited (tcp.DialTimeout), and a later setup clears those that did count.
-	// Until then they count up to a limit, so a fast line whose only traffic is
-	// a torrent app's dead peers still gets a new connection to prove itself on.
+	// waited (tcp.DialTimeout), and a later setup, or a check of the line that
+	// passes, clears those that did count. Until then they count up to a limit,
+	// so a fast line whose only traffic is a torrent app's dead peers still gets
+	// a new connection to prove itself on.
+	//
+	// While data still arrives, the line works, and one app's failures are those
+	// of its servers. Two apps' are not: a router that has run out of room for
+	// connections keeps the old ones going and opens no new one.
 	balanceUnansweredWindow = 10 * time.Second
 	balanceUnansweredLimit  = 5.0
+	// "Unreachable" comes at once, so the data must be as fresh. Sampling can be
+	// a second behind.
+	balanceUnreachableWindow = 2 * time.Second
 
 	// While a line is congested its estimate follows what it delivers, but never
 	// below this fraction of what Control's history says it can do. Once the
@@ -55,12 +63,14 @@ const (
 )
 
 // lineLoad tracks live traffic, admissions and setup delay for one line.
-// totalBytes is updated lock-free from ticket.Add; everything else is owned by
-// Table.mu.
+// totalBytes and downBytes are updated lock-free from ticket.Add; everything
+// else is owned by Table.mu.
 type lineLoad struct {
 	totalBytes atomic.Uint64
+	downBytes  atomic.Uint64 // of it, what came from the internet
 
 	lastTotal  uint64
+	lastDown   uint64
 	rate       float64 // bytes per second, up plus down, every flow on the line
 	cap        float64 // estimated capacity in the same unit
 	prior      float64 // capacity Control's history implies, scaled to live estimates
@@ -68,8 +78,11 @@ type lineLoad struct {
 	recent     float64
 	handshakes int
 	faults     float64
-	unanswered float64   // dials nobody answered since the line's last setup
-	lastSetup  time.Time // its last successful dial
+	unanswered float64   // dials nobody answered since lastProof
+	lastProof  time.Time // the last time a new connection was set up on it
+	lastData   time.Time // the last time it brought data from the internet
+	failingApp string    // whose dials went unanswered since lastProof
+	failing    int       // how many apps those are; 2 stands for more
 	picks      uint64
 	seeded     bool
 	setup      setupDelay
@@ -221,6 +234,7 @@ func (b *autoBalancer) sampleLocked(now time.Time) {
 	if elapsed < balanceSampleInterval {
 		return
 	}
+	since := b.lastSample
 	b.lastSample = now
 	dt := elapsed.Seconds()
 	rateAlpha := 1 - math.Exp(-dt/balanceRateTauSec)
@@ -241,6 +255,12 @@ func (b *autoBalancer) sampleLocked(now time.Time) {
 		l.faults *= faultDecay
 		if l.faults < 1e-4 {
 			l.faults = 0
+		}
+		if down := l.downBytes.Load(); down != l.lastDown {
+			l.lastDown, l.lastData = down, since
+			if l.failing < 2 {
+				l.unanswered = 0
+			}
 		}
 		l.unanswered *= faultDecay
 		if l.unanswered < 1e-4 {
@@ -272,6 +292,19 @@ func (b *autoBalancer) sampleLocked(now time.Time) {
 		}
 		l.cap = max(l.cap, floor)
 	}
+}
+
+// fromInternet reports whether data from there came from beyond the line's own
+// network. A provider's DNS server and a modem's own page can answer while the
+// internet behind them is gone. Control has the same rule for a line's health.
+func fromInternet(from netip.AddrPort) bool {
+	ip := from.Addr().Unmap()
+	return ip.IsGlobalUnicast() && !ip.IsPrivate() && from.Port() != 53
+}
+
+// proved records that new connections work on the line.
+func (l *lineLoad) proved(now time.Time) {
+	l.lastProof, l.unanswered, l.failingApp, l.failing = now, 0, "", 0
 }
 
 // faultLevel is how much recent failures count against the line.
@@ -364,7 +397,7 @@ func (b *autoBalancer) noteAdmitLocked(line string, handshake bool) {
 	}
 }
 
-func (b *autoBalancer) noteFaultLocked(line string, fault dialFault, now time.Time) {
+func (b *autoBalancer) noteFaultLocked(line, app string, fault dialFault, now time.Time) {
 	if line == "" || fault == faultNone {
 		return
 	}
@@ -376,7 +409,19 @@ func (b *autoBalancer) noteFaultLocked(line string, fault dialFault, now time.Ti
 	}
 	// Only a timeout waited long enough for a setup before it to vouch for the
 	// line. An unreachable answer comes at once, also right after a line is lost.
-	if fault == faultTimeout && !l.lastSetup.IsZero() && now.Sub(l.lastSetup) <= balanceUnansweredWindow {
+	fresh := balanceUnreachableWindow
+	if fault == faultTimeout {
+		fresh = balanceUnansweredWindow
+		if !l.lastProof.IsZero() && now.Sub(l.lastProof) <= fresh {
+			return
+		}
+	}
+	if l.failing == 0 {
+		l.failingApp, l.failing = app, 1
+	} else if l.failingApp != app {
+		l.failing = 2
+	}
+	if l.failing < 2 && !l.lastData.IsZero() && now.Sub(l.lastData) <= fresh {
 		return
 	}
 	l.unanswered = min(balanceUnansweredLimit, l.unanswered+1.0)
@@ -388,7 +433,9 @@ func (b *autoBalancer) noteSetupLocked(line string, dst netip.Addr, took time.Du
 		return
 	}
 	l := b.lineLocked(line)
-	l.lastSetup, l.unanswered = now, 0
+	if fromInternet(netip.AddrPortFrom(dst, 0)) {
+		l.proved(now)
+	}
 	l.setup.note(dst.Unmap(), took, now)
 }
 

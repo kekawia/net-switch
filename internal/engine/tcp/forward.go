@@ -370,8 +370,8 @@ func (f *Forwarder) open(r *gtcp.ForwarderRequest) {
 	cancelDial()
 	if err != nil {
 		f.DialFailed.Add(1)
-		if observer, ok := f.control.(interface{ LineError(string, error) }); ok && ctx.Err() == nil && proxy.IsLineFault(err) {
-			observer.LineError(decision.Line, err)
+		if observer, ok := f.control.(flowapi.LineErrorObserver); ok && ctx.Err() == nil && proxy.IsLineFault(err) {
+			observer.LineError(decision.Line, owner.AppID, err)
 		}
 		return
 	}

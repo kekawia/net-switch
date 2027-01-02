@@ -12,9 +12,9 @@ func TestLineErrorSkipsNonFaultProxyErrorsAndUnsupportedUDP(t *testing.T) {
 	tbl := New(Defaults(), nil)
 
 	// Destination and cap errors + ErrUnsupportedUDP must NOT emit lineError events.
-	tbl.LineError("px1", &proxy.Error{Kind: proxy.KindDestination, Protocol: "socks5", Code: 0x05})
-	tbl.LineError("px1", &proxy.Error{Kind: proxy.KindCapExceeded, Protocol: "http"})
-	tbl.LineError("px1", platform.ErrUnsupportedUDP)
+	tbl.LineError("px1", "app", &proxy.Error{Kind: proxy.KindDestination, Protocol: "socks5", Code: 0x05})
+	tbl.LineError("px1", "app", &proxy.Error{Kind: proxy.KindCapExceeded, Protocol: "http"})
+	tbl.LineError("px1", "app", platform.ErrUnsupportedUDP)
 	select {
 	case ev := <-tbl.Events():
 		t.Fatalf("unexpected event for non-line-fault error: %+v", ev)
@@ -22,7 +22,7 @@ func TestLineErrorSkipsNonFaultProxyErrorsAndUnsupportedUDP(t *testing.T) {
 	}
 
 	// Real proxy/carrier faults MUST emit lineError events.
-	tbl.LineError("px1", &proxy.Error{Kind: proxy.KindAuth, Protocol: "socks5", Code: 0x01})
+	tbl.LineError("px1", "app", &proxy.Error{Kind: proxy.KindAuth, Protocol: "socks5", Code: 0x01})
 	select {
 	case ev := <-tbl.Events():
 		if ev.Type != "lineError" || ev.Line != "px1" {
@@ -32,7 +32,7 @@ func TestLineErrorSkipsNonFaultProxyErrorsAndUnsupportedUDP(t *testing.T) {
 		t.Fatal("expected lineError event for proxy auth failure")
 	}
 
-	tbl.LineError("cable", errors.New("network unreachable"))
+	tbl.LineError("cable", "app", errors.New("network unreachable"))
 	select {
 	case ev := <-tbl.Events():
 		if ev.Type != "lineError" || ev.Line != "cable" {
