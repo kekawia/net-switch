@@ -540,6 +540,16 @@ vm.runInNewContext(appCode, sandbox);
   assert.equal(filter.value, '');
   assert.equal(list.querySelector('.hidden-title').textContent, '1 hidden app');
 
+  // The switches for the Windows program show what it says, and ask it.
+  for (const fn of wvListeners) fn({ data: { type: 'netswitch-choices', choices: { speedBar: false, lineNotifications: true } } });
+  for (const fn of wvListeners) fn({ data: { type: 'netswitch-open-settings' } });
+  const choice = (name) => byId.get('panel').querySelector('[data-focus=setting-' + name + ']');
+  assert.equal(choice('lineNotifications').getAttribute('aria-checked'), 'true');
+  choice('speedBar').dispatchEvent('click');
+  assert.deepEqual(posted.slice(-1)[0], { type: 'netswitch-choice', name: 'speedBar', on: true });
+  for (const fn of wvListeners) fn({ data: { type: 'netswitch-choices', choices: { speedBar: true, lineNotifications: true } } });
+  assert.equal(choice('speedBar').getAttribute('aria-checked'), 'true');
+
   // Quit lives in Settings.
   byId.get('open-settings').dispatchEvent('click');
   const quitButton = byId.get('panel').querySelector('[data-focus=quit]');

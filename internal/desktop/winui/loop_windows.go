@@ -322,6 +322,8 @@ func registerWindowClasses(hInstance uintptr) error {
 			{"NetSwitchTrayWindow", 0, 0},
 			{"NetSwitchFlyoutWindow", csRedrawHV, 0},
 			{"NetSwitchCardWindow", csRedrawHV, 0},
+			{"NetSwitchTaskbarSpeed", 0, 0},
+			{speedLoopClass, 0, 0},
 			{"NetSwitchWebViewWindow", csRedrawHV, bg},
 			{frameSinkClass, 0, nothing},
 		} {
@@ -353,19 +355,25 @@ func registerWindowClasses(hInstance uintptr) error {
 // StartLoop spawns the UI thread, initializes DPI awareness, COM STA, GDI+,
 // and creates the hidden top-level tray owner window.
 func StartLoop(windowTitle string) (*Loop, error) {
+	return startLoop("NetSwitchTrayWindow", windowTitle)
+}
+
+// startLoop is StartLoop with a class of its own for the hidden window. Whoever
+// looks for the tray's window by its class must not find another loop's.
+func startLoop(class, windowTitle string) (*Loop, error) {
 	if windowTitle == "" {
 		windowTitle = "Net Switch tray"
 	}
 	l := &Loop{done: make(chan struct{})}
 	ready := make(chan error, 1)
-	go l.runThread(windowTitle, ready)
+	go l.runThread(class, windowTitle, ready)
 	if err := <-ready; err != nil {
 		return nil, err
 	}
 	return l, nil
 }
 
-func (l *Loop) runThread(windowTitle string, ready chan<- error) {
+func (l *Loop) runThread(class, windowTitle string, ready chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(l.done)
@@ -402,7 +410,7 @@ func (l *Loop) runThread(windowTitle string, ready chan<- error) {
 		return
 	}
 
-	classPtr, _ := windows.UTF16PtrFromString("NetSwitchTrayWindow")
+	classPtr, _ := windows.UTF16PtrFromString(class)
 	titlePtr, _ := windows.UTF16PtrFromString(windowTitle)
 	hwnd, _, callErr := procCreateWindowExW.Call(
 		0,

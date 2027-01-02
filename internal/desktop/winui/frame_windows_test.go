@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -261,5 +262,69 @@ wv.postMessage(JSON.stringify({ type: 'netswitch-ready' }));
 		if time.Now().After(deadline) {
 			t.Fatalf("the keyboard stayed with %#x, want WebView2 inside the window %#x", hwnd, win.hwnd)
 		}
+	}
+}
+
+// Someone who picks Settings again while the window is still empty gets them, too:
+// what is posted before the page listens is lost.
+func TestSettingsPickedTwiceWhileThePageLoads(t *testing.T) {
+	if os.Getenv("NETSWITCH_WEBVIEW2_LOADER_DIR") == "" {
+		t.Skip("NETSWITCH_WEBVIEW2_LOADER_DIR is not set")
+	}
+	loading, picked, settings := make(chan struct{}, 4), make(chan struct{}), make(chan struct{}, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<!doctype html><script src="/late.js"></script>`))
+		case "/late.js":
+			loading <- struct{}{}
+			<-picked
+			w.Header().Set("Content-Type", "text/javascript")
+			_, _ = w.Write([]byte(`const wv = window.chrome.webview;
+wv.addEventListener('message', (ev) => {
+  let m = ev.data; if (typeof m === 'string') m = JSON.parse(m);
+  if (m && m.type === 'netswitch-open-settings') fetch('/settings');
+});
+wv.postMessage(JSON.stringify({ type: 'netswitch-ready' }));`))
+		case "/settings":
+			settings <- struct{}{}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	loop, err := StartLoop("Net Switch settings test")
+	if err != nil {
+		t.Fatalf("StartLoop: %v", err)
+	}
+	defer loop.Close()
+	win := NewWebView2Window(loop, WebView2Callbacks{
+		URL:           func() string { return srv.URL + "/" },
+		UserDataDir:   t.TempDir(),
+		OffscreenTest: true,
+		OnFallback:    func(reason string) { t.Logf("fallback: %s", reason) },
+	})
+	release := sync.OnceFunc(func() { close(picked) })
+	defer release()
+	if err := win.OpenSettings(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-loading:
+	case <-time.After(browserStart):
+		t.Fatal("the page was never asked for")
+	}
+	exitWatch := watchWebViewBrowserExit(t, win)
+	defer exitWatch.close(t)
+	exitWatch.waitForController(t)
+	if err := win.OpenSettings(); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	select {
+	case <-settings:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the page was never told to open its settings")
 	}
 }

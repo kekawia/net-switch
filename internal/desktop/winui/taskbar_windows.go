@@ -66,30 +66,31 @@ func systemUsesLightTaskbar() bool {
 	return err == nil && v != 0
 }
 
-// ink is the color of numbers on this taskbar, and of the arrows beside them.
-// Gray means routing is off, as it does for the cells. It lets some of the
-// taskbar through, so it also fits one that has an accent color. The arrows are
-// fainter than the numbers, which are what people read, but not where that
-// would hide them: in gray, or in a contrast theme.
-func (l taskbarLook) ink(routing bool) (numbers, arrows color.NRGBA) {
+// speedInk is the colors of the speeds on the taskbar.
+type speedInk struct {
+	numbers, up, down color.NRGBA
+}
+
+// ink is the colors that can be read on this taskbar. The arrows have the blue
+// and the amber of Net Switch's icon, darker on a light taskbar. All gray means
+// routing is off, as it does for the icon's cells; the gray lets some of the
+// taskbar through, so it also fits one that has an accent color. A contrast
+// theme has only its own colors.
+func (l taskbarLook) ink(routing bool) speedInk {
+	plain := func(c color.NRGBA) speedInk { return speedInk{c, c, c} }
 	switch {
 	case l.contrast && routing:
-		numbers = l.text
+		return plain(l.text)
 	case l.contrast:
-		numbers = l.gray
-	case l.light && routing:
-		numbers = color.NRGBA{R: 0x1a, G: 0x1a, B: 0x1a, A: 0xff}
+		return plain(l.gray)
+	case l.light && !routing:
+		return plain(color.NRGBA{A: 0x7a})
+	case !routing:
+		return plain(color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x80})
 	case l.light:
-		numbers = color.NRGBA{A: 0x7a}
-	case routing:
-		numbers = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
-	default:
-		numbers = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x80}
+		return speedInk{rgb(0x1a1a1a), rgb(0x087f9f), rgb(0xa86400)}
 	}
-	if l.contrast || !routing {
-		return numbers, numbers
-	}
-	return numbers, fade(numbers, 0.75)
+	return speedInk{rgb(0xffffff), rgb(0x3cc8ea), rgb(0xf5b13d)}
 }
 
 // taskbarDPI is the scaling of the screen the tray is on. GetSystemMetrics

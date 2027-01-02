@@ -665,23 +665,37 @@ func TestUpdateOfferAndSettingsAndNotifier(t *testing.T) {
 	if LoadTraySettings(savedFile).LineNotifications {
 		t.Fatal("saved false did not reload as false")
 	}
-	// Numbers in the tray icon stay off until someone turns them on, also with
+	// The speeds on the taskbar stay off until someone turns them on, also with
 	// a file an older version saved, and turning them off again leaves that
 	// file as it was.
 	for _, file := range []string{filepath.Join(dir, "missing.json"), damaged, savedFile} {
-		if LoadTraySettings(file).SpeedNumbers {
-			t.Fatalf("%s turned the numbers on", filepath.Base(file))
+		if LoadTraySettings(file).SpeedBar {
+			t.Fatalf("%s turned the speeds on", filepath.Base(file))
 		}
+	}
+	// Whoever had 1.5.0's numbers in the icon gets them, and can turn them off.
+	numbers := filepath.Join(dir, "numbers.json")
+	if err := os.WriteFile(numbers, []byte(`{"lineNotifications":false,"speedNumbers":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadTraySettings(numbers); got != (TraySettings{SpeedBar: true}) {
+		t.Fatalf("the numbers of 1.5.0 became %+v", got)
+	}
+	if err := (TraySettings{}).Save(numbers); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadTraySettings(numbers); got != (TraySettings{}) {
+		t.Fatalf("turned off, they reloaded as %+v", got)
 	}
 	before, err := os.ReadFile(savedFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (TraySettings{SpeedNumbers: true}).Save(savedFile); err != nil {
+	if err := (TraySettings{SpeedBar: true}).Save(savedFile); err != nil {
 		t.Fatal(err)
 	}
-	if got := LoadTraySettings(savedFile); got != (TraySettings{SpeedNumbers: true}) {
-		t.Fatalf("saved numbers reloaded as %+v", got)
+	if got := LoadTraySettings(savedFile); got != (TraySettings{SpeedBar: true}) {
+		t.Fatalf("saved speeds reloaded as %+v", got)
 	}
 	if err := (TraySettings{}).Save(savedFile); err != nil {
 		t.Fatal(err)

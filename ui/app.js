@@ -91,6 +91,11 @@ let ready = false;
 let panel = null;
 // The app whose panel the tray asked for, until it is open.
 let wantedApp = null;
+// The tray asked for the settings, maybe before the first reading.
+let wantSettings = false;
+// The switches for the Windows program itself, which it keeps and sends; null in
+// a browser and on Linux.
+let desktopChoices = null;
 // The place being typed in an app's panel: { site, port, line }.
 let placeDraft = null;
 // The apps in the Start menu, for choosing a line before an app has run:
@@ -169,6 +174,16 @@ function initWebViewSession() {
         els.filter.value = '';
         filterApps();
       }
+      return;
+    }
+    if (msg?.type === 'netswitch-choices' && msg.choices) {
+      desktopChoices = msg.choices;
+      if (state) render();
+      return;
+    }
+    if (msg?.type === 'netswitch-open-settings') {
+      wantSettings = true;
+      openWantedSettings();
       return;
     }
     if (msg?.type === 'netswitch-focus-app') {
@@ -2763,6 +2778,12 @@ function openAppPanel(key) {
   render();
 }
 
+function openWantedSettings() {
+  if (!wantSettings || !state) return;
+  wantSettings = false;
+  if (panel?.kind !== 'settings') openSettingsPanel();
+}
+
 // The tray's Change button asks for an app's panel, sometimes before the
 // window has its first reading.
 function openWantedApp() {
@@ -4639,6 +4660,26 @@ function buildSettingsPanel() {
     );
   }
   sections.push(h('section', { class: 'panel-section' }, themeRow(settings)));
+  if (desktopChoices) {
+    const choice = (name, label) =>
+      switchRow({
+        id: `setting-${name}`,
+        name: label,
+        checked: desktopChoices[name] === true,
+        onToggle: () =>
+          window.chrome.webview.postMessage(
+            JSON.stringify({ type: 'netswitch-choice', name, on: desktopChoices[name] !== true }),
+          ),
+      });
+    sections.push(
+      h(
+        'section',
+        { class: 'panel-section' },
+        choice('speedBar', 'Show speed on the taskbar'),
+        choice('lineNotifications', 'Show line notifications'),
+      ),
+    );
+  }
   // Test mode never checks for updates, so it offers no switch for it.
   const checks = updateChecksValue();
   if (checks !== null && state.mode !== 'proxy') {
@@ -4927,6 +4968,7 @@ function panelView(line, app) {
         signature: JSON.stringify([
           'settings',
           state.settings,
+          desktopChoices,
           state.updateChecks,
           state.mode,
           state.version,
@@ -5103,6 +5145,7 @@ async function poll() {
   if (closed) return;
   render();
   openWantedApp();
+  openWantedSettings();
   if (!outdated) {
     pollTimer = setTimeout(poll, 1000);
     return;

@@ -420,23 +420,30 @@ down stays faint, and all the cells turn gray while routing is off.
 
   Click the icon again, press Esc or click elsewhere to close it. The window
   button at the top opens the full window.
-- **Right-click it** for **Open Net Switch**, **Show line notifications**,
-  **Show speed as numbers** and **Quit Net Switch**.
+- **Right-click it** for **Open Net Switch**, **Settings** and **Quit Net
+  Switch**. On Linux the menu has **Notifications** instead of **Settings**.
 
-**Show speed as numbers** puts two numbers in the icon in place of the cells, for
-all your lines together: ▲ the upload on top, ▼ the download below. A number with
-a dot is in MB/s, like 3.3 or 52. (even with nothing after the dot), and one
-without a dot is in KB/s, like 247. A VPN or proxy line isn't added, because its
-traffic already counts on the line it goes over. The numbers are gray while
-routing is off, and dashes while there is no speed to show. The icon then no
-longer shows which line is busy or down, but pointing at it still does. This
-choice is only on Windows.
+On Windows, **Show speed on the taskbar**, in the window's **Settings**, puts two
+speeds on the taskbar, for all your lines together: ↑ is the upload, ↓ the
+download, in KB/s and from about 1 MB/s in MB/s. A VPN or proxy line isn't added,
+because its traffic already counts on the line it goes over. The speeds are gray
+while routing is off, and dashes while there is nothing to show. Click them for
+the panel, or right-click them for the icon's menu.
+
+They are beside the icons next to the clock. When your apps need that space, they
+move to the other end of the taskbar, and if that is full too, they come back once
+there is room. They are only on the main screen's taskbar, and a narrow taskbar at
+the left or right edge has no room for them.
 
 When a line goes down, comes back, uses up its data cap or can be used again,
 when a VPN or proxy that is off blocks your apps, or when Net Switch gives up on
 routing after five failures, Windows shows a notification. Clicking it opens Net
 Switch. A line that keeps dropping and coming back notifies at most every 30
-seconds, with its latest news. To stop them, untick **Show line notifications**.
+seconds, with its latest news. To stop them, turn off **Show line notifications**
+in the window's **Settings**, or **Notifications** in the icon's menu on Linux.
+
+Both switches are only in Net Switch's own window. Where it opens in your browser
+instead, Windows' own settings can turn its notifications off.
 
 If the icon first appears under the ^ arrow, drag it onto the taskbar once.
 

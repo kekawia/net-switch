@@ -559,3 +559,22 @@ func TestFlyoutPicture(t *testing.T) {
 		t.Errorf("an empty picture averages to %v", got)
 	}
 }
+
+// The panel opens on the side of the screen that was clicked.
+func TestFlyoutPosition(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		work    winRect
+		anchorX int32
+		x, y    int32
+	}{
+		{"the icon", winRect{0, 0, 1920, 1032}, 1224, 1536, 490},
+		{"the speeds at the other end", winRect{0, 0, 1920, 1032}, 47, 12, 490},
+		{"on a screen to the left", winRect{-1920, 0, 0, 1032}, -1873, -1908, 490},
+		{"a small screen", winRect{0, 0, 380, 500}, 300, 12, 12},
+	} {
+		if x, y := flyoutPosition(c.work, c.anchorX, 372, 530, 12); x != c.x || y != c.y {
+			t.Errorf("%s: %d, %d, want %d, %d", c.name, x, y, c.x, c.y)
+		}
+	}
+}
