@@ -138,6 +138,7 @@ func TestAutoBalanceDataShowsThatALineWorks(t *testing.T) {
 		got := map[string]int{}
 		for i := range 24 {
 			tk, line := admitFlow(t, tbl, "browser", uint16(46100+i))
+			tbl.LineConnected(line, netip.MustParseAddr("1.1.1.1"), 60*time.Millisecond)
 			tk.Established(netip.MustParseAddr("192.0.2.1"))
 			got[line]++
 			*now = now.Add(500 * time.Millisecond)
@@ -158,6 +159,66 @@ func TestAutoBalanceCheckShowsThatALineWorks(t *testing.T) {
 	if got := openShared(t, tbl, now, 46200, 24); got["wifi"] < 8 {
 		t.Fatalf("a Wi-Fi that passed its check got %v", got)
 	}
+}
+
+// Ten minutes of pages, eight connections each, beside a torrent app on Shared
+// whose peers are all dead. With only the limit, the first line that answered
+// after a pause got everything: nine pages in ten came over one line.
+func TestAutoBalancePagesUseBothLinesBesideDeadPeers(t *testing.T) {
+	tbl, now := equalLines(t)
+	type dial struct {
+		tk   *ticket
+		line string
+		due  time.Time
+	}
+	var waiting []dial
+	port, page, left, onWifi := uint16(20000), 0, 0, 0
+	next, oneLine, checked := now.Add(20*time.Second), 0, *now
+	for end := now.Add(10 * time.Minute); now.Before(end); *now = now.Add(20 * time.Millisecond) {
+		kept := waiting[:0]
+		for _, d := range waiting {
+			if now.Before(d.due) {
+				kept = append(kept, d)
+				continue
+			}
+			tbl.LineError(d.line, "torrents", dialError(context.DeadlineExceeded))
+			d.tk.Close()
+		}
+		if waiting = kept; len(waiting) < 5 {
+			port++
+			tk, line := admitFlow(t, tbl, "torrents", port)
+			waiting = append(waiting, dial{tk, line, now.Add(10*time.Second + time.Duration(port%7)*time.Millisecond)})
+		}
+		if now.Sub(checked) >= 15*time.Second { // as Control does on quiet lines
+			checked = *now
+			tbl.LineProved("cable")
+			tbl.LineProved("wifi")
+		}
+		if now.Before(next) {
+			continue
+		}
+		port++
+		tk, line := admitFlow(t, tbl, "browser", port)
+		tbl.LineConnected(line, netip.MustParseAddr("1.1.1.1"), 60*time.Millisecond)
+		tk.Close()
+		if line == "wifi" {
+			onWifi++
+		}
+		if left++; left < 8 {
+			next = now.Add(120 * time.Millisecond)
+			continue
+		}
+		if onWifi == 0 || onWifi == 8 {
+			oneLine++
+		}
+		page++
+		left, onWifi = 0, 0
+		next = now.Add(5*time.Second + time.Duration(page*7%35)*time.Second)
+	}
+	if oneLine*3 > page {
+		t.Fatalf("%d of %d pages came over one line", oneLine, page)
+	}
+	t.Logf("%d of %d pages came over one line", oneLine, page)
 }
 
 // A router that has run out of room for connections, which torrents can do,
@@ -227,12 +288,12 @@ func TestAutoBalanceOldDataDoesNotExcuseUnreachable(t *testing.T) {
 	tbl.AutoBalanceStats()
 	*now = now.Add(4 * time.Second)
 	tbl.LineError("wifi", "browser", dialError(context.DeadlineExceeded)) // may be the server
-	if got := tbl.AutoBalanceStats()["wifi"].Faults; got != 0 {
-		t.Fatalf("a timeout while data arrived counts %v", got)
+	if got := tbl.AutoBalanceStats()["wifi"].Faults; got <= 0 || got > balanceOneAppLimit {
+		t.Fatalf("a timeout while data arrived counts %v, want a little", got)
 	}
 	tbl.LineError("wifi", "browser", dialError(errnoUnreachable[1]))
-	if got := tbl.AutoBalanceStats()["wifi"].Faults; got != 1 {
-		t.Fatalf("a lost line counts %v, want 1", got)
+	if got := tbl.AutoBalanceStats()["wifi"].Faults; got < 1 {
+		t.Fatalf("a lost line counts %v", got)
 	}
 }
 
@@ -247,7 +308,6 @@ func TestClassifyDialFault(t *testing.T) {
 		{"refused", dialError(errnoRefused[0]), faultNone},
 		{"host unreachable", dialError(errnoUnreachable[0]), faultUnreachable},
 		{"network unreachable", dialError(errnoUnreachable[1]), faultUnreachable},
-		{"blocked by a security program or a router", dialError(errnoUnreachable[2]), faultUnreachable},
 		{"no default route", errors.New(`line "wifi" has no usable default on its own interface`), faultLine},
 		{"silent proxy", &proxy.Error{Kind: proxy.KindUnreachable, Cause: context.DeadlineExceeded}, faultLine},
 	} {

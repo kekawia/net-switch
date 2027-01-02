@@ -31,11 +31,14 @@ const (
 	// so a fast line whose only traffic is a torrent app's dead peers still gets
 	// a new connection to prove itself on.
 	//
-	// While data still arrives, the line works, and one app's failures are those
-	// of its servers. Two apps' are not: a router that has run out of room for
-	// connections keeps the old ones going and opens no new one.
+	// While data still arrives, the line works, and one app's failures are most
+	// likely those of its servers, so they count little: the line keeps getting
+	// connections to prove itself on, also beside a line of the same speed. Two
+	// apps' count in full: a router that has run out of room for connections keeps
+	// the old ones going and opens no new one.
 	balanceUnansweredWindow = 10 * time.Second
 	balanceUnansweredLimit  = 5.0
+	balanceOneAppLimit      = 0.5
 	// "Unreachable" comes at once, so the data must be as fresh. Sampling can be
 	// a second behind.
 	balanceUnreachableWindow = 2 * time.Second
@@ -259,7 +262,7 @@ func (b *autoBalancer) sampleLocked(now time.Time) {
 		if down := l.downBytes.Load(); down != l.lastDown {
 			l.lastDown, l.lastData = down, since
 			if l.failing < 2 {
-				l.unanswered = 0
+				l.unanswered = min(l.unanswered, balanceOneAppLimit)
 			}
 		}
 		l.unanswered *= faultDecay
@@ -408,11 +411,13 @@ func (b *autoBalancer) noteFaultLocked(line, app string, fault dialFault, now ti
 		return
 	}
 	// Only a timeout waited long enough for a setup before it to vouch for the
-	// line. An unreachable answer comes at once, also right after a line is lost.
+	// line. An unreachable answer comes at once, also right after a line is lost,
+	// so for that the line must be bringing data as well.
+	proven := !l.lastProof.IsZero() && now.Sub(l.lastProof) <= balanceUnansweredWindow
 	fresh := balanceUnreachableWindow
 	if fault == faultTimeout {
 		fresh = balanceUnansweredWindow
-		if !l.lastProof.IsZero() && now.Sub(l.lastProof) <= fresh {
+		if proven {
 			return
 		}
 	}
@@ -421,10 +426,14 @@ func (b *autoBalancer) noteFaultLocked(line, app string, fault dialFault, now ti
 	} else if l.failingApp != app {
 		l.failing = 2
 	}
+	limit := balanceUnansweredLimit
 	if l.failing < 2 && !l.lastData.IsZero() && now.Sub(l.lastData) <= fresh {
-		return
+		if proven {
+			return
+		}
+		limit = balanceOneAppLimit
 	}
-	l.unanswered = min(balanceUnansweredLimit, l.unanswered+1.0)
+	l.unanswered = min(limit, l.unanswered+1.0)
 }
 
 // noteSetupLocked records how long a successful dial on a sharing line took.

@@ -17,9 +17,8 @@ const (
 	faultLine dialFault = iota
 	// faultTimeout: nothing answered. The line may be down, or only that server.
 	faultTimeout
-	// faultUnreachable: the destination has no route or isn't allowed, at once. A
-	// router far away or a security program says so about one server, and this PC
-	// says so about a line that was lost.
+	// faultUnreachable: the destination has no route, at once. A router far away
+	// says so about one server, and this PC says so about a line that was lost.
 	faultUnreachable
 	// faultNone: the destination answered, so the line works.
 	faultNone
