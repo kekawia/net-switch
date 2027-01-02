@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration "installers": the second of a release's two
+  signing requests (.github/workflows/windows-signed-build.yml). SignPath signs
+  with its own copy of this file, set in the net-switch project there; this is
+  the reviewed source, so change both together.
+
+  Both Inno Setup installers, built around the programs and uninstaller the
+  first request signed. Inno sets their product name from AppName and their
+  versions from AppVersion and VersionInfoVersion (packaging/NetSwitch.iss),
+  written over fixed placeholders of spaces (Projects/Res/SetupLdr.version.rc
+  in Inno's source: 60 characters for the product name, 50 for the product
+  version, 20 for the file version). SignPath compares them exactly, so the
+  product name below is "Net Switch" plus 50 spaces. The padded versions can't
+  be expressed: SignPath trims the trailing spaces of parameter values (test
+  run 46381680599). Raised with SignPath; until then the installers are held
+  to their product name and file name, which carries the version. The signing
+  check fails if an Inno upgrade changes the placeholders.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="Net Switch                                                  ">
+      <include path="NetSwitch-Setup-${version}-x64.exe" />
+      <include path="NetSwitch-Setup-${version}-arm64.exe" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

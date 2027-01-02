@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration "programs": the first of a release's two
+  signing requests (.github/workflows/windows-signed-build.yml). SignPath signs
+  with its own copy of this file, set in the net-switch project there; this is
+  the reviewed source, so change both together.
+
+  One request covers both architectures, x64/ and arm64/: the five Net Switch
+  programs, each stamped with the product name and release version
+  (internal/winres), and Inno Setup's uninstaller, which is also Setup's
+  temporary copy of itself (scripts/build-windows-installer.ps1 -ForSigning).
+  Wintun and WebView2Loader.dll are never sent: they are not ours to sign.
+
+  Inno Setup writes its version strings over fixed placeholders of spaces
+  (Projects/Res/Setup.version.rc in Inno's source: 60 characters for the
+  product name, 50 for the product version) and SignPath compares them
+  exactly, so the uninstaller's product name below is "Net Switch" plus 50
+  spaces. Its product version is the release padded to 50 characters, which
+  no restriction here can express: SignPath trims the trailing spaces of
+  parameter values (test run 46381680599). Raised with SignPath; until then
+  the uninstaller is held to its product name. The signing check fails if an
+  Inno upgrade changes the placeholders.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <directory-set>
+      <include path="x64" />
+      <include path="arm64" />
+      <for-each>
+        <pe-file-set product-name="Net Switch" product-version="${version}" file-version="${version}" original-filename="${file.name}">
+          <include path="netswitch.exe" />
+          <include path="netswitch-engine.exe" />
+          <include path="netswitch-worker.exe" />
+          <include path="netswitchctl.exe" />
+          <include path="netswitch-desktop.exe" />
+          <for-each>
+            <authenticode-sign />
+          </for-each>
+        </pe-file-set>
+        <pe-file path="uninst-*.exe" product-name="Net Switch                                                  ">
+          <authenticode-sign />
+        </pe-file>
+      </for-each>
+    </directory-set>
+  </zip-file>
+</artifact-configuration>
