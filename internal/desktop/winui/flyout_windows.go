@@ -99,6 +99,7 @@ type FlyoutWindow struct {
 	dark     bool
 	edgeDWM  bool
 	workArea winRect
+	anchorX  int32 // where the click was
 	hits     []flyoutHit
 	notes    []flyoutNote
 	look     flyoutLook
@@ -344,6 +345,7 @@ func (f *FlyoutWindow) ToggleAt(anchorX, anchorY int32) {
 			_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 		}
 		f.workArea = workAreaAtPoint(pt)
+		f.anchorX = anchorX
 		f.setScale(scaleAtPoint(pt))
 		f.look.hover, f.look.keyboard, f.look.pressed = "", "", ""
 		f.followTheme()
@@ -457,6 +459,16 @@ func withChoice(view desktop.FlyoutView, choice FlyoutAction) (desktop.FlyoutVie
 	return view, false
 }
 
+// flyoutPosition is the corner of the screen on the side that was clicked: the
+// speeds can be at the other end of the taskbar than the icon.
+func flyoutPosition(work winRect, anchorX, w, h, margin int32) (x, y int32) {
+	x = max(work.Right-w-margin, work.Left+margin)
+	if anchorX < (work.Left+work.Right)/2 {
+		x = work.Left + margin
+	}
+	return x, max(work.Bottom-h-margin, work.Top+margin)
+}
+
 func (f *FlyoutWindow) place() {
 	if f.hwnd == 0 {
 		return
@@ -467,15 +479,7 @@ func (f *FlyoutWindow) place() {
 	if err != nil {
 		return
 	}
-	margin := int32(math.Round(12 * f.scale))
-	x := f.workArea.Right - int32(w) - margin
-	y := f.workArea.Bottom - int32(h) - margin
-	if x < f.workArea.Left+margin {
-		x = f.workArea.Left + margin
-	}
-	if y < f.workArea.Top+margin {
-		y = f.workArea.Top + margin
-	}
+	x, y := flyoutPosition(f.workArea, f.anchorX, int32(w), int32(h), int32(math.Round(12*f.scale)))
 	_, _, _ = procSetWindowPos.Call(f.hwnd, hwndTopMost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate)
 }
 
