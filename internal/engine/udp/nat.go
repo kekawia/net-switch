@@ -491,8 +491,8 @@ func (s *session) run() {
 			return
 		}
 		n.OpenFailed.Add(1)
-		if observer, ok := n.control.(interface{ LineError(string, error) }); ok && ctx.Err() == nil && proxy.IsLineFault(err) {
-			observer.LineError(decision.Line, err)
+		if observer, ok := n.control.(flowapi.LineErrorObserver); ok && ctx.Err() == nil && proxy.IsLineFault(err) {
+			observer.LineError(decision.Line, owner.AppID, err)
 		}
 		reason := "socket-open"
 		if errors.Is(err, platform.ErrPortExhausted) {

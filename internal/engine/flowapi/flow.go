@@ -44,6 +44,12 @@ type SetupObserver interface {
 	LineConnected(line string, destination netip.Addr, took time.Duration)
 }
 
+// LineErrorObserver extends Controller with the failures that may be the line's:
+// which app's connection failed on it, and how.
+type LineErrorObserver interface {
+	LineError(line, app string, err error)
+}
+
 type Ticket interface {
 	Resolve(platform.Owner) (Decision, error)
 	Buffers() (receive, send int)

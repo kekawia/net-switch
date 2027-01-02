@@ -31,7 +31,7 @@ func TestRejectionsLogWithoutBlockingForAReader(t *testing.T) {
 	for len(table.events) > 0 {
 		<-table.events
 	}
-	table.LineError("B", errors.New("bound dial failed"))
+	table.LineError("B", "app", errors.New("bound dial failed"))
 	e = <-table.Events()
 	if e.Type != "lineError" || e.Line != "B" {
 		t.Fatal("missing line error")

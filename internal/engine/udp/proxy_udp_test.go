@@ -19,7 +19,7 @@ type countingController struct {
 	unsupportedApp  map[string]uint64
 }
 
-func (c *countingController) LineError(line string, _ error) {
+func (c *countingController) LineError(line, _ string, _ error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.lineErrors = append(c.lineErrors, line)

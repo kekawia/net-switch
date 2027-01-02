@@ -489,8 +489,8 @@ func TestAutoBalanceSteersAroundDialFaults(t *testing.T) {
 	now := time.Date(2026, 11, 19, 20, 0, 0, 0, time.UTC)
 	tbl := makeAutoTable(t, &now, true, map[string]uint64{"cable": 500_000, "wifi": 500_000})
 
-	tbl.LineError("wifi", errors.New("connect: network is unreachable"))
-	tbl.LineError("wifi", errors.New("connect: network is unreachable"))
+	tbl.LineError("wifi", "steam", errors.New("connect: network is unreachable"))
+	tbl.LineError("wifi", "steam", errors.New("connect: network is unreachable"))
 
 	counts := map[string]int{}
 	for i := range 6 {

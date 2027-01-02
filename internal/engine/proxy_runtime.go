@@ -121,7 +121,17 @@ func (p *engineProber) Probe(ctx context.Context, line, operator string) (platfo
 	return p.ProbeConfigured(ctx, line, platform.ProbeRequest{Operator: operator})
 }
 
+// ProbeConfigured also tells Auto balancing when a line passed: dials that nobody
+// answered were then to servers that are gone.
 func (p *engineProber) ProbeConfigured(ctx context.Context, line string, req platform.ProbeRequest) (platform.ProbeResult, error) {
+	res, err := p.probe(ctx, line, req)
+	if err == nil && res.OK && p.engine.Table != nil {
+		p.engine.Table.LineProved(line)
+	}
+	return res, err
+}
+
+func (p *engineProber) probe(ctx context.Context, line string, req platform.ProbeRequest) (platform.ProbeResult, error) {
 	if p.engine.proxy != nil {
 		if cfg, isProxy := p.engine.proxy.LineConfig(line); isProxy {
 			return p.probeProxyLine(ctx, line, cfg, req)

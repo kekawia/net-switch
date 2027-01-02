@@ -322,6 +322,7 @@ type ticket struct {
 	cancel                                             context.CancelFunc
 	accountClosed, retired, timeWait, timeWaitReserved bool
 	closingOverflow, resolved, closed, handshake       bool
+	fromInternet                                       bool // what it brings shows that its line works
 	setupRefused, countedHandshake                     bool
 }
 
@@ -451,6 +452,7 @@ func (f *ticket) ResolveNamed(owner platform.Owner, name string) (flowapi.Decisi
 	t.attachLimitLocked(f)
 	f.lineAddresses = t.policy.Addresses(d.Line)
 	f.lineLoad = t.balancer.lineLocked(d.Line)
+	f.fromInternet = fromInternet(f.record.Destination)
 	if combined {
 		t.balancer.noteAdmitLocked(d.Line, f.handshake)
 		f.countedHandshake = f.handshake
@@ -672,6 +674,9 @@ func (f *ticket) Add(up, down uint64) {
 	if f.lineLoad != nil {
 		if total := up + down; total > 0 {
 			f.lineLoad.totalBytes.Add(total)
+		}
+		if down > 0 && f.fromInternet {
+			f.lineLoad.downBytes.Add(down)
 		}
 	}
 }
@@ -964,12 +969,15 @@ func (t *Table) Emit(event flowapi.Event) {
 	}
 }
 
-func (t *Table) LineError(line string, err error) {
+var _ flowapi.LineErrorObserver = (*Table)(nil)
+
+// LineError reports that a connection app opened on line failed.
+func (t *Table) LineError(line, app string, err error) {
 	if !proxy.IsLineFault(err) {
 		return
 	}
 	t.mu.Lock()
-	t.balancer.noteFaultLocked(line, t.now())
+	t.balancer.noteFaultLocked(line, app, classifyDialFault(err), t.now())
 	t.mu.Unlock()
 	t.Emit(flowapi.Event{Type: "lineError", Line: line, Message: err.Error()})
 }
@@ -983,6 +991,15 @@ func (t *Table) LineConnected(line string, destination netip.Addr, took time.Dur
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.balancer.noteSetupLocked(line, destination, took, t.now())
+}
+
+// LineProved reports that a check of line just reached the internet.
+func (t *Table) LineProved(line string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.balancer.active && t.balancer.targets[line] {
+		t.balancer.lineLocked(line).proved(t.now())
+	}
 }
 
 func (t *Table) AutoBalanceStats() map[string]LineLoadStats {
