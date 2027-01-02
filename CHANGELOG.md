@@ -4,6 +4,20 @@ All notable changes to Net Switch are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change behavior.
 
+## [1.5.1] - 2027-01-02
+
+Your speed is now easy to read on the Windows taskbar. Upload and download have a place of their own, in the same size as the clock. Turn it on in **Settings** with **Show speed on the taskbar**.
+
+It replaces **Show speed as numbers**, so if you had that on, the new one is on already. When your apps need the space next to the clock, the speeds move to the other end of the taskbar. Click them to open the panel.
+
+**Show line notifications** is in **Settings** now, too.
+
+Torrents no longer push your other apps onto one line. With **Combine lines** on **Auto**, Net Switch took torrent users who had gone offline for a broken line. Now it can tell the difference.
+
+Thanks to nilanjanku, who made both changes.
+
+To update, choose **Update now** in Net Switch, or download the installer below: **x64** for Intel and AMD PCs, **arm64** for Windows 11 on ARM.
+
 ## [1.5.0] - 2026-12-31
 
 You can now see your internet speed right on the Windows taskbar. Right-click the Net Switch icon and choose **Show speed as numbers**: ▲ is your upload, ▼ your download, for all your lines together.
