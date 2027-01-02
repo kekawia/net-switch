@@ -673,6 +673,20 @@ func TestUpdateOfferAndSettingsAndNotifier(t *testing.T) {
 			t.Fatalf("%s turned the speeds on", filepath.Base(file))
 		}
 	}
+	// Whoever had 1.5.0's numbers in the icon gets them, and can turn them off.
+	numbers := filepath.Join(dir, "numbers.json")
+	if err := os.WriteFile(numbers, []byte(`{"lineNotifications":false,"speedNumbers":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadTraySettings(numbers); got != (TraySettings{SpeedBar: true}) {
+		t.Fatalf("the numbers of 1.5.0 became %+v", got)
+	}
+	if err := (TraySettings{}).Save(numbers); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadTraySettings(numbers); got != (TraySettings{}) {
+		t.Fatalf("turned off, they reloaded as %+v", got)
+	}
 	before, err := os.ReadFile(savedFile)
 	if err != nil {
 		t.Fatal(err)

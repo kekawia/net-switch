@@ -421,15 +421,19 @@ down stays faint, and all the cells turn gray while routing is off.
   Click the icon again, press Esc or click elsewhere to close it. The window
   button at the top opens the full window.
 - **Right-click it** for **Open Net Switch**, **Settings** and **Quit Net
-  Switch**. On Linux, **Notifications** is here, too.
+  Switch**. On Linux the menu has **Notifications** instead of **Settings**.
 
 On Windows, **Show speed on the taskbar**, in the window's **Settings**, puts two
-speeds beside the tray, for all your lines together: the blue ↑ is the upload, the
-amber ↓ the download, in KB/s and from about 1 MB/s in MB/s. A VPN or proxy line isn't added,
+speeds on the taskbar, for all your lines together: ↑ is the upload, ↓ the
+download, in KB/s and from about 1 MB/s in MB/s. A VPN or proxy line isn't added,
 because its traffic already counts on the line it goes over. The speeds are gray
 while routing is off, and dashes while there is nothing to show. Click them for
-the panel, or right-click them for the icon's menu. They are only on the main
-screen's taskbar, and a very full taskbar can have app buttons under them.
+the panel, or right-click them for the icon's menu.
+
+They are beside the icons next to the clock. When your apps need that space, they
+move to the other end of the taskbar, and if that is full too, they come back once
+there is room. They are only on the main screen's taskbar, and a narrow taskbar at
+the left or right edge has no room for them.
 
 When a line goes down, comes back, uses up its data cap or can be used again,
 when a VPN or proxy that is off blocks your apps, or when Net Switch gives up on
@@ -437,6 +441,9 @@ routing after five failures, Windows shows a notification. Clicking it opens Net
 Switch. A line that keeps dropping and coming back notifies at most every 30
 seconds, with its latest news. To stop them, turn off **Show line notifications**
 in the window's **Settings**, or **Notifications** in the icon's menu on Linux.
+
+Both switches are only in Net Switch's own window. Where it opens in your browser
+instead, Windows' own settings can turn its notifications off.
 
 If the icon first appears under the ^ arrow, drag it onto the taskbar once.
 

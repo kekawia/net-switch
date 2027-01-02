@@ -138,6 +138,7 @@ type WebView2Window struct {
 	crashTimes    []time.Time
 	pendingFocus  string
 	wantSettings  bool
+	pageReady     bool // the page hears what is posted to it
 	loaderMu      sync.Mutex
 	loaderModule  windows.Handle
 	loaderFile    *os.File
@@ -684,6 +685,7 @@ func (w *WebView2Window) handleWebMessage(raw string) {
 	msgType := parseWebMessageType(raw)
 	switch msgType {
 	case "netswitch-ready":
+		w.pageReady = true
 		if w.cb.Token != nil {
 			if tok := w.cb.Token(); tok != "" {
 				w.postSessionToken(tok)
@@ -771,7 +773,7 @@ func (w *WebView2Window) postSessionToken(tok string) {
 }
 
 func (w *WebView2Window) sendPendingFocus() {
-	if w.webview == 0 {
+	if w.webview == 0 || !w.pageReady {
 		return
 	}
 	if w.wantSettings {
@@ -828,6 +830,7 @@ func (w *WebView2Window) navigateTo(target string) {
 	}
 	w.loadedURL = target
 	w.loadedOrigin = originOf(target)
+	w.pageReady = false
 	ptr, err := windows.UTF16PtrFromString(target)
 	if err != nil {
 		return

@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"math"
 	"runtime"
+	"slices"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -16,16 +17,23 @@ import (
 )
 
 const (
+	speedLoopClass = "NetSwitchTaskbarSpeedLoop"
+
 	speedTimer = 1
 	// How often the readout looks whether the taskbar moved, changed its look
 	// or was replaced. New speeds are drawn at once.
 	speedLook = 500 * time.Millisecond
+	// How often it asks where the taskbar's buttons are. It also asks when Start
+	// or the tray moved, and for a moment after, while Windows slides the others.
+	speedRoomLook = 5 * time.Second
+	speedSettles  = 1500 * time.Millisecond
 
 	speedRowDip      = 16 // the line height of the taskbar's clock
 	speedPadDip      = 6
 	speedGapDip      = 4
 	speedArrowDip    = 8
 	speedArrowGapDip = 11 // between an arrow and the longest speed
+	speedButtonDip   = 44 // an app's button
 
 	wmDestroyed        = 0x0002
 	wmMouseActivate    = 0x0021
@@ -60,10 +68,20 @@ var (
 	procGdiFlush              = gdi32.NewProc("GdiFlush")
 )
 
-// taskbarPlace is the taskbar and its corner with the icons and the clock.
+// taskbarPlace is the taskbar, its corner with the icons and the clock, and its
+// Start button.
 type taskbarPlace struct {
-	hwnd      uintptr
-	bar, tray winRect
+	hwnd             uintptr
+	bar, tray, start winRect
+}
+
+// strip is the part of the taskbar's height that people see. With a touch screen
+// the taskbar's window can be higher than what it draws, and Start isn't.
+func (p taskbarPlace) strip() (top, bottom int32) {
+	if p.bar.Right-p.bar.Left >= p.bar.Bottom-p.bar.Top && p.start.Bottom > p.start.Top {
+		return p.start.Top, p.start.Bottom
+	}
+	return p.bar.Top, p.bar.Bottom
 }
 
 // speedLooks is all that the picture of the readout depends on.
@@ -86,6 +104,7 @@ type speedLooks struct {
 type TaskbarSpeed struct {
 	loop    *Loop
 	find    func() (taskbarPlace, bool)
+	watch   func(ask <-chan uintptr, answer func(buttons []winRect, err error))
 	onClick func(x, y int32)
 	onMenu  func(x, y int32)
 
@@ -97,16 +116,24 @@ type TaskbarSpeed struct {
 	drawn speedLooks // what the window shows
 	size  winPoint
 	at    winPoint // where it is on the taskbar
+
+	ask      chan uintptr // to watch, while on
+	asked    time.Time
+	answered bool
+	buttons  []winRect
+	place    taskbarPlace
+	settled  time.Time // when the buttons have stopped moving
+	away     bool      // at the other end of the taskbar, for lack of room
 }
 
 // NewTaskbarSpeed prepares the readout, which stays off until Show. onClick and
 // onMenu get the mouse's position and must not wait for anything.
 func NewTaskbarSpeed(onClick, onMenu func(x, y int32)) (*TaskbarSpeed, error) {
-	loop, err := StartLoop("Net Switch taskbar speed")
+	loop, err := startLoop(speedLoopClass, "Net Switch taskbar speed")
 	if err != nil {
 		return nil, err
 	}
-	s := &TaskbarSpeed{loop: loop, find: findTaskbar, onClick: onClick, onMenu: onMenu, view: desktop.WaitingTray()}
+	s := &TaskbarSpeed{loop: loop, find: findTaskbar, watch: watchTaskbarButtons, onClick: onClick, onMenu: onMenu, view: desktop.WaitingTray()}
 	loop.Post(func() { loop.setChildProc(loop.trayHwnd, s.handleLoopMessage) })
 	return s, nil
 }
@@ -121,7 +148,12 @@ func (s *TaskbarSpeed) Show(on bool) {
 		if !on {
 			_, _, _ = procKillTimer.Call(s.loop.trayHwnd, speedTimer)
 			s.detach()
+			s.stopAsking()
 			return
+		}
+		if s.ask == nil {
+			s.ask = make(chan uintptr, 1)
+			go s.watch(s.ask, s.heard(s.ask))
 		}
 		_, _, _ = procSetTimer.Call(s.loop.trayHwnd, speedTimer, uintptr(speedLook.Milliseconds()), 0)
 		s.refresh()
@@ -157,6 +189,9 @@ func (s *TaskbarSpeed) Close() {
 	case <-time.After(2 * time.Second):
 	}
 }
+
+// Done closes when the readout is gone for good.
+func (s *TaskbarSpeed) Done() <-chan struct{} { return s.loop.Done() }
 
 // handleLoopMessage answers the loop's own hidden window, which outlives the
 // taskbar when Explorer restarts.
@@ -248,6 +283,50 @@ func (s *TaskbarSpeed) attach(bar uintptr) bool {
 	return true
 }
 
+func (s *TaskbarSpeed) stopAsking() {
+	if s.ask != nil {
+		close(s.ask)
+	}
+	s.ask, s.asked, s.answered, s.buttons, s.away = nil, time.Time{}, false, nil, false
+}
+
+// heard takes the answers to what was sent to ask. When Windows doesn't say
+// where the buttons are, the readout goes beside the tray all the same.
+func (s *TaskbarSpeed) heard(ask chan uintptr) func([]winRect, error) {
+	return func(buttons []winRect, err error) {
+		s.loop.Post(func() {
+			if s.ask != ask {
+				return
+			}
+			s.answered = true
+			if err == nil {
+				s.buttons = buttons
+			}
+			s.refresh()
+		})
+	}
+}
+
+// askForButtons asks when it is time to, without waiting for the answer.
+func (s *TaskbarSpeed) askForButtons(place taskbarPlace) {
+	now := time.Now()
+	if place != s.place {
+		s.place, s.settled = place, now.Add(speedSettles)
+	}
+	every := speedRoomLook
+	if now.Before(s.settled) {
+		every = speedLook
+	}
+	if now.Sub(s.asked) < every {
+		return
+	}
+	select {
+	case s.ask <- place.hwnd:
+		s.asked = now
+	default: // still busy with the last one
+	}
+}
+
 // refresh puts the readout on the taskbar and draws it, where that changes
 // anything. What fails is tried again half a second later.
 func (s *TaskbarSpeed) refresh() {
@@ -258,11 +337,13 @@ func (s *TaskbarSpeed) refresh() {
 	if !ok || !s.attach(place.hwnd) {
 		return
 	}
+	s.askForButtons(place)
 	dpi := 1.0
 	if v, _, _ := procGetDpiForWindow.Call(place.hwnd); v != 0 {
 		dpi = float64(v) / 96
 	}
-	looks := speedLooks{scale: dpi, height: place.bar.Bottom - place.bar.Top, hover: s.hover}
+	top, bottom := place.strip()
+	looks := speedLooks{scale: dpi, height: bottom - top, hover: s.hover}
 	looks.up, looks.down = desktop.SpeedsFromView(s.view)
 	looks.ink = readTaskbarLook().ink(s.view.Routing)
 	if looks != s.drawn {
@@ -280,7 +361,15 @@ func (s *TaskbarSpeed) refresh() {
 		s.drawn, s.size = looks, size
 	}
 
-	x, y, fits := speedPosition(place.bar, place.tray, s.size.X, s.size.Y, int32(math.Round(speedGapDip*dpi)))
+	if !s.answered {
+		return
+	}
+	spare := int32(0)
+	if s.away { // back beside the tray once there is room for another app, too
+		spare = int32(math.Round(speedButtonDip * dpi))
+	}
+	x, y, away, fits := speedPosition(place, s.buttons, s.size.X, s.size.Y, int32(math.Round(speedGapDip*dpi)), spare)
+	s.away = away
 	if !fits {
 		_, _, _ = procShowWindow.Call(s.hwnd, swHide)
 		return
@@ -300,33 +389,99 @@ func (s *TaskbarSpeed) refresh() {
 
 func findTaskbar() (taskbarPlace, bool) {
 	place := taskbarPlace{hwnd: taskbarWindow()}
-	class, err := windows.UTF16PtrFromString("TrayNotifyWnd")
-	if place.hwnd == 0 || err != nil {
-		return place, false
-	}
-	tray, _, _ := procFindWindowExW.Call(place.hwnd, 0, uintptr(unsafe.Pointer(class)), 0)
-	runtime.KeepAlive(class)
+	tray := taskbarChild(place.hwnd, "TrayNotifyWnd")
 	if tray == 0 {
 		return place, false
 	}
 	a, _, _ := procGetWindowRect.Call(place.hwnd, uintptr(unsafe.Pointer(&place.bar)))
 	b, _, _ := procGetWindowRect.Call(tray, uintptr(unsafe.Pointer(&place.tray)))
-	return place, a != 0 && b != 0
+	if start := taskbarChild(place.hwnd, "Start"); start != 0 {
+		_, _, _ = procGetWindowRect.Call(start, uintptr(unsafe.Pointer(&place.start)))
+	}
+	// While Explorer starts, the tray has no size yet.
+	return place, a != 0 && b != 0 && place.tray.Right > place.tray.Left && place.tray.Bottom > place.tray.Top
 }
 
-// speedPosition puts a readout of w x h on the taskbar, on the inner side of
-// the tray: left of it, right of it in right-to-left languages, and above it on
-// a vertical taskbar. It reports false when there is no room.
-func speedPosition(bar, tray winRect, w, h, gap int32) (x, y int32, fits bool) {
-	if bar.Right-bar.Left >= bar.Bottom-bar.Top {
-		x, y = tray.Left-gap-w, (bar.Top+bar.Bottom-h)/2
-		if tray.Left+tray.Right < bar.Left+bar.Right {
-			x = tray.Right + gap
-		}
-	} else {
-		x, y = (bar.Left+bar.Right-w)/2, tray.Top-gap-h
+func taskbarChild(bar uintptr, class string) uintptr {
+	name, err := windows.UTF16PtrFromString(class)
+	if bar == 0 || err != nil {
+		return 0
 	}
-	return x, y, x >= bar.Left && y >= bar.Top && x+w <= bar.Right && y+h <= bar.Bottom
+	child, _, _ := procFindWindowExW.Call(bar, 0, uintptr(unsafe.Pointer(name)), 0)
+	runtime.KeepAlive(name)
+	return child
+}
+
+// speedPosition finds room on the taskbar for a readout of w x h: on the inner
+// side of the tray, which is left of it, right of it in right-to-left languages,
+// and above it on a vertical taskbar. The widgets can stand between the two.
+// Where the app buttons leave no room there (and spare more), it goes away to
+// the other end of a taskbar with centered buttons. It reports false when there
+// is no room at all.
+func speedPosition(place taskbarPlace, buttons []winRect, w, h, gap, spare int32) (x, y int32, away, fits bool) {
+	type span struct{ from, to int32 }
+	bar := place.bar
+	vertical := bar.Bottom-bar.Top > bar.Right-bar.Left
+	mirrored := !vertical && place.tray.Left+place.tray.Right < bar.Left+bar.Right
+	// along is where r is on the taskbar's length, with the tray at its end.
+	along := func(r winRect) span {
+		if vertical {
+			return span{r.Top, r.Bottom}
+		}
+		if mirrored {
+			return span{bar.Left + bar.Right - r.Right, bar.Left + bar.Right - r.Left}
+		}
+		return span{r.Left, r.Right}
+	}
+	whole, tray, start := along(bar), along(place.tray), along(place.start)
+	top, bottom := place.strip()
+	length, x, y := w, int32(0), (top+bottom-h)/2
+	if vertical {
+		length, x = h, (bar.Left+bar.Right-w)/2
+	}
+	if x < bar.Left && vertical || y < bar.Top && !vertical {
+		return 0, 0, false, false
+	}
+
+	var inner []span // from the tray inward
+	before := whole.from
+	for _, b := range buttons {
+		s := along(b)
+		if s.from < tray.from {
+			inner = append(inner, s)
+		}
+		if s.to <= start.from {
+			before = max(before, s.to)
+		}
+	}
+	slices.SortFunc(inner, func(a, b span) int { return int(b.to - a.to) })
+	at, edge := int32(0), tray.from
+	for i := 0; i < 2 && !fits; i++ {
+		free := whole.from
+		if i < len(inner) {
+			free = inner[i].to
+		}
+		at = edge - gap - length
+		fits = at >= free+gap+spare
+		if i >= len(inner) || inner[i].from <= start.from {
+			break
+		}
+		edge = inner[i].from
+	}
+	if !fits && place.start != (winRect{}) {
+		at = before + gap
+		fits = at+length+gap <= start.from
+		away = fits
+	}
+	switch {
+	case vertical:
+		y = at
+	case mirrored:
+		x = bar.Left + bar.Right - at - length
+	default:
+		x = at
+	}
+	return x, y, away, fits
 }
 
 // speedPicture is a bitmap in a device context, as UpdateLayeredWindow takes it.

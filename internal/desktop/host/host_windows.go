@@ -112,15 +112,7 @@ func New(cb desktop.UICallbacks) desktop.UI {
 				u.cb.ApplyUpdate(version)
 			}
 		},
-		OnRemoveIcon: func() {
-			u.mu.Lock()
-			tray := u.tray
-			u.tray = nil
-			u.mu.Unlock()
-			if tray != nil {
-				tray.Close()
-			}
-		},
+		OnRemoveIcon: u.removeIcon,
 		OnQuit: func() {
 			if u.cb.Quit != nil {
 				u.cb.Quit()
@@ -161,6 +153,19 @@ func New(cb desktop.UICallbacks) desktop.UI {
 		UserDataDir: userDataDir,
 	})
 	return u
+}
+
+// removeIcon takes the speeds away together with the icon: without it, a click on
+// them would do nothing.
+func (u *windowsDesktopUI) removeIcon() {
+	u.mu.Lock()
+	tray, speed := u.tray, u.speed
+	u.tray, u.speed = nil, nil
+	u.mu.Unlock()
+	go speed.Close()
+	if tray != nil {
+		tray.Close()
+	}
 }
 
 // chosenTheme is the theme the window, the panel and the card have.

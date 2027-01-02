@@ -5,8 +5,10 @@ package host
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/kekawia/net-switch/internal/desktop"
+	"github.com/kekawia/net-switch/internal/desktop/winui"
 )
 
 // A choice in the window's Settings is saved with the other ones as they were.
@@ -31,4 +33,25 @@ func TestTrayChoicesAreSaved(t *testing.T) {
 			t.Fatalf("step %d: the window hears %v, want %+v", i, got, step.want)
 		}
 	}
+}
+
+// "Remove this icon", offered while Net Switch doesn't answer, leaves nothing on
+// the taskbar.
+func TestRemovingTheIconTakesTheSpeedsAway(t *testing.T) {
+	speed, err := winui.NewTaskbarSpeed(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &windowsDesktopUI{speed: speed}
+	u.removeIcon()
+	if u.speed != nil {
+		t.Fatal("the speeds stay")
+	}
+	select {
+	case <-speed.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the speeds were not closed")
+	}
+	u.choose("speedBar", true) // from the window, which still works
+	u.removeIcon()
 }

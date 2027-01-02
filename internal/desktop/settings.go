@@ -47,7 +47,13 @@ func LoadTraySettings(file string) TraySettings {
 	if v, ok := saved["lineNotifications"].(bool); ok {
 		cfg.LineNotifications = v
 	}
-	cfg.SpeedBar, _ = saved["speedBar"].(bool)
+	bar, chosen := saved["speedBar"].(bool)
+	if !chosen {
+		// 1.5.0 had the speeds as numbers in the tray icon. Whoever turned those
+		// on keeps seeing their speed.
+		bar, _ = saved["speedNumbers"].(bool)
+	}
+	cfg.SpeedBar = bar
 	return cfg
 }
 
